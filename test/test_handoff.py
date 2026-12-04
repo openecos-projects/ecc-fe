@@ -16,6 +16,7 @@ from fecompiler.cli.handlers.handoff import (
     HANDOFF_SCHEMA_VERSION,
     _design_inputs,
     _include_closure,
+    clock_port_of,
 )
 from fecompiler.data.step import StateEnum
 
@@ -302,6 +303,13 @@ def test_no_check_skips_the_elaboration(project, tmp_path, monkeypatch, capsys) 
 # --- what is handed off -----------------------------------------------------
 
 
+def _described(parameters: dict) -> dict:
+    inputs = _design_inputs(parameters)
+    top = handoff_handler._top_module(parameters, inputs)
+    clock = handoff_handler._design_clock(parameters, inputs, top)
+    return handoff_handler._design(parameters, {}, inputs, top, clock)
+
+
 def test_cpu_project_hands_off_the_cpu_and_counts_the_harness(tmp_path) -> None:
     cpu = _write(tmp_path / "cpu" / "core.v", "module cpu_top(input clock, input reset); endmodule\n")
     _write(tmp_path / "cpu" / "cpu.f", "core.v\n")
@@ -317,7 +325,7 @@ def test_cpu_project_hands_off_the_cpu_and_counts_the_harness(tmp_path) -> None:
     }
 
     inputs = _design_inputs(parameters)
-    design = handoff_handler._design(parameters, {}, inputs)
+    design = _described(parameters)
 
     assert inputs["sources"] == [cpu]
     assert inputs["excluded"]["soc_harness"]["rtl_files"] == 1
@@ -352,13 +360,116 @@ def test_clock_port_is_left_open_when_it_cannot_be_told(tmp_path) -> None:
     _write(tmp_path / "design.f", "top.sv\n")
     parameters = {"frontend_design_kind": "generic_rtl", "input_filelist": str(tmp_path / "design.f"), "Top module": "top"}
 
-    design = handoff_handler._design(parameters, {}, _design_inputs(parameters))
+    design = _described(parameters)
 
     assert (design["clock_port"], design["clock_port_source"]) == (None, None)
     parameters["Clock"] = "clk_b"
-    design = handoff_handler._design(parameters, {}, _design_inputs(parameters))
+    design = _described(parameters)
     assert (design["clock_port"], design["clock_port_source"]) == ("clk_b", "parameter")
     assert source.is_file()
+
+
+@pytest.mark.parametrize(
+    ("ports", "named", "is_cpu", "expected"),
+    [
+        # The only clock-named input is taken.
+        ("input clk, input d", "", False, ("clk", "detected", None)),
+        # A named input is taken whatever its name.
+        ("input clk, input sample, input d", "sample", False, ("sample", "parameter", None)),
+        # Nothing named and no input named like a clock: no clock.
+        ("input [2:0] a, input en, output [7:0] y", "", False, (None, "none", None)),
+        # An input with clk in its name may still be a clock: left open.
+        ("input wb_clk_i, input d", "", False, (None, None, None)),
+        # Several clock-named inputs: one must be named.
+        ("input clk, input clock, input d", "", False, (None, None, "clock_port_ambiguous")),
+        # A named port must be an input of the top.
+        ("input a, output y", "clk", False, (None, None, "clock_port_not_an_input")),
+        # A CPU always has a clock: what cannot be told stays open.
+        ("input clk, input clock", "", True, (None, None, None)),
+        ("input a", "", True, (None, None, None)),
+    ],
+)
+def test_one_rule_decides_the_clock(tmp_path, ports, named, is_cpu, expected) -> None:
+    source = _write(tmp_path / "top.sv", f"module top({ports}); endmodule\n")
+
+    clock = clock_port_of([source], "top", named=named, is_cpu=is_cpu)
+
+    assert (clock.port, clock.source, clock.problem) == expected
+
+
+def test_the_clock_is_not_decided_when_the_ports_cannot_be_read(tmp_path) -> None:
+    source = _write(tmp_path / "other.sv", "module other(input a); endmodule\n")
+
+    clock = clock_port_of([source], "top")
+
+    assert (clock.port, clock.source) == (None, None)
+    # A named clock is taken as it is.
+    assert clock_port_of([source], "top", named="clk").port == "clk"
+
+
+def _rtl_project(tmp_path: Path, capsys, source: str, top: str) -> Path:
+    rtl = _write(tmp_path / "design" / f"{top}.sv", source)
+    directory = tmp_path / f"{top}-project"
+    exit_code, records = _call(
+        capsys, "init", str(directory), "--kind", "rtl", "--top", top, "--rtl", str(rtl)
+    )
+    assert exit_code == 0, records
+    assert _call(capsys, "run", "--project", str(directory), "--to", "prepare")[0] in (0, 1)
+    _finish(directory / "runs" / "default")
+    return directory
+
+
+def test_a_design_without_a_clock_is_handed_off_as_such(tmp_path, capsys) -> None:
+    project = _rtl_project(
+        tmp_path,
+        capsys,
+        "module dec(input [2:0] a, input en, output [7:0] y);\n"
+        "  assign y = en ? (8'b1 << a) : 8'b0;\nendmodule\n",
+        "dec",
+    )
+
+    exit_code, records = _call(capsys, "handoff", "--project", str(project))
+
+    assert exit_code == 0
+    assert (records[0]["kind"], records[0]["code"]) == ("handoff_issue", "no_clock_port")
+    assert records[0]["inputs"] == ["a", "en"]
+    assert (records[1]["clock_port"], records[1]["clock_port_source"]) == (None, "none")
+    design = _manifest(project, "handoff", "default")["design"]
+    assert (design["clock_port"], design["clock_port_source"]) == (None, "none")
+
+
+def test_the_clock_can_be_named_at_handoff(project, capsys) -> None:
+    exit_code, records = _call(capsys, "handoff", "--project", str(project), "--clock", "rst_n")
+
+    assert exit_code == 0
+    assert records[0]["kind"] == "handoff"
+    design = _manifest(project, "handoff", "default")["design"]
+    assert (design["clock_port"], design["clock_port_source"]) == ("rst_n", "parameter")
+
+
+def test_a_clock_that_is_not_an_input_is_refused(project, capsys) -> None:
+    exit_code, records = _call(capsys, "handoff", "--project", str(project), "--clock", "nosuch")
+
+    assert exit_code == 1
+    assert records[0]["error"] == "handoff_clock_port_not_found"
+    assert (records[0]["clock_port"], records[0]["inputs"]) == ("nosuch", ["clk", "rst_n", "d"])
+    assert "handoff --clock" in records[0]["remediation_cmd"]
+    assert not (project / "handoff").exists()
+
+
+def test_several_clock_named_inputs_must_be_told_apart(project, rtl, capsys) -> None:
+    _write(
+        rtl / "top.sv",
+        "module counter(input clk, input clock, input d, output q);\n"
+        "  util_a ua(.d(d), .q(q));\nendmodule\n",
+    )
+
+    exit_code, records = _call(capsys, "handoff", "--project", str(project))
+
+    assert exit_code == 1
+    assert records[0]["error"] == "handoff_clock_port_ambiguous"
+    assert records[0]["candidates"] == ["clk", "clock"]
+    assert _call(capsys, "handoff", "--project", str(project), "--clock", "clock")[0] == 0
 
 
 def test_unresolved_includes_are_listed(tmp_path) -> None:

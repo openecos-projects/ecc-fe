@@ -15,6 +15,8 @@ import re
 import shlex
 import shutil
 import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,8 @@ FRONTEND_TIMESCALE = "1ns/1ps"
 
 _INCLUDE = re.compile(r'^\s*`include\s+"([^"]+)"', re.MULTILINE)
 _CLOCK_PORT = re.compile(r"^(?:clk|clock)(?:_i|_in)?$|^(?:i_|in_)?(?:clk|clock)$", re.IGNORECASE)
+# An input with such a name may be a clock even when it is not taken as one.
+_CLOCK_LIKE = re.compile(r"clk|clock", re.IGNORECASE)
 
 
 def handoff(command_input: CommandInput, context: CommandContext) -> CommandResult:
@@ -129,6 +133,10 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
         return CommandResult.err(
             [failure_record("handoff_inputs_unavailable", error, workspace=context.workspace_dir)]
         )
+    top = _top_module(parameters, design_inputs)
+    clock = _design_clock(parameters, design_inputs, top, named=command_input.clock)
+    if clock.problem is not None:
+        return CommandResult.err([_clock_problem(clock, top)])
 
     constraints = _constraints_file(command_input, workspace)
     if constraints is not None and not constraints.is_file():
@@ -156,7 +164,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
         )
         (destination / FILELIST_NAME).write_text(_filelist_text(rtl), encoding="utf-8")
         rtl["filelist"] = FILELIST_NAME
-        design = _design(parameters, workspace, design_inputs)
+        design = _design(parameters, workspace, design_inputs, top, clock)
         handed_constraints = {
             "sdc": _handed_off_constraints(
                 constraints, destination, bundle=command_input.bundle
@@ -224,6 +232,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
         )
     return CommandResult.ok(
         [
+            *_clock_notes(clock, top),
             {
                 "kind": "handoff",
                 "status": manifest["flow"]["status"],
@@ -231,6 +240,8 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
                 "filelist": str(destination / FILELIST_NAME),
                 "bundled": bool(command_input.bundle),
                 "top": manifest["design"]["top"],
+                "clock_port": clock.port,
+                "clock_port_source": clock.source,
                 "rtl_files": len(rtl["files"]),
                 "headers": len(rtl["headers"]),
                 "unresolved_includes": len(rtl["unresolved_includes"]),
@@ -464,13 +475,19 @@ def _include_closure(
     return list(found), unresolved
 
 
-def _design(
-    parameters: dict[str, Any], workspace: dict[str, Any], inputs: dict[str, Any]
-) -> dict[str, Any]:
-    top = user_top_module(
+def _top_module(parameters: dict[str, Any], inputs: dict[str, Any]) -> str:
+    return user_top_module(
         {**parameters, "frontend_design_kind": "cpu_core" if inputs["is_cpu"] else GENERIC_RTL}
     )
-    clock, clock_source = _clock_port(parameters, inputs, top)
+
+
+def _design(
+    parameters: dict[str, Any],
+    workspace: dict[str, Any],
+    inputs: dict[str, Any],
+    top: str,
+    clock: ClockPort,
+) -> dict[str, Any]:
     frequency = parameters.get("Frequency max [MHz]")
     try:
         frequency = float(frequency) if frequency not in (None, "") else None
@@ -480,10 +497,11 @@ def _design(
         "name": str(parameters.get("Design", "") or ""),
         "kind": "cpu" if inputs["is_cpu"] else "rtl",
         "top": top,
-        "clock_port": clock,
-        # "parameter": set for the project; "detected": the top's only
-        # clock-named input; None: not known, the consumer must be told.
-        "clock_port_source": clock_source,
+        "clock_port": clock.port,
+        # "parameter": named for the design; "detected": the top's only
+        # clock-named input; "none": the design has no clock; None: not
+        # known, the consumer must be told.
+        "clock_port_source": clock.source,
         "frequency_mhz": frequency,
         "parameters": config_list(workspace, "design_parameters"),
         # Always null in schema version 1; see the manifest's `constraints`.
@@ -516,25 +534,124 @@ def _handed_off_constraints(
     return {"path": (Path(CONSTRAINTS_DIR) / constraints.name).as_posix(), "sha256": _sha256(target)}
 
 
-def _clock_port(
-    parameters: dict[str, Any], inputs: dict[str, Any], top: str
-) -> tuple[str | None, str | None]:
+@dataclass(frozen=True, slots=True)
+class ClockPort:
+    """The clock input of a top module, as far as it can be told.
+
+    ``source`` is ``parameter`` (named for the design), ``detected`` (the
+    only clock-named input), ``none`` (nothing named and no input has clk or
+    clock in its name: the design has no clock) or ``None`` (not known; with
+    ``candidates``, because those inputs may be clocks). ``problem`` is set
+    instead when no answer may be given: the named port is not an input
+    (``clock_port_not_an_input``), or several inputs are named like a clock
+    and none is named for the design (``clock_port_ambiguous``).
+    """
+
+    port: str | None
+    source: str | None
+    named: str = ""
+    inputs: tuple[str, ...] = ()
+    candidates: tuple[str, ...] = ()
+    problem: str | None = None
+
+
+def clock_port_of(
+    sources: Sequence[str | Path],
+    top: str,
+    *,
+    named: str = "",
+    defines: Sequence[str] = (),
+    is_cpu: bool = False,
+) -> ClockPort:
+    """Tell the clock input of *top*: the named one, else its only clock-named input.
+
+    An RTL design that names no clock and has no input with clk or clock in
+    its name has no clock. A CPU always has one, so for a CPU that case stays
+    unknown, as it does whenever the ports of *top* cannot be read.
+    """
+    files = list(sources)
     _, ports = module_port_contract_from_files(
-        inputs["sources"], top, defined_macros=macro_names(inputs["defines"])
+        files, top, defined_macros=macro_names(list(defines))
     )
     if not ports:
-        _, ports = module_port_contract_from_files(inputs["sources"], top)
-    inputs_by_name = {
-        str(port["name"]): port for port in ports if port.get("direction") == "input"
-    }
-    # In a CPU project the project clock names the SoC harness's port.
-    configured = "" if inputs["is_cpu"] else str(parameters.get("Clock", "") or "").strip()
-    if configured and (not ports or configured in inputs_by_name):
-        return configured, "parameter"
-    candidates = [name for name in inputs_by_name if _CLOCK_PORT.fullmatch(name)]
+        _, ports = module_port_contract_from_files(files, top)
+    inputs = tuple(str(port["name"]) for port in ports if port.get("direction") == "input")
+    candidates = tuple(name for name in inputs if _CLOCK_PORT.fullmatch(name))
+    named = named.strip()
+    if named:
+        if ports and named not in inputs:
+            return ClockPort(None, None, named, inputs, (), "clock_port_not_an_input")
+        return ClockPort(named, "parameter", named, inputs)
     if len(candidates) == 1:
-        return candidates[0], "detected"
-    return None, None
+        return ClockPort(candidates[0], "detected", named, inputs, candidates)
+    if is_cpu or not ports:
+        return ClockPort(None, None, named, inputs)
+    if candidates:
+        return ClockPort(None, None, named, inputs, candidates, "clock_port_ambiguous")
+    possible = tuple(name for name in inputs if _CLOCK_LIKE.search(name))
+    if possible:
+        return ClockPort(None, None, named, inputs, possible)
+    return ClockPort(None, "none", named, inputs)
+
+
+def _design_clock(
+    parameters: dict[str, Any], inputs: dict[str, Any], top: str, *, named: str | None = None
+) -> ClockPort:
+    """The clock named now, else the design's own; a CPU project's names the harness."""
+    if not named:
+        # In a CPU project the project clock names the SoC harness's port.
+        named = "" if inputs["is_cpu"] else str(parameters.get("Clock", "") or "")
+    return clock_port_of(
+        inputs["sources"], top, named=named, defines=inputs["defines"], is_cpu=inputs["is_cpu"]
+    )
+
+
+def _clock_problem(clock: ClockPort, top: str) -> dict[str, object]:
+    remediation = invoked("ecc-fe handoff --clock <port>")
+    if clock.problem == "clock_port_ambiguous":
+        return error_record(
+            "handoff_clock_port_ambiguous",
+            top=top,
+            candidates=list(clock.candidates),
+            reason="several inputs of the top module look like a clock; name the clock",
+            remediation_cmd=remediation,
+        )
+    return error_record(
+        "handoff_clock_port_not_found",
+        top=top,
+        clock_port=clock.named,
+        inputs=list(clock.inputs),
+        reason="the clock port named for the design is not an input of its top module",
+        remediation_cmd=remediation,
+    )
+
+
+def _clock_notes(clock: ClockPort, top: str) -> list[dict[str, object]]:
+    """Warn when the manifest says there is no clock, or leaves a likely one open."""
+    if clock.source == "none":
+        code = "no_clock_port"
+        message = (
+            f"No clock is named and no input of {top} looks like one: "
+            "the manifest says the design has no clock."
+        )
+    elif clock.source is None and clock.candidates:
+        code = "clock_port_unknown"
+        message = (
+            f"No clock is named; {', '.join(clock.candidates)} of {top} may be one: "
+            "the manifest leaves the clock open."
+        )
+    else:
+        return []
+    return [
+        {
+            "kind": "handoff_issue",
+            "severity": "warning",
+            "code": code,
+            "message": message,
+            "inputs": list(clock.inputs),
+            "remediation_cmd": invoked("ecc-fe handoff --clock <port>"),
+        }
+    ]
 
 
 # ── output ────────────────────────────────────────────────────────────────────

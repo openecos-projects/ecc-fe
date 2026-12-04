@@ -487,13 +487,26 @@ used where they are, not copied, so the next run sees every edit.
 
 Invocation mistakes exit with status 2 before anything is created:
 `invalid_kind`, `init_option_conflict` (CPU options with an RTL design,
-`--filelist` with a CPU, several `--rtl` for a CPU), and
+`--filelist` or `--clock` with a CPU, several `--rtl` for a CPU), and
 `init_input_required` (an RTL design with neither or both of `--rtl` and
 `--filelist`). For an RTL design `init` also checks, before creating
 anything, that the filelist and every listed file exist and that the top
 module is defined exactly once; a failure is `init_failed` with `init_issue`
 records (`filelist_not_found`, `rtl_file_not_found`, `no_rtl_sources`,
 `top_module_not_found`, `top_module_count_mismatch`).
+
+`--clock <port>` names the clock input of an RTL design's top module. Without
+it, the top's only clock-named input (`clk`, `clock`, `clk_i`, `clk_in`,
+`i_clk`, `in_clk`, in any case) is taken. `init` fails with `init_failed`
+and an `init_issue` when the named port is not an input of the top
+(`clock_port_not_found`) or when several inputs look like a clock and none
+is named (`clock_port_ambiguous`). When nothing is named and no input has
+`clk` or `clock` in its name, the design has no clock: the project is
+created, with an `init_issue` warning `no_clock_port` that lists the inputs,
+and `handoff` says so in the manifest. When such an input exists but is not
+named like a clock (`wb_clk_i`, `HCLK`), it may be one: the warning is
+`clock_port_unknown` and the clock is left open. `handoff` applies the same
+rule.
 
 Commands follow the flow of the design:
 
@@ -1000,7 +1013,7 @@ reported as `error=tool_too_old` with `minimum_version`.
 ## Handoff
 
 `ecc-fe handoff [--run-id <id>] [--output <dir>] [--bundle]
-[--allow-incomplete] [--no-check] [--sdc <file>]` writes the handoff manifest of a run: the
+[--allow-incomplete] [--no-check] [--sdc <file>] [--clock <port>]` writes the handoff manifest of a run: the
 user's design with everything needed to compile it, and what the flow
 concluded. It is the only interface a consumer such as ECC uses; its content
 and readiness rules are specified in

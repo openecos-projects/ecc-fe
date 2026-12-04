@@ -155,11 +155,13 @@ def test_init_passes_an_explicit_cpu_top_module_for_filelists_and_rtl() -> None:
     from fecompiler.cli.core.types import OutputMode
 
     def request(**fields: object) -> dict[str, object]:
-        return cli_commands._init_request(
+        prepared = cli_commands._init_request(
             InitInput(workspace=None, output_mode=OutputMode.JSON, **fields),
             "/destination",
             default_design="demo",
         )
+        assert isinstance(prepared, tuple), prepared
+        return prepared[0]
 
     assert "cpu_top_module" not in request(cpu_filelist="cpu.f")
     assert request(cpu_filelist="cpu.f", cpu_top_module="my_cpu")[
