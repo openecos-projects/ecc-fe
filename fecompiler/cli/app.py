@@ -164,6 +164,14 @@ def build_app() -> typer.Typer:
         workspace: WorkspaceOption = None,
         design: Annotated[str, typer.Option("--design", help="Design name")] = "",
         top: Annotated[str, typer.Option("--top", help="Top module name")] = "top",
+        clock: Annotated[
+            str | None,
+            typer.Option(
+                "--clock",
+                help="Clock input of the top module of an RTL design (default: its "
+                "only clock-named input; with none, the design has no clock)",
+            ),
+        ] = None,
         kind: Annotated[
             str | None,
             typer.Option(
@@ -229,6 +237,7 @@ def build_app() -> typer.Typer:
                 name=name,
                 design=design,
                 top=top,
+                clock=clock,
                 kind=kind,
                 rtl=tuple(rtl or ()),
                 filelist=filelist,
@@ -512,6 +521,14 @@ def build_app() -> typer.Typer:
                 help="Timing constraints to hand off (default: the run's design.sdc)",
             ),
         ] = None,
+        clock: Annotated[
+            str | None,
+            typer.Option(
+                "--clock",
+                help="Clock input of the top module (default: the one named at init, "
+                "else its only clock-named input)",
+            ),
+        ] = None,
         json_output: JsonOption = False,
         jsonl: JsonlOption = False,
         plain: PlainOption = False,
@@ -530,6 +547,7 @@ def build_app() -> typer.Typer:
                 allow_incomplete=allow_incomplete,
                 check=check,
                 sdc=sdc,
+                clock=clock,
             ),
             handoff_handlers.handoff,
         )

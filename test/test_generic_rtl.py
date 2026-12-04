@@ -114,6 +114,7 @@ def test_cpu_projects_are_unchanged(tmp_path, capsys) -> None:
         (["--kind", "rtl", "--rtl", "RTL/counter.sv", "--cpu-top-module", "x"], "init_option_conflict"),
         (["--kind", "cpu", "--filelist", "RTL/design.f"], "init_option_conflict"),
         (["--kind", "cpu", "--rtl", "RTL/counter.sv", "--rtl", "RTL/extra.v"], "init_option_conflict"),
+        (["--kind", "cpu", "--clock", "clk"], "init_option_conflict"),
         (["--kind", "soc", "--rtl", "RTL/counter.sv"], "invalid_kind"),
     ],
 )
@@ -161,6 +162,69 @@ def test_init_reports_a_listed_file_that_is_missing(tmp_path, rtl, capsys) -> No
     assert exit_code == 1
     assert records[1]["code"] == "rtl_file_not_found"
     assert str(rtl / "gone.sv") in records[1]["message"]
+
+
+def _init_rtl(capsys, directory: Path, ports: str, *options: str):
+    source = directory.parent / "top.sv"
+    source.write_text(f"module top({ports}); endmodule\n", encoding="utf-8")
+    return _call(
+        capsys, "init", str(directory), "--kind", "rtl", "--top", "top", "--rtl", str(source), *options
+    )
+
+
+def test_the_clock_is_named_at_init(tmp_path, rtl, capsys) -> None:
+    directory = tmp_path / "named"
+
+    exit_code, records = _call(
+        capsys, "init", str(directory), "--top", "counter",
+        "--filelist", str(rtl / "design.f"), "--clock", "clk",
+    )
+
+    assert exit_code == 0
+    assert [record["kind"] for record in records] == ["project_init"]
+    template = directory / ".ecc-fe" / "template"
+    assert json.loads((template / "home" / "parameters.json").read_text())["Clock"] == "clk"
+    config = tomllib.loads((directory / "ecc-fe.toml").read_text(encoding="utf-8"))
+    assert config["design"]["clock_port"] == "clk"
+
+
+def test_a_design_without_a_clock_is_created_with_a_warning(tmp_path, capsys) -> None:
+    exit_code, records = _init_rtl(
+        capsys, tmp_path / "dec", "input [2:0] a, input en, output [7:0] y"
+    )
+
+    assert exit_code == 0
+    assert (records[0]["kind"], records[0]["severity"], records[0]["code"]) == (
+        "init_issue", "warning", "no_clock_port",
+    )
+    assert "(inputs: a, en)" in records[0]["message"]
+    assert records[-1]["kind"] == "project_init"
+
+
+def test_an_input_that_may_be_a_clock_leaves_the_clock_open(tmp_path, capsys) -> None:
+    exit_code, records = _init_rtl(capsys, tmp_path / "open", "input wb_clk_i, input d, output q")
+
+    assert exit_code == 0
+    assert records[0]["code"] == "clock_port_unknown"
+    assert "wb_clk_i" in records[0]["message"]
+
+
+@pytest.mark.parametrize(
+    ("ports", "options", "code"),
+    [
+        ("input clk, input d", ["--clock", "clk_x"], "clock_port_not_found"),
+        ("input clk, input clock, input d", [], "clock_port_ambiguous"),
+    ],
+)
+def test_init_refuses_a_clock_it_cannot_take(tmp_path, capsys, ports, options, code) -> None:
+    directory = tmp_path / "bad"
+
+    exit_code, records = _init_rtl(capsys, directory, ports, *options)
+
+    assert exit_code == 1
+    assert records[0]["error"] == "init_failed"
+    assert (records[1]["code"], records[1]["field"]) == (code, "clock")
+    assert not directory.exists()
 
 
 def test_failed_cpu_init_from_rtl_points_at_kind_rtl(tmp_path, rtl, capsys) -> None:

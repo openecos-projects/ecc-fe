@@ -28,6 +28,9 @@ class InitInput(CommandInput):
     name: str | None = None
     design: str = ""
     top: str = "top"
+    # Clock input of an RTL design's top; None: its only clock-named input,
+    # or none.
+    clock: str | None = None
     # "cpu", "rtl", or None to infer it from the other options.
     kind: str | None = None
     rtl: tuple[str, ...] = ()
@@ -179,6 +182,7 @@ class HandoffInput(CommandInput):
     allow_incomplete: bool = False
     check: bool = True
     sdc: str | None = None
+    clock: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -53,6 +53,10 @@ and none is stale, and when the design elaborates on its own:
 | `handoff_not_ready` | A step failed, has not run, or is stale; or a CPU was simulated on a selection of its test suite and not all of it (`sim.cases` is not `all`). `blockers` lists them. |
 | `handoff_design_incomplete` | The design as described does not elaborate standalone; see `standalone_check.log`. |
 | `handoff_inputs_unavailable` | The recorded filelist or a file it lists is missing. |
+| `handoff_clock_port_not_found` | The clock named for the design is not an input of `top`. `inputs` lists the inputs. |
+| `handoff_clock_port_ambiguous` | No clock is named and several inputs of `top` look like one. `candidates` lists them. |
+
+Both clock errors are fixed by naming the clock: `handoff --clock <port>`.
 
 `--allow-incomplete` writes the manifest anyway, with `flow.status` set to
 `incomplete` and the reasons in `flow.blockers`. A consumer must check
@@ -92,11 +96,29 @@ Top-level fields:
 | `name` | Design name. |
 | `kind` | `rtl` or `cpu`. |
 | `top` | Top module of what is handed off. |
-| `clock_port` | Clock input of `top`, or `null` when it is not known. |
-| `clock_port_source` | `parameter` (set for the project), `detected` (the only clock-named input of `top`), or `null`. |
+| `clock_port` | Clock input of `top`, or `null` when there is none or it is not known. |
+| `clock_port_source` | `parameter` (named with `init --clock` or `handoff --clock`), `detected` (the only clock-named input of `top`), `none` (the design has no clock), or `null` (not known). |
 | `frequency_mhz` | Target clock frequency. |
 | `parameters` | Top-level parameter overrides, `NAME=value`. |
 | `sdc` | Always `null` in version 1. Constraints are described by the top-level `constraints`. |
+
+The clock is decided by one rule, at `init` and again at `handoff`:
+
+1. A port named with `handoff --clock`, else with `init --clock`, must be an
+   input of `top` (`parameter`).
+2. Otherwise the only input named like a clock is taken (`detected`):
+   `clk`, `clock`, `clk_i`, `clk_in`, `i_clk` or `in_clk`, in any case.
+3. Several clock-named inputs are an error (`handoff_clock_port_ambiguous`).
+4. Otherwise, when an input still has `clk` or `clock` in its name, such as
+   `wb_clk_i` or `HCLK`, it may be a clock: the clock is left open (`null`)
+   and a `handoff_issue` warning `clock_port_unknown` names those inputs.
+5. Otherwise an RTL design has no clock (`none`); `handoff` reports it with a
+   `handoff_issue` warning `no_clock_port`.
+
+`null` also stands for what cannot be told at all: the ports of `top` could
+not be read, or a CPU has no single clock-named input. In a CPU project the
+project's clock names the SoC harness port, so only `handoff --clock` names
+the CPU's. A consumer must not treat `null` as `none`.
 
 `constraints`:
 

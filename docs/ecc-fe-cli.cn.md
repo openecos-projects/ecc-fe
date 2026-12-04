@@ -155,6 +155,17 @@ cd counter && ecc-fe run
 - 源文件原地引用、不复制，改完 RTL 直接 `ecc-fe run --resume` 就会重跑受影响的步骤。
 - `init` 会先检查 filelist 和文件是否存在、top 模块是否恰好定义一次，不满足时不会
   创建任何东西。
+- 时钟：用 `--clock <端口>` 指明 top 的时钟输入，例如
+  `ecc-fe init ./counter --top counter --filelist ./rtl/design.f --clock clk_sys`。
+  不给时，top 恰好有一个名字像时钟的输入（`clk`、`clock`、`clk_i`、`clk_in`、`i_clk`、
+  `in_clk`，不分大小写）就用它。没有这样的输入时：
+  - 如果有输入名里带 `clk` 或 `clock`（如 `wb_clk_i`、`HCLK`），它可能是时钟，时钟
+    记为未知，给出 `clock_port_unknown` 提醒，请用 `--clock` 指明；
+  - 否则当作没有时钟的设计（组合电路），照常建工程，但会给出 `no_clock_port`
+    提醒并列出所有输入，交接时清单里写明没有时钟。
+
+  给的端口不是 top 的输入（`clock_port_not_found`），或者有多个输入名字像时钟又没
+  指明（`clock_port_ambiguous`），`init` 都会失败。
 - 这类工程的 `check` 不要求 RISC-V 工具链；没有 testbench 时也不要求 C++ 编译器和
   Make，并且 `run --only sim` 之类会直接报 `step_not_in_flow`。如果只是因为这个 run 建得比
   testbench 的设置早，报错里会说明并给出新建 run 的命令。`param list` 不显示
@@ -718,6 +729,11 @@ ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可�
   也可以事先用 `ecc-fe param set design.sdc <文件>` 记在工程里（对之后新建的 run
   生效）。前端流程不读取它，只在清单的 `constraints.sdc` 里记下路径和哈希，
   `--bundle` 时复制到 `constraints/` 下。文件不存在时报 `handoff_sdc_not_found`。
+- 时钟：清单的 `design.clock_port` 按和 `init` 相同的规则确定。没有时钟的设计写成
+  `clock_port: null`、`clock_port_source: "none"`，命令输出里同样有 `no_clock_port`
+  提醒。要改用别的端口，或者 init 时没有指明，用 `ecc-fe handoff --clock <端口>`，
+  不需要重跑流程。端口不是 top 的输入时报 `handoff_clock_port_not_found`，有多个
+  像时钟的输入又没指明时报 `handoff_clock_port_ambiguous`。
 
 清单的字段见 `docs/specification/handoff-manifest.md`。
 

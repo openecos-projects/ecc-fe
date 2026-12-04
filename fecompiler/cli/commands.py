@@ -42,6 +42,7 @@ from fecompiler.cli.core.records import (
     normalize_state,
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult, OutputMode
+from fecompiler.cli.handlers.handoff import clock_port_of
 from fecompiler.cli.project.config import (
     ProjectConfig,
     ProjectConfigError,
@@ -137,13 +138,14 @@ def _init_workspace(
                 )
             ]
         )
-    request = _init_request(
+    prepared = _init_request(
         command_input,
         context.workspace_dir,
         default_design=Path(context.workspace_dir).name,
     )
-    if isinstance(request, CommandResult):
-        return request
+    if isinstance(prepared, CommandResult):
+        return prepared
+    request, notes = prepared
     created = _missing_ancestors(Path(context.workspace_dir))
     result = workspace_application.execute_payload(
         "create", request, base_dir=Path.cwd()
@@ -180,7 +182,7 @@ def _init_workspace(
         "next_cmd": disclosure_cmd("ecc-fe doctor", context.workspace_dir),
     }
     return (
-        CommandResult.ok([*_init_warnings(result), record])
+        CommandResult.ok([*_init_warnings(result), *notes, record])
         if result.response == "success"
         else CommandResult.err([record])
     )
@@ -218,13 +220,14 @@ def _init_project(command_input: InitInput) -> CommandResult:
         return CommandResult.err(
             [error_record("project_already_exists", project=str(project_dir))]
         )
-    request = _init_request(
+    prepared = _init_request(
         command_input,
         str(seed_dir),
         default_design=project_dir.name,
     )
-    if isinstance(request, CommandResult):
-        return request
+    if isinstance(prepared, CommandResult):
+        return prepared
+    request, notes = prepared
     # Everything this command creates is removed again if it fails, so a
     # failed init can simply be repeated.
     created = _missing_ancestors(project_dir / "runs")
@@ -272,6 +275,7 @@ def _init_project(command_input: InitInput) -> CommandResult:
     return CommandResult.ok(
         [
             *_init_warnings(result),
+            *notes,
             {
                 "kind": "project_init",
                 "status": "created",
@@ -355,8 +359,12 @@ def _init_kind(command_input: InitInput) -> str:
 
 def _init_request(
     command_input: InitInput, destination: str, *, default_design: str
-) -> dict[str, object] | CommandResult:
-    """Build the workspace create request, or the usage error that prevents it."""
+) -> tuple[dict[str, object], list[dict[str, object]]] | CommandResult:
+    """Build the workspace create request, or the usage error that prevents it.
+
+    The request comes with the ``init_issue`` warnings to report once the
+    workspace is created.
+    """
     kind = _init_kind(command_input)
     if kind not in _INIT_KINDS:
         return CommandResult.err(
@@ -384,6 +392,18 @@ def _init_request(
                     "init_option_conflict",
                     options=["--filelist"],
                     reason="--filelist describes an RTL design; a CPU takes --cpu-filelist",
+                )
+            ],
+            exit_code=2,
+        )
+    if command_input.clock:
+        return CommandResult.err(
+            [
+                error_record(
+                    "init_option_conflict",
+                    options=["--clock"],
+                    reason="--clock names the clock of an RTL design; "
+                    "a CPU's clock is set by its SoC harness",
                 )
             ],
             exit_code=2,
@@ -424,7 +444,7 @@ def _init_request(
     ):
         if value:
             request[key] = value
-    return request
+    return request, []
 
 
 def _generic_init_request(
@@ -471,6 +491,8 @@ def _generic_init_request(
         "Design": command_input.design or default_design,
         "Top module": command_input.top,
     }
+    if command_input.clock:
+        parameters["Clock"] = command_input.clock
     if command_input.testbench_top:
         # Kept where they are, like the design sources.
         parameters["testbench_top"] = command_input.testbench_top
@@ -489,18 +511,24 @@ def _generic_init_request(
         request["filelist"] = command_input.filelist
     else:
         request["rtl_list"] = list(command_input.rtl)
-    issues = _generic_init_issues(command_input) or _testbench_init_issues(command_input)
-    if issues:
+    issues = _generic_init_issues(command_input)
+    if not _init_errors(issues):
+        issues = [*issues, *_testbench_init_issues(command_input)]
+    if errors := _init_errors(issues):
         return CommandResult.err(
             [
                 error_record(
                     "init_failed",
                     message="The RTL design cannot be used as given.",
                 ),
-                *({"kind": "init_issue", **issue} for issue in issues),
+                *({"kind": "init_issue", **issue} for issue in errors),
             ]
         )
-    return request
+    return request, [{"kind": "init_issue", **issue} for issue in issues]
+
+
+def _init_errors(issues: list[dict[str, object]]) -> list[dict[str, object]]:
+    return [issue for issue in issues if issue["severity"] == "error"]
 
 
 def _testbench_init_issues(command_input: InitInput) -> list[dict[str, object]]:
@@ -578,6 +606,63 @@ def _generic_init_issues(command_input: InitInput) -> list[dict[str, object]]:
                 + ", ".join(str(path) for path in found),
                 "top",
             )
+        ]
+    return _clock_init_issues(command_input.clock or "", sources, top, defines)
+
+
+def _clock_init_issues(
+    named: str, sources: list[str], top: str, defines: tuple[str, ...]
+) -> list[dict[str, object]]:
+    """Name the clock of an RTL design, or tell the user that it has none.
+
+    The rule is the one `handoff` applies: the named input, else the only
+    clock-named input; with neither, and no input that may be a clock, the
+    design has no clock.
+    """
+    clock = clock_port_of(sources, top, named=named, defines=defines)
+    inputs = ", ".join(clock.inputs) or "none"
+    later = invoked("ecc-fe handoff --clock <port>")
+    if clock.problem == "clock_port_not_an_input":
+        return [
+            {
+                "severity": "error",
+                "code": "clock_port_not_found",
+                "message": f"Clock port {named} is not an input of {top}; its inputs are: {inputs}.",
+                "field": "clock",
+            }
+        ]
+    if clock.problem == "clock_port_ambiguous":
+        return [
+            {
+                "severity": "error",
+                "code": "clock_port_ambiguous",
+                "message": f"Several inputs of {top} look like a clock "
+                f"({', '.join(clock.candidates)}); name the clock with --clock.",
+                "field": "clock",
+            }
+        ]
+    if clock.source == "none":
+        return [
+            {
+                "severity": "warning",
+                "code": "no_clock_port",
+                "message": f"No clock is named and no input of {top} looks like one "
+                f"(inputs: {inputs}): the design is taken to have no clock and is "
+                f"handed off without one. If it has a clock, name it with --clock, "
+                f"or later with {later}.",
+                "field": "clock",
+            }
+        ]
+    if clock.source is None and clock.candidates:
+        return [
+            {
+                "severity": "warning",
+                "code": "clock_port_unknown",
+                "message": f"No clock is named; {', '.join(clock.candidates)} of {top} "
+                "may be one, so the clock is left open. Name it with --clock, "
+                f"or later with {later}.",
+                "field": "clock",
+            }
         ]
     return []
 
