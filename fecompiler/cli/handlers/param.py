@@ -24,6 +24,7 @@ from fecompiler.cli.project.config import (
     ensure_project_config,
     load_project_config,
     load_run_parameter_overrides,
+    run_setting_differences,
     set_workspace_parameter,
     write_parameter_override,
 )
@@ -172,9 +173,42 @@ def _set_parameter(
                 "source": config.path.name,
                 "flow_reset": False,
                 "parameters_changed": False,
+                **_run_note(context, schema),
             }
         ]
     )
+
+
+def _run_note(context: CommandContext, schema: ParameterSchema) -> dict[str, object]:
+    """Say when the selected run keeps another value than the project now has."""
+    try:
+        if not (Path(context.workspace_dir) / "home" / "parameters.json").is_file():
+            return {}
+        differences = run_setting_differences(
+            context.workspace_dir, config_directory=context.config_dir
+        )
+    except (OSError, TypeError, ValueError):
+        return {}
+    for item in differences:
+        if item["param"] == schema.param:
+            run = context.run_id or "default"
+            return {
+                "run": run,
+                "run_value": item["run"],
+                "run_note": (
+                    f"run {run} keeps the value it was created with; "
+                    "the project's value applies to new runs"
+                ),
+                "overwrite_cmd": disclosure_cmd(
+                    "ecc-fe run --overwrite",
+                    project=context.project,
+                    run_id=context.run_id,
+                ),
+                "new_run_cmd": disclosure_cmd(
+                    "ecc-fe run --run-id <new-run>", project=context.project
+                ),
+            }
+    return {}
 
 
 def _fixed_run_parameters(
@@ -305,6 +339,7 @@ def _unset_parameter(
                 "source": "default",
                 "flow_reset": False,
                 "parameters_changed": False,
+                **_run_note(context, schema),
             }
         ]
     )

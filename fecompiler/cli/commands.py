@@ -52,6 +52,7 @@ from fecompiler.cli.project.config import (
     load_project_config,
     load_run_parameter_overrides,
     project_config_path,
+    run_setting_differences,
 )
 from fecompiler.cli.project.layout import (
     clone_workspace_template,
@@ -1424,6 +1425,17 @@ def status(command_input: CommandInput, context: CommandContext) -> CommandResul
         # The stored results are kept until the next run re-executes them.
         summary["stale_steps"] = list(stale)
         summary.setdefault("resume_cmd", _target_cmd("ecc-fe run --resume", context))
+    if not context.workspace_mode:
+        try:
+            differences = run_setting_differences(
+                context.workspace_dir, config_directory=context.config_dir
+            )
+        except (OSError, TypeError, ValueError):
+            differences = []
+        if differences:
+            # The run keeps the settings it was created with.
+            summary["settings_changed"] = [str(item["param"]) for item in differences]
+            summary["overwrite_cmd"] = _target_cmd("ecc-fe run --overwrite", context)
     states = [str(record.get("state")) for record in records[1:]]
     summary["state"] = flow_state(states, running=owner is not None)
     summary["failed_step"] = next(
