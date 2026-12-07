@@ -545,12 +545,14 @@ def test_the_runs_own_setting_is_used_and_resolved_from_the_project(project, tmp
     exit_code, records = _call(capsys, "handoff", "--project", str(project))
 
     assert exit_code == 0
-    assert records[0]["sdc"] == str(sdc)
+    # The run's setting is not the project's, which the handoff also says.
+    assert [record["kind"] for record in records] == ["handoff_issue", "handoff"]
+    assert records[-1]["sdc"] == str(sdc)
 
     # The option given now wins over the setting.
     other = _sdc(tmp_path, "create_clock -period 2 [get_ports clk]\n")
     _, records = _call(capsys, "handoff", "--project", str(project), "--sdc", str(other))
-    assert records[0]["sdc"] == str(other)
+    assert records[-1]["sdc"] == str(other)
 
 
 def test_missing_constraints_are_refused_before_anything_is_written(project, tmp_path, capsys) -> None:
@@ -573,3 +575,57 @@ def test_design_sdc_is_a_parameter_no_step_depends_on(project, capsys) -> None:
 
     assert exit_code == 0, records
     assert all("design_sdc" not in definition.config_fields for definition in step_definitions())
+
+
+# --- settings changed after the run -----------------------------------------
+
+
+def _setting_warnings(records: list[dict]) -> list[dict]:
+    return [record for record in records if record.get("code") == "run_settings_differ"]
+
+
+def test_a_setting_changed_after_the_run_is_warned_about(project, capsys) -> None:
+    assert _call(
+        capsys, "param", "set", "design.frequency_mhz", "200", "--project", str(project)
+    )[0] == 0
+
+    exit_code, records = _call(capsys, "handoff", "--project", str(project))
+
+    assert exit_code == 0
+    (warning,) = _setting_warnings(records)
+    assert (warning["kind"], warning["severity"]) == ("handoff_issue", "warning")
+    assert warning["settings"] == [
+        {"param": "design.frequency_mhz", "run": 100, "project": 200.0}
+    ]
+    assert "design.frequency_mhz: run 100, project 200.0" in warning["message"]
+    assert warning["remediation_cmd"] == f"ecc-fe run --overwrite --project {project}"
+    assert warning["then_cmd"] == f"ecc-fe handoff --project {project}"
+    # The manifest describes the run, not the project.
+    assert _manifest(project, "handoff", "default")["design"]["frequency_mhz"] == 100.0
+
+
+def test_an_unchanged_project_is_handed_off_without_that_warning(project, capsys) -> None:
+    exit_code, records = _call(capsys, "handoff", "--project", str(project))
+
+    assert exit_code == 0
+    assert _setting_warnings(records) == []
+
+
+def test_setting_a_value_says_when_the_run_keeps_another(project, capsys) -> None:
+    exit_code, records = _call(
+        capsys, "param", "set", "design.frequency_mhz", "200", "--project", str(project)
+    )
+
+    assert exit_code == 0
+    (record,) = records
+    assert (record["value"], record["run"], record["run_value"]) == (200.0, "default", 100)
+    assert "keeps the value it was created with" in record["run_note"]
+    assert record["overwrite_cmd"] == f"ecc-fe run --overwrite --project {project}"
+    assert record["new_run_cmd"] == f"ecc-fe run --run-id <new-run> --project {project}"
+
+    # Back at the run's value there is nothing to say.
+    exit_code, records = _call(
+        capsys, "param", "unset", "design.frequency_mhz", "--project", str(project)
+    )
+    assert exit_code == 0
+    assert "run_note" not in records[0]

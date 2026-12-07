@@ -410,6 +410,17 @@ ecc-fe config --resolved --run-id faster-sim
 带 `--run-id` 时显示该 run 创建时的值：来自 `run --set` 的标为 `cli`，其余与基线不同的
 标为 `run`。不带 `--run-id` 时显示的是下一个新 run 会用的值。
 
+已有的 run 保留创建时的值，所以工程设置改动之后，命令会明确提示两者不一致：
+
+- `param set`、`param unset`：当前选中的 run 保留着另一个值时，输出里多出 `run`、
+  `run_value`、`run_note`，以及让新值生效的 `overwrite_cmd`（用工程当前设置重建
+  这个 run）和 `new_run_cmd`（另建一个 run）。
+- `status`：在 `settings_changed` 里列出这些参数，并给出 `overwrite_cmd`。
+- `handoff`：给出 `run_settings_differ` 提醒，逐项列出 run 的值和工程的值。交接清单
+  写的是 run 的值。
+
+用 `run --set` 给某个 run 单独指定的值属于那个 run，不算不一致。
+
 参数只有一个来源，按模式区分：
 
 - **工程模式**：`ecc-fe.toml` 是唯一来源。新建 run 时用 `[defaults]` 加 `[params]`

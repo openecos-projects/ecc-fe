@@ -145,3 +145,29 @@ def test_param_commands_report_a_missing_run(project, capsys) -> None:
     assert records[0]["create_cmd"] == (
         f"ecc-fe run --project {project} --run-id absent"
     )
+
+
+def test_status_names_the_settings_the_project_changed_since(project, capsys) -> None:
+    exit_code, records = _json_call(
+        capsys, "status", "--project", str(project), "--run-id", "first"
+    )
+
+    assert exit_code == 0
+    # sim.compile_preset was given to the run with --set: it is the run's own.
+    assert records[0]["settings_changed"] == ["design.frequency_mhz"]
+    assert records[0]["overwrite_cmd"] == (
+        f"ecc-fe run --overwrite --project {project} --run-id first"
+    )
+
+
+def test_status_of_a_run_that_matches_the_project_says_nothing(project, capsys) -> None:
+    assert _json_call(
+        capsys, "run", "--project", str(project), "--run-id", "second"
+    )[0] == 0
+
+    exit_code, records = _json_call(
+        capsys, "status", "--project", str(project), "--run-id", "second"
+    )
+
+    assert exit_code == 0
+    assert "settings_changed" not in records[0]

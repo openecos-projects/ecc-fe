@@ -250,18 +250,37 @@ def next_run_parameters(
     return effective
 
 
-def pending_project_overrides(
-    directory: str,
-    *,
-    config_directory: str | None = None,
-    extra_overrides: dict[str, object] | None = None,
-) -> tuple[ProjectConfig | None, list[str]]:
-    config, _, changed = _project_override_state(
-        directory,
-        config_directory=config_directory,
-        extra_overrides=extra_overrides,
+def run_setting_differences(
+    run_dir: str, *, config_directory: str
+) -> list[dict[str, object]]:
+    """Return the settings the project has changed since a run was created.
+
+    A run keeps the parameters it was created with, so each entry gives the
+    run's value and the one a new run would get. Values the run was given
+    with ``run --set`` are its own and are left out.
+    """
+    config, parameters, changed = _project_override_state(
+        run_dir, config_directory=config_directory
     )
-    return config, changed
+    if config is None or not changed:
+        return []
+    given = load_run_parameter_overrides(run_dir)
+    differences: list[dict[str, object]] = []
+    for key in changed:
+        schema = lookup_parameter(key)
+        assert schema is not None
+        if key in given:
+            continue
+        differences.append(
+            {
+                "param": key,
+                "run": parameters.get(schema.parameter_key),
+                "project": config.overrides.get(
+                    key, config.defaults.get(key, schema.default)
+                ),
+            }
+        )
+    return differences
 
 
 def _project_override_state(

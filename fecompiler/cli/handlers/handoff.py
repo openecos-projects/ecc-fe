@@ -26,6 +26,7 @@ from fecompiler.allflow.steps import step_definitions
 from fecompiler.cli.core.inputs import CommandInput, HandoffInput
 from fecompiler.cli.core.records import (
     FAILED_STATES,
+    disclosure_cmd,
     error_record,
     failure_record,
     flow_state,
@@ -33,6 +34,7 @@ from fecompiler.cli.core.records import (
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.core.version_info import ecc_fe_version
+from fecompiler.cli.project.config import run_setting_differences
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
 from fecompiler.tools.common.filelist import Filelist, parse_filelist
 from fecompiler.tools.common.sv_module import (
@@ -232,6 +234,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
         )
     return CommandResult.ok(
         [
+            *_setting_notes(context),
             *_clock_notes(clock, top),
             {
                 "kind": "handoff",
@@ -624,6 +627,45 @@ def _clock_problem(clock: ClockPort, top: str) -> dict[str, object]:
         reason="the clock port named for the design is not an input of its top module",
         remediation_cmd=remediation,
     )
+
+
+def _setting_notes(context: CommandContext) -> list[dict[str, object]]:
+    """Warn when the project's settings changed after the run was created."""
+    if context.workspace_mode:
+        return []
+    try:
+        differences = run_setting_differences(
+            context.workspace_dir, config_directory=context.config_dir
+        )
+    except (OSError, TypeError, ValueError):
+        return []
+    if not differences:
+        return []
+    run = context.run_id or "default"
+    listed = "; ".join(
+        f"{item['param']}: run {json.dumps(item['run'])}, "
+        f"project {json.dumps(item['project'])}"
+        for item in differences
+    )
+    return [
+        {
+            "kind": "handoff_issue",
+            "severity": "warning",
+            "code": "run_settings_differ",
+            "message": (
+                f"Run {run} keeps the settings it was created with, and the "
+                f"project has changed since ({listed}): the manifest carries "
+                "the run's values."
+            ),
+            "settings": differences,
+            "remediation_cmd": disclosure_cmd(
+                "ecc-fe run --overwrite", project=context.project, run_id=context.run_id
+            ),
+            "then_cmd": disclosure_cmd(
+                "ecc-fe handoff", project=context.project, run_id=context.run_id
+            ),
+        }
+    ]
 
 
 def _clock_notes(clock: ClockPort, top: str) -> list[dict[str, object]]:

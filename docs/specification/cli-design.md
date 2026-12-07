@@ -654,6 +654,20 @@ when it was given with `run --set` and `run` otherwise. The project's current
 the next new run, with source `ecc-fe.toml` for values from `[params]`. A run
 that does not exist is `run_not_found`.
 
+The commands say when a run and the project have moved apart, since the run
+keeps its values:
+
+- `param set` and `param unset` add `run`, `run_value`, `run_note`,
+  `overwrite_cmd`, and `new_run_cmd` when the selected run keeps another value
+  than the project now has.
+- `status` lists the parameters in `settings_changed` and gives
+  `overwrite_cmd`.
+- `handoff` warns with a `handoff_issue` record `run_settings_differ` that
+  lists each parameter with the run's and the project's value, because the
+  manifest carries the run's values.
+
+A value the run was given with `run --set` is its own and is not reported.
+
 **Direct-workspace mode: `home/parameters.json`.** This is the file the flow
 engine, the desktop application, and the JSON-RPC API read and write, and the
 CLI treats it the same way:
