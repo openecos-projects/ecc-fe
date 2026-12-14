@@ -1004,3 +1004,100 @@ def test_crossing_report_gate_waiver_and_failed_retries(tmp_path, monkeypatch):
     assert not retry["resolved_issues"]
     monkeypatch.setattr(crossings, "run_tool", lambda *a, **kw: ToolResult(124, "", timed_out=True))
     assert review(StateEnum.Incomplete)["clockcross"]["status"] == "timeout"
+
+
+def test_review_checks_implicit_sdc_relations_and_keeps_explicit_errors(tmp_path, monkeypatch):
+    from fecompiler.tools.common.process import ToolResult
+    from fecompiler.tools.review import crossings
+
+    rtl = tmp_path / "top.sv"
+    rtl.write_text("module top(input clk_a, clk_b, d, output reg q);\n"
+                   "  reg src;\n  always @(posedge clk_a) src <= d;\n"
+                   "  always @(posedge clk_b) q <= src;\nendmodule\n")
+    root = tmp_path / "ws"
+    create_workspace(CreateWorkspaceData(
+        directory=str(root), frontend_design_kind=GENERIC_RTL,
+        parameters={"Design": "top", "Top module": "top"}, rtl_list=[str(rtl)],
+    ))
+    workspace = load_workspace(str(root))
+    sdc = root / "clocks.sdc"
+    clocks = ("create_clock -name A -period 10 [get_ports clk_a]\n"
+              "create_clock -name B -period 7 [get_ports clk_b]\n")
+    groups = "set_clock_groups -asynchronous -group {A} -group {B}\n"
+    sdc.write_text(clocks)
+    workspace["review_sdc"] = sdc.name
+    engine = EngineFlow(workspace=workspace)
+    engine.create_step_workspaces()
+    assert engine.run_step("prepare", rerun=True) == StateEnum.Success
+    directory = root / "review_fe" / "report"
+    extra_output = directory / "clockcross_domains.json"
+    timeout = False
+
+    def probe(workspace, step, *, flat_netlist, parameters):
+        flat_netlist.write_text(json.dumps({"modules": {"top": {"cells": {}}}}))
+        return {"status": "success", "top_module": "top"}
+
+    def check(command, **kwargs):
+        paths = [Path(command[i + 1]) for i, arg in enumerate(command) if arg == "--sdc"]
+        assert paths[0] == sdc
+        output = Path(command[command.index("--output") + 1])
+        assert not output.exists()
+        if output == extra_output:
+            assert len(paths) == 2 and paths[1].read_text() == groups
+            if timeout:
+                return ToolResult(124, "", timed_out=True)
+        error = any(groups in path.read_text() for path in paths)
+        output.write_text(json.dumps({
+            "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": not error,
+            "domains": {"B": {}, "A": {}}, "stats": {"crossings": int(error)}, "notes": [],
+            "summary": {"error": int(error), "warning": 0, "info": 0},
+            "findings": [{
+                "rule": "CDC-UNSYNC", "message": "Direct crossing", "severity": "error",
+                "from": "src", "to": "q", "from_location": f"{rtl}:3", "to_location": f"{rtl}:4",
+            }] if error else [],
+        }))
+        return ToolResult(int(error), "")
+
+    def review(expected):
+        assert engine.run_step("review", rerun=True) == expected
+        return json.loads((directory / "rtl_review.json").read_text())
+
+    monkeypatch.setattr(crossings, "run_structural_probe", probe)
+    monkeypatch.setattr(crossings, "tool_executable", lambda name: "/bin/clockcross")
+    monkeypatch.setattr(crossings, "run_tool", check)
+    report = review(StateEnum.Incomplete)
+    assert sdc.read_text() == clocks
+    assert report["clockcross"]["summary"]["error"] == 1
+    assert report["clockcross"]["stats"]["crossings"] == 1
+    assert report["summary"]["clockcross"]["unwaived_errors"] == 1
+    assert json.loads((directory / "clockcross.json").read_text())["passed"]
+    assert not json.loads(extra_output.read_text())["passed"]
+
+    timeout = True
+    failed = review(StateEnum.Incomplete)
+    assert failed["clockcross"]["status"] == "timeout"
+    assert not failed["resolved_issues"]
+    assert not extra_output.exists()
+    timeout = False
+    workspace["review_sync_groups"] = ["A,B"]
+    assert "domain_check" not in review(StateEnum.Success)["clockcross"]
+    sdc.write_text(clocks + groups)
+    assert review(StateEnum.Incomplete)["clockcross"]["status"] == "violations"
+    workspace["review_sync_groups"] = []
+    assert review(StateEnum.Incomplete)["summary"]["clockcross"]["unwaived_errors"] == 1
+
+
+def test_review_clock_groups_cover_remaining_domains_and_reject_ambiguous_names():
+    from fecompiler.tools.review.crossings import _clock_groups
+
+    domains = {"A": {}, "B": {}, "B|C": {}, "<none>": {}}
+    assert _clock_groups(domains, ["A, B"]) == [["A", "B"], ["C"]]
+    assert _clock_groups({}, []) == []
+    assert _clock_groups({"A": {}}, []) == [["A"]]
+    for groups in (["A,C", "B,C"], ["A,A"], ["A,unknown"], ["A"]):
+        with pytest.raises(ValueError, match="review.sync_groups"):
+            _clock_groups(domains, groups)
+    with pytest.raises(ValueError, match="Unsupported clock name"):
+        _clock_groups({"A": {}, "B}\nset x {1": {}}, [])
+    with pytest.raises(ValueError, match="Missing clock domains"):
+        _clock_groups(None, [])

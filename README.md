@@ -484,9 +484,22 @@ reset pins. These warnings identify structures to inspect for possible glitches.
 
 By default clockcross infers clocks and treats distinct domains as asynchronous.
 Use `--set review.sdc=clocks.sdc` to specify constraints for a new run.
-Declare asynchronous groups explicitly in that file. Clockcross treats
-constrained clocks as related by default. Check its notes for ignored constraints
-and opaque modules. Integer top parameter overrides are supported. Other values
+Declare asynchronous groups explicitly in that file. Clockcross normally treats
+constrained clocks as related. To catch omitted relationships, Review rechecks
+the same netlist with separate asynchronous groups for the active clock roots
+reported by Clockcross. Both passes use the original SDC. Explicit exclusions
+still apply. Review combines findings and blocks on failure of either pass.
+Inspect `clockcross.json` for the original run and `clockcross_domains.json`
+for the additional pass when present.
+
+For confirmed related clocks, add `--set 'review.sync_groups=["A,B","C,D"]'`
+with the active names from the report. Each group must have at least two
+distinct names and groups must be disjoint. Other clocks stay separate.
+This setting only narrows the extra pass. It cannot waive an explicit
+asynchronous crossing in the original SDC.
+
+Check the notes for ignored constraints and opaque modules. Integer top
+parameter overrides are supported. Other values
 skip crossing analysis. Inspect `clockcross.status` in `rtl_review.json`
 to distinguish a completed analysis from skipped or unavailable checks.
 

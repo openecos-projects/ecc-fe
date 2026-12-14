@@ -154,7 +154,8 @@ def _review_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[
     crossing = _mapping(review.get("clockcross"))
     if crossing.get("status") in {"failed", "timeout"}:
         causes.append(_cause("tool", str(crossing.get("reason") or "Clockcross failed"), tool="clockcross"))
-        advice.append("check clockcross.log and the constraints named by review.sdc")
+        log = "clockcross_domains.log" if crossing.get("domain_check") else "clockcross.log"
+        advice.append(f"check {log}, review.sdc and review.sync_groups")
     precheck = _mapping(review.get("yosys_precheck") or review.get("structural_probe"))
     if str(precheck.get("status") or "").lower() == "failed" and precheck.get("reason"):
         # What the tool said, before the issues derived from it.
