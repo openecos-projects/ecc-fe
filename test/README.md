@@ -19,6 +19,18 @@ python3 -m pytest test/test_engine_flow.py -q
 python3 -m pytest test/test_engine_flow.py::test_sim_runs_multiple_images_with_separate_logs -q
 ```
 
+## 双时钟回归
+
+在仓库根目录运行以下两套独立的工具回归。第一套检查静态规则与退出码，
+第二套用自检仿真和有界形式验证检查 FIFO、握手、总线和复位释放。
+
+```bash
+python test/cdc_regression.py
+python test/cdc_protocol_regression.py --output ./protocol-results
+```
+
+工具依赖、故障用例及反例波形位置见[双时钟协议回归](../docs/ecc-fe-cli.cn.md#双时钟协议回归)。
+
 ## Bazel 与 pytest 的范围差异
 
 `BUILD.bazel` 里当前 `all_tests` 包含：

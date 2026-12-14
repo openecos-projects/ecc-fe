@@ -1,0 +1,33 @@
+[tasks]
+good
+fifo negative
+duplicate negative
+bus negative
+reset negative
+lost negative
+order negative
+reach
+
+[options]
+mode bmc
+negative: expect fail
+reach: mode cover
+depth 64
+multiclock on
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal -sv bridge.sv formal.sv
+fifo: chparam -set FAULT 1 formal_top
+duplicate: chparam -set FAULT 2 formal_top
+bus: chparam -set FAULT 3 formal_top
+reset: chparam -set FAULT 4 formal_top
+lost: chparam -set FAULT 5 formal_top
+order: chparam -set FAULT 6 formal_top
+prep -top formal_top
+
+[files]
+bridge.sv
+formal.sv

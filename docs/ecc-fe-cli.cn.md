@@ -364,6 +364,40 @@ ecc-fe run --run-id dual --to review --set review.sdc=clocks.sdc
 `violations` 表示有待核查的提示，详见 `rtl_buddy_cdc.json`。这些提示单独列出，
 由设计者复核。启动失败、报告异常或超时会阻止 Review 通过，可查 `rtl_buddy_cdc.log`。
 
+### 双时钟协议回归
+
+在 ECC-FE 源码仓库根目录运行下列命令，输出目录需为新目录。环境需能找到
+`ecc-fe`、Slang、Verilator、Make、C++ 编译器、Yosys、Clockcross、
+rtl-buddy-cdc、SBY、yosys-smtbmc 和 Bitwuzla。
+
+```bash
+python test/cdc_protocol_regression.py --output ./protocol-results
+```
+
+脚本先用 ECC-FE 建立 7 个 RTL 工程，跑完静态检查和自检仿真，再用 SBY
+对同一份双时钟设计单独做有界形式验证。正常设计必须通过，6 个故障设计
+必须分别触发指定错误和对应的断言。最后出现
+`All protocol simulations and bounded formal checks matched expectations.`
+表示整组结果符合预期。
+
+| 注入故障 | 仿真错误 | 形式验证任务 |
+|---|---|---|
+| FIFO 满后继续写入 | `FIFO_OVERFLOW` | `fifo` |
+| FIFO 读错位置 | `FIFO_ORDER` | `order` |
+| 同一请求重复接收 | `HANDSHAKE_DUPLICATE` | `duplicate` |
+| 请求未送达 | `HANDSHAKE_DRAIN` | `lost` |
+| 接收前改写多位数据 | `BUS_COHERENCE` | `bus` |
+| 接收端复位提前释放 | `RESET_ORDER` | `reset` |
+
+例如，查看 `protocol-results/bus_coherence/runs/check/sim_verilator/report/log.txt`
+和 `protocol-results/formal_bus/engine_0/trace.vcd`，可分别看到仿真失败时间
+和形式验证找到的反例波形。省略 `--output` 时使用临时目录。
+
+仿真会在有未完成传输时复位，随后逐笔核对读写顺序、内容和数量。
+形式验证采用启动复位、4 和 10 个时间步的时钟周期、5 种上升沿错开的初始相位，
+在 64 步内检查任意输入数据和请求。另检查队列满、读取有效数据和再次发起请求
+这三个状态确实可达。亚稳态和实际时序需要另行验证。
+
 ## 资源管理
 
 ```bash
