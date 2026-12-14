@@ -531,6 +531,9 @@ An RTL design is simulated with a SystemVerilog testbench of its own. The
 | --- | --- |
 | `testbench.top` | Top module of the testbench. Setting it adds `sim` to the flow. |
 | `testbench.files` | The testbench sources. They are compiled after the design and are not part of it: they are not reviewed, linted, or handed off. |
+| `testbench.strict` | Require positive simulation evidence, matching DUT parameters and active formal properties. Default false. |
+| `testbench.required` | Independent JSON array of required expanded case names. Default empty. |
+| `testbench.case` | Select one expanded case for a diagnostic run. Default empty. |
 | `testbench.suite` | Project-relative JSON manifest of RTL simulations and optional SymbiYosys jobs. Setting it adds `sim`. |
 | `testbench.pass_pattern` | Regular expression the output must match for the run to pass. |
 | `testbench.fail_pattern` | Regular expression that fails the run when the output matches. Not set: the default rule below. `none`: no fail rule. |
@@ -618,6 +621,20 @@ Names are unique across both arrays.
   counts and failed names. Each case records its log and available waves,
   with the seed or formal status where applicable. Coverage combines the
   simulations. Both simulations and formal jobs use `ECOS_FE_TIMEOUT_SIM_CASE`.
+
+The optional required list is checked against expanded names such as
+`fifo[seed=17]`. A missing entry fails the step. Selecting a single name
+filters jobs before compilation. The report's `verification` object records
+the schedule, required and missing names, selection, partial flag and skips.
+Default handoff rejects partial runs. Strict runs and runs with a required
+list also need the passing verdict and matching case report hash in `sim.rpt`.
+
+Strict simulation requires a nonblank pass-pattern match in test output.
+Two Verilator JSON elaborations per build compare the design top with each
+instantiated DUT variant, including defaults. Unavailable evidence blocks
+success. Formal evidence comes from the resolved SBY options and prepared
+RTLIL model. Strict BMC and prove jobs require an assertion, cover jobs a
+cover goal. The SBY config controls the model and its assumptions.
 
 The `sim.*` parameters configure the programs a CPU runs and do not apply to an RTL
 design, as `testbench.*` do not apply to a CPU.
@@ -968,7 +985,7 @@ exit status of `run`.
 
 It writes one `report_export` record: `format`, `step`, `state` (of that
 step), `path`, `bytes`, and for SARIF `results`, `errors`, `warnings`,
-`left_out`, `base_dir`; for JUnit `tests`, `failures`, `errors`.
+`left_out`, `base_dir`; for JUnit `tests`, `failures`, `errors` and `skipped` when applicable.
 
 SARIF is version 2.1.0 with one run whose tool is Verilator. Each diagnostic
 is a result with `ruleId`, `level` (`error` or `warning`), the message, and a
@@ -981,7 +998,9 @@ ones not carried. With a lint baseline, `baselineState` is `unchanged` for a
 known warning and `new` otherwise.
 
 JUnit has one `testsuite` named after the suite and one `testcase` per case,
-with `classname` `<design>.<suite>`. A case that did not pass has a `failure`
+with `classname` `<design>.<suite>`. Diagnostic selections list omitted jobs as
+`skipped`. RTL statuses `tool_error`, `timeout` and `not_run` produce an
+`error`. Other unsuccessful cases have a `failure`
 whose `type` and `message` are the failure kind and message of the case and
 whose text is the first error and the end of its log. When the step failed
 and no case did, for example because a build failed before any case ran, one

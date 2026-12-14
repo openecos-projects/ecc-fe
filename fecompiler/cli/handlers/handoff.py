@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from fecompiler.allflow.profile import GENERIC_RTL, user_top_module
-from fecompiler.allflow.steps import step_definitions
+from fecompiler.allflow.steps import step_definitions, step_directory
 from fecompiler.cli.core.inputs import CommandInput, HandoffInput
 from fecompiler.cli.core.records import (
     FAILED_STATES,
@@ -90,6 +90,20 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
         for step in steps
         if (reason := _blocker(step)) is not None
     ]
+    rtl = parameters.get("frontend_design_kind") == GENERIC_RTL
+    selected = rtl and str(parameters.get("testbench_case") or "").strip()
+    strict = str(parameters.get("testbench_strict")).lower() in {"true", "1"}
+    check_report = rtl and not blockers and (strict or parameters.get("testbench_required"))
+    if selected:
+        blockers.append({"step": "sim", "reason": "diagnostic testbench.case selection, run the full suite"})
+    elif check_report:
+        report = step_directory(context.workspace_dir, "sim") / "report"
+        try:
+            verdict = read_json_object(report / "sim.rpt")
+            if verdict.get("sim") != "pass" or verdict.get("cases_sha256") != _sha256(report / "cases.json"):
+                blockers.append({"step": "sim", "reason": "verification results changed or incomplete"})
+        except (OSError, ValueError, TypeError):
+            blockers.append({"step": "sim", "reason": "verification results unavailable"})
     partial = None if blockers else _partial_suite_blocker(parameters, steps)
     if partial is not None:
         blockers.append(partial)
@@ -118,6 +132,16 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
                 "remediation_cmd": invoked("ecc-fe run --resume"),
             }
         )
+        if selected:
+            advice = {
+                "reason": "a diagnostic case selection cannot establish full verification",
+                "remediation_cmd": invoked("ecc-fe param unset testbench.case"),
+                "then_cmd": invoked(
+                    "ecc-fe run --from sim" if context.workspace_mode else "ecc-fe run --run-id <new-run>"
+                ),
+            }
+        elif check_report:
+            advice["remediation_cmd"] = invoked("ecc-fe run --from sim")
         return CommandResult.err(
             [
                 error_record(
@@ -321,8 +345,6 @@ def _partial_suite_blocker(
 
 
 def _qor_summary(workspace: Path, step: str) -> dict[str, Any]:
-    from fecompiler.allflow.steps import step_directory
-
     try:
         return read_json_object(step_directory(workspace, step) / "analysis" / "qor_summary.json")
     except (OSError, TypeError, ValueError, KeyError):
@@ -330,8 +352,6 @@ def _qor_summary(workspace: Path, step: str) -> dict[str, Any]:
 
 
 def _lint_conclusion(workspace: Path) -> dict[str, Any] | None:
-    from fecompiler.allflow.steps import step_directory
-
     try:
         summary = read_json_object(
             step_directory(workspace, "lint") / "report" / "lint_summary.json"

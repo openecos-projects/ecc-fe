@@ -39,8 +39,9 @@ def _validate_case(case: dict[str, Any]) -> None:
         if key in case and not isinstance(case[key], str):
             raise ValueError(f"{key} must be a string")
     for key in ("parameters", "plusargs"):
-        case[key] = _strings(case.get(key, []), key)
-    parameters = design_parameter_overrides({"design_parameters": case["parameters"]})
+        if key in case:
+            case[key] = _strings(case[key], key)
+    parameters = design_parameter_overrides({"design_parameters": case.get("parameters", [])})
     if len({item.split("=", 1)[0] for item in parameters}) != len(parameters):
         raise ValueError("duplicate parameter name")
     if "seeds" in case:

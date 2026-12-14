@@ -83,7 +83,12 @@ def flow_steps_for(value: object) -> list[tuple[str, str]]:
 
 def has_testbench(parameters: Mapping[str, object]) -> bool:
     """Whether the parameters of an RTL design name a testbench to simulate."""
-    return any(str(parameters.get(key) or "").strip() for key in ("testbench_top", "testbench_suite"))
+    if str(parameters.get("testbench_strict", "")).lower() in {"true", "1"}:
+        return True
+    return bool(parameters.get("testbench_required")) or any(
+        str(parameters.get(key) or "").strip()
+        for key in ("testbench_top", "testbench_suite", "testbench_case")
+    )
 
 
 def user_top_module(parameters: Mapping[str, object]) -> str:
