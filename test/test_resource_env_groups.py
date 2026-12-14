@@ -12,6 +12,7 @@ from fecompiler.resources import activate_managed_resources, required_tool_healt
 
 _BINARIES = {
     "clockcross": "clockcross",
+    "rtl-buddy-cdc": "rtl-buddy-cdc",
     "verilator": "verilator",
     "slang": "slang",
     "yosys": "yosys",
@@ -66,14 +67,17 @@ def _env(tmp_path: Path, **values: str) -> dict[str, str]:
 # --- nothing chosen: the managed tool, completely ----------------------------
 
 
-def test_clockcross_is_optional_and_respects_an_explicit_path(tmp_path) -> None:
-    roots = _managed(tmp_path, "clockcross")
+@pytest.mark.parametrize("name,variable", [
+    ("clockcross", "ECOS_CLOCKCROSS"), ("rtl-buddy-cdc", "ECOS_RTL_BUDDY_CDC"),
+])
+def test_optional_checker_respects_an_explicit_path(tmp_path, name, variable) -> None:
+    roots = _managed(tmp_path, name)
     env = _env(tmp_path)
     activate_managed_resources(env)
-    assert env["ECOS_CLOCKCROSS"] == str(roots["clockcross"] / "bin" / "clockcross")
-    env = _env(tmp_path, ECOS_CLOCKCROSS="/opt/bin/clockcross")
+    assert env[variable] == str(roots[name] / "bin" / name)
+    env = _env(tmp_path, **{variable: f"/opt/bin/{name}"})
     activate_managed_resources(env)
-    assert env["ECOS_CLOCKCROSS"] == "/opt/bin/clockcross"
+    assert env[variable] == f"/opt/bin/{name}"
 
 
 def test_without_a_choice_the_managed_tools_are_used(tmp_path) -> None:

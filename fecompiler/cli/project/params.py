@@ -24,6 +24,8 @@ class ParameterSchema:
         return self.param.partition(".")[0]
 
 
+DEFAULT_RTL_BUDDY_CDC = True
+
 PARAMETERS = (
     ParameterSchema(
         "design.frequency_mhz",
@@ -58,7 +60,16 @@ PARAMETERS = (
         "string",
         "",
         "review",
-        "Optional clockcross constraints. Review also checks distinct clock domains conservatively.",
+        "Optional clock and reset crossing constraints. Review also checks distinct clock domains conservatively.",
+        advanced=True,
+    ),
+    ParameterSchema(
+        "review.rtl_buddy_cdc",
+        "review_rtl_buddy_cdc",
+        "boolean",
+        DEFAULT_RTL_BUDDY_CDC,
+        "review",
+        "Automatically run rtl-buddy-cdc when available with review.sdc. Findings are advisory.",
         advanced=True,
     ),
     ParameterSchema(

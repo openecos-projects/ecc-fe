@@ -424,7 +424,7 @@ def test_project_workspace_conflict_is_a_usage_error(
 def test_check_alias_and_shared_command_contract(monkeypatch, tmp_path, capsys) -> None:
     workspace = _init_workspace(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(cli_commands, "_find_executable", lambda candidates: "/bin/true")
-    monkeypatch.setattr(cli_commands, "_tool_version", lambda executable: "test")
+    monkeypatch.setattr(cli_commands, "_tool_version", lambda executable, name: "test")
 
     exit_code, payload = _json_call(
         capsys, "check", "--workspace", str(workspace)

@@ -10,6 +10,7 @@ from typing import Any
 
 from fecompiler.allflow.profile import parameter_groups_outside
 from fecompiler.cli.project.params import (
+    DEFAULT_RTL_BUDDY_CDC,
     PARAMETERS,
     effective_default,
     lookup_parameter,
@@ -94,6 +95,9 @@ def load_project_config(directory: str) -> ProjectConfig | None:
     frontend = _table(raw, "frontend", path)
     flow = _table(raw, "flow", path)
     defaults = _validated_parameter_table(raw, "defaults", path)
+    # Early projects recorded false here even when no user preference existed.
+    # Use the schema default for this switch and retain explicit [params] values.
+    defaults["review.rtl_buddy_cdc"] = DEFAULT_RTL_BUDDY_CDC
     overrides = _validated_parameter_table(raw, "params", path)
     config = ProjectConfig(path, design, frontend, flow, defaults, overrides)
     if flow:

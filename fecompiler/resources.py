@@ -15,6 +15,7 @@ MANIFEST_SCHEMA_VERSION = 3
 
 _TOOL_HEALTH_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
     "clockcross": (("bin/clockcross", "executable"),),
+    "rtl-buddy-cdc": (("bin/rtl-buddy-cdc", "executable"),),
     "slang": (("bin/slang", "executable"),),
     "verilator": (
         ("bin/verilator", "executable"),
@@ -63,6 +64,7 @@ _TOOL_HEALTH_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
 
 _RUNTIME_ALIASES: dict[str, tuple[str, ...]] = {
     "clockcross": ("clockcross",),
+    "rtl-buddy-cdc": ("rtl-buddy-cdc",),
     "ecc-fe": ("ecc-fe", "fecompiler"),
     "slang": ("slang",),
     "verilator": ("verilator",),
@@ -71,9 +73,12 @@ _RUNTIME_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+_CROSSING_TOOL_ENV = {"clockcross": "ECOS_CLOCKCROSS", "rtl-buddy-cdc": "ECOS_RTL_BUDDY_CDC"}
+
+
 def tool_executable(name: str) -> str | None:
     """Resolve the same tool for execution and the run's provenance."""
-    command = os.getenv("ECOS_CLOCKCROSS", "").strip() if name == "clockcross" else ""
+    command = os.getenv(_CROSSING_TOOL_ENV[name], "").strip() if name in _CROSSING_TOOL_ENV else ""
     return shutil.which(os.path.expanduser(command) if command else name)
 
 
@@ -305,8 +310,9 @@ def activate_managed_resources(
     # Each tool is described by a group of variables that only make sense
     # together. A group is filled in from the managed tool unless the user
     # already chose another one: see ``_adopt_managed_tool``.
-    if "clockcross" in runtime_tools:
-        _adopt_managed_tool(env, {"ECOS_CLOCKCROSS": str(runtime_tools["clockcross"][0])})
+    for name, variable in _CROSSING_TOOL_ENV.items():
+        if name in runtime_tools:
+            _adopt_managed_tool(env, {variable: str(runtime_tools[name][0])})
     if "slang" in runtime_tools:
         _adopt_managed_tool(
             env, {"ECOS_SLANG": str(runtime_tools["slang"][0])}, chosen_by=("SLANG",)

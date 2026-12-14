@@ -1,4 +1,4 @@
-"""Optional clockcross checks on the RTL read by Review's Yosys probe."""
+"""Optional CDC/RDC checks on the RTL read by Review's Yosys probe."""
 
 from __future__ import annotations
 
@@ -17,68 +17,87 @@ from fecompiler.tools.review.netlist_graph import (
     _source_location_from_attrs,
     _with_absolute_sources,
 )
+from fecompiler.tools.review.rtl_buddy import run_rtl_buddy
 from fecompiler.tools.review.structural_probe import run_structural_probe
 
 # Values go into a Yosys script. Accept only literal integer overrides here.
 _PARAMETER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*=(?:-?\d[\d_]*|\d*'[sS]?[bBoOdDhH][a-fA-F0-9_xXzZ]+)")
 
 
-def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict, list[dict]]:
+def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict, dict, list[dict]]:
     """Keep the original hierarchy for Review, flatten only for the optional checks."""
     directory = Path(step.report["dir"])
     scripts = Path(step.script["dir"]).resolve()
     flat = scripts / "clockcross_netlist.json"
+    # Retries must not reuse evidence when a checker is skipped or fails.
+    flat.unlink(missing_ok=True)
+    (scripts / "clockcross_domains.sdc").unlink(missing_ok=True)
+    for stem in ("clockcross", "clockcross_domains", "rtl_buddy_cdc"):
+        for suffix in ("json", "log"):
+            (directory / f"{stem}.{suffix}").unlink(missing_ok=True)
+
+    executable = tool_executable("clockcross")
+    overrides = tuple(config_list(workspace, "design_parameters"))
+    supported = all(_PARAMETER.fullmatch(value) for value in overrides)
+    sdc = config_text(workspace, "review_sdc")
+    requested = config_text(workspace, "review_rtl_buddy_cdc", "true").lower() == "true"
+    buddy = tool_executable("rtl-buddy-cdc") if requested and sdc else None
+    enabled = supported and bool(executable or buddy)
+    probe = run_structural_probe(
+        workspace, step, flat_netlist=flat if enabled else None,
+        parameters=overrides if enabled else (),
+    )
+    skip_reason = ""
+    if not supported:
+        skip_reason = "Only integer parameter overrides are supported"
+    elif probe["status"] != "success":
+        skip_reason = f"Yosys precheck: {probe['status']}"
+
+    top = probe.get("top_module")
+    constraints = resolve_config_path(workspace, sdc) if sdc else None
+    advisory = run_rtl_buddy(requested, buddy, constraints, flat, directory, top, skip_reason)
+    if not executable:
+        return probe, {"status": "unavailable", "reason": "Clockcross not found"}, advisory, []
+    if skip_reason:
+        return probe, {"status": "skipped", "reason": skip_reason}, advisory, []
+    check, issues = _check_clockcross(workspace, executable, flat, directory, top, constraints)
+    return probe, check, advisory, issues
+
+
+def _check_clockcross(
+    workspace: dict, executable: str, flat: Path, directory: Path, top: str | None, sdc: Path | None,
+) -> tuple[dict, list[dict]]:
+    scripts = flat.parent
     output = directory / "clockcross.json"
     log = directory / "clockcross.log"
     extra_sdc = scripts / "clockcross_domains.sdc"
     extra_output = directory / "clockcross_domains.json"
     extra_log = directory / "clockcross_domains.log"
-    # A retry that skips analysis or produces no JSON must not reuse earlier evidence.
-    for artifact in (flat, output, log, extra_sdc, extra_output, extra_log):
-        artifact.unlink(missing_ok=True)
-
-    executable = tool_executable("clockcross")
-    overrides = tuple(config_list(workspace, "design_parameters"))
-    supported = all(_PARAMETER.fullmatch(value) for value in overrides)
-    enabled = bool(executable and supported)
-    probe = run_structural_probe(
-        workspace, step, flat_netlist=flat if enabled else None,
-        parameters=overrides if enabled else (),
-    )
-    if not executable:
-        return probe, {"status": "unavailable", "reason": "Clockcross not found"}, []
-    if not supported:
-        return probe, {"status": "skipped", "reason": "Only integer parameter overrides are supported"}, []
-    if probe["status"] != "success":
-        return probe, {"status": "skipped", "reason": f"Yosys precheck: {probe['status']}"}, []
-
     # Avoid picking up waivers from a stray clockcross.toml in the working directory.
     command = [
         str(Path(executable).resolve()), flat.name,
         "--format", "json", "--fail-on", "error",
         "--config", os.devnull,
     ]
-    top = probe.get("top_module")
     if top:
         command.extend(["--top", top])
-    sdc = config_text(workspace, "review_sdc")
     related = config_list(workspace, "review_sync_groups")
     if related and not sdc:
-        return probe, {"status": "failed", "reason": "review.sync_groups requires review.sdc"}, []
+        return {"status": "failed", "reason": "review.sync_groups requires review.sdc"}, []
     if sdc:
-        command.extend(["--sdc", str(resolve_config_path(workspace, sdc))])
+        command.extend(["--sdc", str(sdc)])
     if not flat.is_file():
-        return probe, {"status": "failed", "reason": "Missing flattened Yosys netlist"}, []
+        return {"status": "failed", "reason": "Missing flattened Yosys netlist"}, []
     check, report = _run_clockcross(command, scripts, output, log, top)
     if not report:
-        return probe, check, []
+        return check, []
 
     findings = list(report["findings"])
     if sdc:
         try:
             groups = _clock_groups(report.get("domains"), related)
         except ValueError as exc:
-            return probe, dict(check, status="failed", reason=str(exc)), []
+            return dict(check, status="failed", reason=str(exc)), []
         check["clock_groups"] = groups
         if len(groups) > 1:
             # Clockcross assumes all SDC clocks are related by default. Ask it
@@ -88,7 +107,7 @@ def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict,
             try:
                 extra_sdc.write_text(f"set_clock_groups -asynchronous {arguments}\n", encoding="utf-8")
             except OSError as exc:
-                return probe, dict(check, status="failed", reason=str(exc)), []
+                return dict(check, status="failed", reason=str(exc)), []
             extra, conservative = _run_clockcross(
                 [*command, "--sdc", str(extra_sdc)], scripts, extra_output, extra_log, report["top"],
             )
@@ -98,10 +117,10 @@ def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict,
     netlist = _with_absolute_sources(_read_json(flat), scripts)
     module = netlist.get("modules", {}).get(report["top"])
     if not isinstance(module, dict):
-        return probe, dict(check, status="failed", reason="Clockcross top missing from flattened netlist"), []
+        return dict(check, status="failed", reason="Clockcross top missing from flattened netlist"), []
     reset_logic = _reset_logic_issues(module)
     check["reset_logic_warnings"] = len(reset_logic)
-    return probe, check, issues + reset_logic
+    return check, issues + reset_logic
 
 
 def _clock_groups(domains: Any, related: list[str]) -> list[list[str]]:

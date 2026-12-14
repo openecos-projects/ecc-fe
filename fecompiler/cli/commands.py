@@ -106,6 +106,7 @@ _RESOURCE_ENV_KEYS = (
     "ECOS_FE_SOC_ROOT",
     "ECOS_SLANG",
     "ECOS_CLOCKCROSS",
+    "ECOS_RTL_BUDDY_CDC",
     "ECOS_VERILATOR",
     "VERILATOR_ROOT",
     "RISCV",
@@ -1210,7 +1211,7 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         relevant = tuple(item for item in relevant if item[0] != "riscv")
     for check_id, label, candidates, required in relevant:
         path = _find_executable(candidates)
-        version = _tool_version(path) if path else None
+        version = _tool_version(path, check_id) if path else None
         remediation_cmd, remediation = _doctor_remediation(check_id, path)
         minimum = _MINIMUM_TOOL_VERSIONS.get(check_id)
         too_old = bool(
@@ -2183,6 +2184,10 @@ def _doctor_requirements(
             True,
         ),
         "yosys": ("yosys", "Yosys", ("yosys",), False),
+        "rtl-buddy-cdc": (
+            "rtl-buddy-cdc", "rtl-buddy-cdc (advisory)",
+            (os.getenv("ECOS_RTL_BUDDY_CDC") or "rtl-buddy-cdc",), False,
+        ),
         "clockcross": (
             "clockcross", "Clockcross CDC/RDC", (os.getenv("ECOS_CLOCKCROSS") or "clockcross",), False,
         ),
@@ -2205,7 +2210,7 @@ def _doctor_requirements(
             name
             for name in ("slang", "verilator", "cxx", "make", "riscv")
             if name in needed
-        ) + ("yosys", "clockcross")
+        ) + ("yosys", "clockcross", "rtl-buddy-cdc")
     return tuple(checks[name] for name in names)
 
 
@@ -2233,16 +2238,17 @@ def _doctor_remediation(
         "clockcross": invoked("ecc-fe resource install clockcross"),
     }
     system_hints = {
+        "rtl-buddy-cdc": "Set ECOS_RTL_BUDDY_CDC or add rtl-buddy-cdc to PATH.",
         "cxx": "Install a host C++ compiler and ensure c++ is on PATH.",
         "make": "Install GNU Make and ensure make is on PATH.",
     }
     return resource_commands.get(check_id), system_hints.get(check_id)
 
 
-def _tool_version(executable: str) -> str | None:
+def _tool_version(executable: str, name: str) -> str | None:
     try:
         result = subprocess.run(
-            [executable, "--version"],
+            [executable, "version" if name == "rtl-buddy-cdc" else "--version"],
             check=False,
             capture_output=True,
             text=True,

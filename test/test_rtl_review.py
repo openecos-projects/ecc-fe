@@ -19,7 +19,7 @@ from fecompiler.tools.review.structural_probe import run_structural_probe
 
 @pytest.fixture(autouse=True)
 def _isolate_optional_checker(monkeypatch):
-    # The mock Yosys probes here don't run an external clockcross installation.
+    # The mock Yosys probes here do not run external crossing checkers.
     monkeypatch.setattr("fecompiler.tools.review.crossings.tool_executable", lambda name: None)
 
 
@@ -987,7 +987,7 @@ def test_crossing_report_gate_waiver_and_failed_retries(tmp_path, monkeypatch):
         return json.loads((directory / "rtl_review.json").read_text())
 
     monkeypatch.setattr(crossings, "run_structural_probe", probe)
-    monkeypatch.setattr(crossings, "tool_executable", lambda name: "/bin/clockcross")
+    monkeypatch.setattr(crossings, "tool_executable", lambda name: "/bin/clockcross" if name == "clockcross" else None)
     monkeypatch.setattr(crossings, "run_tool", check)
     report = review(StateEnum.Incomplete)
     issue = next(item for item in report["issues"] if item["origin"] == "clockcross")
@@ -1063,7 +1063,7 @@ def test_review_checks_implicit_sdc_relations_and_keeps_explicit_errors(tmp_path
         return json.loads((directory / "rtl_review.json").read_text())
 
     monkeypatch.setattr(crossings, "run_structural_probe", probe)
-    monkeypatch.setattr(crossings, "tool_executable", lambda name: "/bin/clockcross")
+    monkeypatch.setattr(crossings, "tool_executable", lambda name: "/bin/clockcross" if name == "clockcross" else None)
     monkeypatch.setattr(crossings, "run_tool", check)
     report = review(StateEnum.Incomplete)
     assert sdc.read_text() == clocks

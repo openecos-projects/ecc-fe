@@ -350,6 +350,7 @@ def _build_frontend_step_logs(step_log_path: str, report_log_path: str) -> list[
     report_dir = _optional_path(Path(report_log_path).parent if report_log_path else "")
     for item in (
         _existing_path_item(report_dir / "rtl_review_summary.md" if report_dir else "", "Review summary"),
+        _existing_path_item(report_dir / "rtl_buddy_cdc.log" if report_dir else "", "rtl-buddy-cdc log"),
         _existing_path_item(report_dir / "clockcross.log" if report_dir else "", "Clockcross log"),
         _existing_path_item(report_dir / "clockcross_domains.log" if report_dir else "", "Clockcross domain check log"),
         _existing_path_item(step_log_path, "Step log"),
@@ -373,6 +374,7 @@ def _build_frontend_step_reports(step: Any) -> list[dict[str, str]]:
         _existing_path_item(report_dir / "elab_summary.json" if report_dir else "", "Elab summary"),
         _existing_path_item(report_dir / "lint_summary.json" if report_dir else "", "Lint summary"),
         _existing_path_item(report_dir / "rtl_review.json" if report_dir else "", "RTL review"),
+        _existing_path_item(report_dir / "rtl_buddy_cdc.json" if report_dir else "", "rtl-buddy-cdc advisories"),
         _existing_path_item(report_dir / "clockcross.json" if report_dir else "", "Clockcross CDC/RDC"),
         _existing_path_item(report_dir / "clockcross_domains.json" if report_dir else "", "Clockcross domain check"),
         _existing_path_item(_first_existing(report_dir, ("yosys_precheck.json", "structural_probe.json")) if report_dir else "", "Yosys precheck"),
@@ -467,6 +469,7 @@ def _build_frontend_review_payload(step: Any) -> dict[str, Any]:
         "structural_probe": data.get("structural_probe", {}),
         "yosys_precheck": data.get("yosys_precheck", data.get("structural_probe", {})),
         "clockcross": data.get("clockcross", {}),
+        "rtl_buddy_cdc": data.get("rtl_buddy_cdc", {}),
         "profiles": data.get("profiles", []),
         "next_analyzers": data.get("next_analyzers", []),
         "delta": data.get("delta", {}),
