@@ -10,9 +10,12 @@ from pathlib import Path
 A = """create_clock -name A -period 4 [get_ports clk_a]
 set_input_delay -clock A 1 [get_ports d]
 """
-AB = A + """create_clock -name B -period 12 [get_ports clk_b]
-set_clock_groups -asynchronous -group {A} -group {B}
-"""
+B = "create_clock -name B -period 12 [get_ports clk_b]\n"
+AB = A + B + "set_clock_groups -asynchronous -group {A} -group {B}\n"
+DIV = A + "create_generated_clock -name DIV -source [get_ports clk_a] -divide_by 2 [get_nets div]\n"
+DIVIDER = """reg div;
+always @(posedge clk_a) div <= ~div;
+always @(posedge div) q <= d;"""
 DIRECT = """reg src;
 always @(posedge clk_a) src <= d;
 always @(posedge clk_b) q <= src;"""
@@ -114,13 +117,19 @@ always @(posedge clk_a or negedge combined_n)
 always @(posedge clk_a) enable <= d;
 wire gated_clk = clk_b & enable;
 always @(posedge gated_clk) q <= ~q;"""), AB),
-    "generated": (design("""reg div;
-always @(posedge clk_a) div <= ~div;
-always @(posedge div) q <= d;""", SINGLE),
-                  A + "create_generated_clock -name DIV -source [get_ports clk_a] -divide_by 2 [get_nets div]\n"),
+    "generated": (design(DIVIDER, SINGLE), DIV),
+    "div_async": (design(DIVIDER, SINGLE), DIV + "set_clock_groups -asynchronous -group {A} -group {DIV}\n"),
+    "div_data": (design(DIVIDER.replace("div <= ~div", "div <= d"), SINGLE), DIV),
+    "div_wrong": (design(DIVIDER.replace("posedge clk_a", "posedge clk_b")), DIV + B),
+    "external": (design("always @(posedge clk_b) q <= d;"), A + B),
+    "virtual": (design("always @(posedge clk_b) q <= d;", "input clk_b, d, output reg q"),
+                A.replace(" [get_ports clk_a]", "") + B),
+    "level_no_groups": (design(SYNC), A + B),
+    "level_partial": (design(SYNC), A),
+    "level_exclusive": (design(SYNC), AB.replace("-asynchronous", "-logically_exclusive")),
     "missing_sdc": (design(DIRECT), None),
     "wrong_clock": (design(DIRECT), AB.replace("clk_b", "typo")),
-    "no_groups": (design(DIRECT), AB.split("set_clock_groups")[0]),
+    "no_groups": (design(DIRECT), A + B),
     "untyped_input": (design("always @(posedge clk_a) q <= d;", SINGLE), A.split("set_input_delay")[0]),
 }
 CASES["generated_related"] = CASES["generated"]
@@ -169,7 +178,11 @@ PRIMARY = {
     "reset_domains": {"RDC-CROSS", "RST-UNSYNC"},
     "reset_logic": {"RDC-RESET-LOGIC", "RST-UNSYNC"},
     "gated": {"CLK-GATE"},
-    "generated": {"CDC-UNSYNC"},
+    "div_async": {"CDC-UNSYNC"},
+    "div_data": {"CDC-UNSYNC"},
+    "div_wrong": {"CDC-UNSYNC"},
+    "external": {"CDC-UNSYNC"},
+    "virtual": {"CDC-UNSYNC"},
     "missing_sdc": {"CDC-UNSYNC"},
     "wrong_clock": {"CDC-UNSYNC"},
     "no_groups": {"CDC-UNSYNC"},
@@ -185,15 +198,24 @@ ADVISORY = {
     "reset_logic": {"RDC-005"},
     "gated": {"CDC-010"},
     "wrong_clock": {"CDC-001", "CDC-021"},
+    "level_partial": {"CDC-021"},
     "untyped_input": {"CDC-011"},
     "two_bypasses": {"RDC-008"},
 }
-BLOCKING = {"direct", "reconvergence", "reset_domains", "generated", "missing_sdc", "wrong_clock", "no_groups"}
+BLOCKING = {
+    "direct", "reconvergence", "reset_domains", "missing_sdc", "wrong_clock", "no_groups",
+    "div_async", "div_data", "div_wrong", "external", "virtual",
+}
+# A synchronized path can expose an omitted relationship without blocking Review.
+CONSERVATIVE_PAIRS = {
+    "level_no_groups": [["A", "B"]], "no_groups": [["A", "B"]],
+    "external": [["A", "B"]], "virtual": [["A", "B"]],
+    "div_wrong": [["A", "DIV"]], "div_data": [["A", "DIV"]],
+}
 LIMITS = {
     "pulse": "missed: pulse formed directly from an input",
     "reset_bypass": "only general reset information for a single bypass",
     "no_groups": "only the conservative Clockcross pass detects this crossing",
-    "generated": "false positive until A and DIV are declared related",
 }
 
 
@@ -211,13 +233,26 @@ def main() -> None:
             expected = "violations" if name in ADVISORY else "completed"
             if sdc is None:
                 expected = "skipped"
-            elif name == "wrong_clock":
+            elif name in {"wrong_clock", "level_partial"}:
                 expected = "partial"
             actual = (code, report["clockcross"]["status"], primary, buddy["status"], advisory)
             target = (
                 int(name in BLOCKING), "violations" if name in BLOCKING else "completed",
                 PRIMARY.get(name, set()), expected, ADVISORY.get(name, set()),
             )
+            coverage = report["clockcross"].get("constraints", {})
+            pairs = CONSERVATIVE_PAIRS.get(name, [])
+            if coverage.get("conservative_only_pairs") != pairs:
+                failures.append(f"{name}: expected extra clock pairs {pairs}, got {coverage}")
+            if pairs or name in {"level_partial", "wrong_clock"}:
+                if coverage.get("status") != "needs_review" or report["summary"]["status"] != "needs_attention":
+                    failures.append(f"{name}: missing clock constraint warning {coverage}")
+            if name == "level_partial" and coverage.get("undeclared_domains") != ["clk_b"]:
+                failures.append(f"{name}: missing undeclared clock {coverage}")
+            if name == "generated" and not coverage.get("verified_dividers"):
+                failures.append(f"{name}: missing divider evidence {coverage}")
+            if name in {"generated", "level", "level_exclusive"} and coverage.get("status") != "checked":
+                failures.append(f"{name}: unexpected coverage warning {coverage}")
             print(name, *actual, LIMITS.get(name, ""), flush=True)
             if actual != target:
                 failures.append(f"{name}: expected {target}, got {actual}")

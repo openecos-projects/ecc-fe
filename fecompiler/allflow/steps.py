@@ -111,6 +111,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/review/runner.py",
             "tools/review/analyzer.py",
             "tools/review/crossings.py",
+            "tools/review/clock_constraints.py",
             "tools/review/rtl_buddy.py",
             "tools/review/inputs.py",
             "tools/review/structural_probe.py",
