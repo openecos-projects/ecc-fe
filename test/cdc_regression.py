@@ -147,6 +147,41 @@ for name, outputs, extra in (
 {extra}
 endmodule"""), A)
 
+pulse, _ = CASES["pulse"]
+CASES["falling"] = (pulse.replace("d & ~prev", "prev && !d"), AB)
+CASES["pulse_slow"] = (pulse, AB.replace("period 4", "period 20"))
+CASES["pulse_implicit"] = (pulse, A + B)
+CASES["pulse_no_sdc"] = (pulse, None)
+CASES["pulse_exclusive"] = (pulse, AB.replace("-asynchronous", "-logically_exclusive"))
+CASES["pulse_unrelated"] = (
+    pulse.replace("clk_a, clk_b, d", "clk_a, clk_b, d, en").replace("d & ~prev", "en & ~prev"),
+    AB + "set_input_delay -clock A 1 [get_ports en]\n",
+)
+
+reset, _ = CASES["reset_bypass"]
+CASES["reset_other_clk"] = (
+    reset.replace("clk_a, d", "clk_a, clk_b, d").replace(
+        "posedge clk_a or negedge rst_n)\n    if (!rst_n) bypass",
+        "posedge clk_b or negedge rst_n)\n    if (!rst_n) bypass",
+    ), AB,
+)
+CASES["reset_high"] = (
+    reset.replace("negedge", "posedge").replace("!rst_n", "rst_n").replace("!released", "released")
+    .replace("{released, meta} <= 0", "{released, meta} <= 3").replace("1'b1", "1'b0"), A,
+)
+CASES["reset_vector"] = (
+    reset.replace("reg meta, released;", "reg [1:0] chain;\nwire released = chain[1];")
+    .replace("{released, meta}", "chain").replace("{meta, 1'b1}", "{chain[0], 1'b1}"), A,
+)
+CASES["reset_no_tail"] = (
+    reset.replace("negedge released", "negedge rst_n").replace("!released", "!rst_n")
+    .replace("q <= d", "q <= released"), A,
+)
+CASES["reset_three"] = (
+    reset.replace("reg meta, released;", "reg meta, mid, released;")
+    .replace("{released, meta}", "{released, mid, meta}").replace("{meta, 1'b1}", "{mid, meta, 1'b1}"), A,
+)
+
 
 def review(base: Path, name: str, rtl: str, sdc: str | None) -> tuple[int, dict]:
     source = base / f"{name}.sv"
@@ -169,7 +204,7 @@ def review(base: Path, name: str, rtl: str, sdc: str | None) -> tuple[int, dict]
     return result.returncode, json.loads(report.read_text(encoding="utf-8"))
 
 
-# Baseline for clockcross 0.1.0 (including Review's reset-logic check) and
+# Baseline for clockcross 0.1.0 (including Review's structural warnings) and
 # rtl-buddy-cdc 0.8.2. Report any change, including improvements to known gaps.
 PRIMARY = {
     "direct": {"CDC-UNSYNC"},
@@ -186,8 +221,17 @@ PRIMARY = {
     "missing_sdc": {"CDC-UNSYNC"},
     "wrong_clock": {"CDC-UNSYNC"},
     "no_groups": {"CDC-UNSYNC"},
-    "reset_bypass": {"RST-UNSYNC"},
-    "two_bypasses": {"RST-UNSYNC"},
+    "pulse": {"CDC-PULSE-WIDTH"},
+    "falling": {"CDC-PULSE-WIDTH"},
+    "pulse_no_sdc": {"CDC-PULSE-WIDTH"},
+    "pulse_implicit": {"CDC-PULSE-WIDTH"},
+    "reset_bypass": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
+    "two_bypasses": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
+    "reset_high": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
+    "reset_vector": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
+    "reset_three": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
+    "reset_other_clk": {"CDC-UNSYNC", "RST-UNSYNC"},
+    "reset_no_tail": {"RST-UNSYNC"},
 }
 ADVISORY = {
     "direct": {"CDC-001"},
@@ -201,20 +245,20 @@ ADVISORY = {
     "level_partial": {"CDC-021"},
     "untyped_input": {"CDC-011"},
     "two_bypasses": {"RDC-008"},
+    "reset_other_clk": {"CDC-001"},
 }
 BLOCKING = {
     "direct", "reconvergence", "reset_domains", "missing_sdc", "wrong_clock", "no_groups",
-    "div_async", "div_data", "div_wrong", "external", "virtual",
+    "div_async", "div_data", "div_wrong", "external", "virtual", "reset_other_clk",
 }
 # A synchronized path can expose an omitted relationship without blocking Review.
 CONSERVATIVE_PAIRS = {
+    "pulse_implicit": [["A", "B"]],
     "level_no_groups": [["A", "B"]], "no_groups": [["A", "B"]],
     "external": [["A", "B"]], "virtual": [["A", "B"]],
     "div_wrong": [["A", "DIV"]], "div_data": [["A", "DIV"]],
 }
 LIMITS = {
-    "pulse": "missed: pulse formed directly from an input",
-    "reset_bypass": "only general reset information for a single bypass",
     "no_groups": "only the conservative Clockcross pass detects this crossing",
 }
 
@@ -227,7 +271,7 @@ def main() -> None:
             buddy = report["rtl_buddy_cdc"]
             primary = {
                 item["evidence"]["rule"] for item in report["issues"]
-                if item["origin"] in {"clockcross", "ecc_fe_rdc"}
+                if item["origin"] in {"clockcross", "ecc_fe_cdc", "ecc_fe_rdc"}
             }
             advisory = {item["rule_id"] for item in buddy.get("violations", [])}
             expected = "violations" if name in ADVISORY else "completed"
@@ -240,6 +284,17 @@ def main() -> None:
                 int(name in BLOCKING), "violations" if name in BLOCKING else "completed",
                 PRIMARY.get(name, set()), expected, ADVISORY.get(name, set()),
             )
+            for rule, endpoint in (("CDC-PULSE-WIDTH", "meta"), ("RDC-RESET-BYPASS", "bypass")):
+                if rule not in PRIMARY.get(name, set()):
+                    continue
+                warnings = [i for i in report["issues"] if i.get("evidence", {}).get("rule") == rule]
+                endpoints = sorted(i["evidence"]["endpoint"] for i in warnings)
+                wanted = [endpoint, "other"] if name == "two_bypasses" else [endpoint]
+                if endpoints != wanted or report["summary"]["status"] != "needs_attention":
+                    failures.append(f"{name}: expected alerts for {wanted}, got {endpoints}")
+                for issue in warnings:
+                    if issue["severity"] != "warning" or not issue["line"] or Path(issue["source"]).stem != name:
+                        failures.append(f"{name}: missing source warning {issue}")
             coverage = report["clockcross"].get("constraints", {})
             pairs = CONSERVATIVE_PAIRS.get(name, [])
             if coverage.get("conservative_only_pairs") != pairs:

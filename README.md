@@ -482,6 +482,19 @@ statistics and writes a separate flattened netlist for clockcross. The
 combined report includes ECC-FE warnings for common gates driving asynchronous
 reset pins. These warnings identify structures to inspect for possible glitches.
 
+Review also adds two non-blocking warnings to `rtl_review.json` and
+`rtl_review_summary.md` when Clockcross runs:
+
+- `CDC-PULSE-WIDTH` identifies a registered one-cycle pulse formed from a
+  primary input and its previous sample, such as `d & ~prev`, feeding a
+  synchronized single-bit crossing. Check that the receiver samples every
+  required event. Review warns when the source period is shorter than or
+  equal to the destination period, or when the periods cannot be verified.
+- `RDC-RESET-BYPASS` identifies registers using a raw reset input alongside
+  a release chain of at least two stages on the same clock edge. Review
+  traces constant-fed shift registers whose output drives an asynchronous
+  reset pin. Check each reported endpoint against the intended reset sequence.
+
 By default clockcross infers clocks and treats distinct domains as asynchronous.
 Use `--set review.sdc=clocks.sdc` to specify constraints for a new run.
 Declare asynchronous groups explicitly in that file. Clockcross normally treats

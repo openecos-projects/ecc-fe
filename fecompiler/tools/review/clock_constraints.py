@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 # Only accept literal, single-target declarations. Never evaluate user Tcl.
 _NAME = r"[a-zA-Z_][\w.:-]*"
 _CLOCK = re.compile(
-    rf"create_clock(?: -name ({_NAME}))? -period (?:\d+(?:\.\d*)?|\.\d+)"
+    rf"create_clock(?: -name ({_NAME}))? -period (\d+(?:\.\d*)?|\.\d+)"
     rf"(?: \[get_ports ({_NAME})\])?"
 )
 _DIVIDER = re.compile(
@@ -23,6 +24,7 @@ _INPUT_CLOCK = re.compile(rf" -clock (?:({_NAME})|\{{({_NAME})\}}|\[get_clocks (
 class ClockDeclarations:
     names: set[str] = field(default_factory=set)
     ports: dict[str, str] = field(default_factory=dict)
+    periods: dict[str, float] = field(default_factory=dict)
     dividers: dict[str, tuple[str, str]] = field(default_factory=dict)
     inputs: set[str] = field(default_factory=set)
     complete: bool = True
@@ -48,7 +50,7 @@ def read_clocks(sdc: Path) -> ClockDeclarations:
             else:
                 clocks.complete = False
         elif clock := _CLOCK.fullmatch(command):
-            name, port = clock.groups()
+            name, period, port = clock.groups()
             name = name or port
             if not name:
                 clocks.complete = False
@@ -56,6 +58,11 @@ def read_clocks(sdc: Path) -> ClockDeclarations:
             if name in clocks.names or port in clocks.ports:
                 clocks.complete = False
             clocks.names.add(name)
+            duration = float(period)
+            if math.isfinite(duration) and duration > 0:
+                clocks.periods[name] = duration
+            else:
+                clocks.complete = False
             if port:
                 clocks.ports[port] = name
         elif divider := _DIVIDER.fullmatch(command):

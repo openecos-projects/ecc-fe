@@ -219,6 +219,8 @@ def _format_summary_markdown(report: dict[str, Any]) -> str:
         f"- Clockcross: {crossing.get('status', 'not run')} {crossing.get('reason', '')}".rstrip(),
         f"- Unwaived errors: {summary.get('clockcross', {}).get('unwaived_errors', 0)}",
         f"- Reset logic warnings: {crossing.get('reset_logic_warnings', 0)}",
+        f"- Pulse width warnings: {crossing.get('pulse_warnings', 0)}",
+        f"- Reset bypass warnings: {crossing.get('reset_bypass_warnings', 0)}",
         *(f"- {line}" for line in _constraint_lines(crossing)),
         *(f"- {note}" for note in crossing.get("notes", [])),
         *(f"- {line}" for line in _advisory_lines(report)),
