@@ -105,6 +105,7 @@ _RESOURCE_ENV_KEYS = (
     "ECOS_FE_RESOURCE_ROOTS",
     "ECOS_FE_SOC_ROOT",
     "ECOS_SLANG",
+    "ECOS_CLOCKCROSS",
     "ECOS_VERILATOR",
     "VERILATOR_ROOT",
     "RISCV",
@@ -2182,12 +2183,15 @@ def _doctor_requirements(
             True,
         ),
         "yosys": ("yosys", "Yosys", ("yosys",), False),
+        "clockcross": (
+            "clockcross", "Clockcross CDC/RDC", (os.getenv("ECOS_CLOCKCROSS") or "clockcross",), False,
+        ),
     }
     definition = find_step_definition(step)
     if definition is not None:
         names: tuple[str, ...] = definition.doctor_checks
     else:
-        # Only what the steps of this flow need; Yosys is always optional.
+        # Only what the steps of this flow need, plus optional review tools.
         selected = [
             find_step_definition(name) for name in (flow_steps or tuple(_FLOW_STEPS))
         ]
@@ -2201,7 +2205,7 @@ def _doctor_requirements(
             name
             for name in ("slang", "verilator", "cxx", "make", "riscv")
             if name in needed
-        ) + ("yosys",)
+        ) + ("yosys", "clockcross")
     return tuple(checks[name] for name in names)
 
 
@@ -2226,6 +2230,7 @@ def _doctor_remediation(
         "verilator": invoked("ecc-fe resource install verilator"),
         "riscv": invoked("ecc-fe resource install riscv-toolchain"),
         "yosys": invoked("ecc-fe resource install yosys"),
+        "clockcross": invoked("ecc-fe resource install clockcross"),
     }
     system_hints = {
         "cxx": "Install a host C++ compiler and ensure c++ is on PATH.",

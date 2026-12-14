@@ -118,6 +118,16 @@ def test_provenance_tracks_the_fields_the_registry_declares() -> None:
     assert tracked("place") == set()
 
 
+def test_review_tracks_changes_in_the_clock_constraints(tmp_path) -> None:
+    sdc = tmp_path / "clocks.sdc"
+    workspace = {"review_sdc": str(sdc)}
+    sdc.write_text("create_clock -period 10 clk_a\n")
+    previous = provenance._step_configuration(workspace, {}, "review")
+    sdc.write_text("create_clock -period 12 clk_a\n")
+    current = provenance._step_configuration(workspace, {}, "review")
+    assert previous["review_sdc:content"] != current["review_sdc:content"]
+
+
 def test_tool_identity_follows_the_registry() -> None:
     for definition in step_definitions():
         identity = provenance._tool_identity(definition.name, definition.tool)
@@ -152,11 +162,11 @@ def test_doctor_checks_per_step() -> None:
         return [item[0] for item in cli_commands._doctor_requirements(step)]
 
     assert checks("prepare") == []
-    assert checks("review") == []
+    assert checks("review") == ["yosys", "clockcross"]
     assert checks("elab") == ["slang"]
     assert checks("lint") == ["verilator"]
     assert checks("sim") == ["verilator", "cxx", "make", "riscv"]
-    assert checks(None) == ["slang", "verilator", "cxx", "make", "riscv", "yosys"]
+    assert checks(None) == ["slang", "verilator", "cxx", "make", "riscv", "yosys", "clockcross"]
 
 
 def test_application_step_tables_name_only_registered_steps() -> None:

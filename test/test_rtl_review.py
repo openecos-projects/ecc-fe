@@ -7,12 +7,20 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tool_fakes import as_run_tool
 from fecompiler.allflow.profile import GENERIC_RTL
 from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, load_workspace
 from fecompiler.engine.flow import EngineFlow
 from fecompiler.tools.review.structural_probe import run_structural_probe
+
+
+@pytest.fixture(autouse=True)
+def _isolate_optional_checker(monkeypatch):
+    # The mock Yosys probes here don't run an external clockcross installation.
+    monkeypatch.setattr("fecompiler.tools.review.crossings.tool_executable", lambda name: None)
 
 
 def test_rtl_review_step_generates_structured_report(tmp_path: Path, monkeypatch):
@@ -131,6 +139,7 @@ def test_rtl_review_uses_design_scope_for_generic_rtl(tmp_path: Path, monkeypatc
     assert report["scope"] == "design"
     assert report["structural_probe"]["scope"] == "design"
     assert report["structural_probe"]["mode"] == "design_yosys_precheck"
+    assert report["clockcross"]["status"] == "unavailable"
     assert all(issue["ownership"] == "design" for issue in report["issues"])
     assert report["summary"]["actionable_issues"] == len(report["issues"])
 
@@ -915,3 +924,83 @@ def test_design_wide_counts_leave_a_bundled_core_out(tmp_path: Path) -> None:
         SourceFile(tmp_path / "thirdparty" / "busy.v", busy), mine
     )
     assert "Reset appears heavily distributed" in titles(SourceFile(tmp_path / "cpu" / "busy.v", busy), mine)
+
+
+@pytest.mark.parametrize(("kind", "ports", "warnings"), [
+    ("$adff", {"ARST": [7]}, 1),
+    ("$aldff", {"ALOAD": [7], "AD": ["0", "1"]}, 1),
+    ("$aldff", {"ALOAD": [7], "AD": [4]}, 0),
+    ("$sdff", {"SRST": [7]}, 0),
+])
+def test_gates_driving_async_reset_pins(kind, ports, warnings):
+    from fecompiler.tools.review.crossings import _reset_logic_issues
+
+    module = {"cells": {
+        "gate": {"type": "$and", "connections": {"A": [2], "B": [3], "Y": [7]}},
+        "ff": {"type": kind, "connections": ports},
+    }}
+    assert len(_reset_logic_issues(module)) == warnings
+
+
+def test_crossing_report_gate_waiver_and_failed_retries(tmp_path, monkeypatch):
+    from fecompiler.tools.common.process import ToolResult
+    from fecompiler.tools.review import crossings
+
+    rtl = tmp_path / "top.sv"
+    rtl.write_text("module top(input clk_a, clk_b, d, output reg q);\n"
+                   "  reg src;\n  always @(posedge clk_a) src <= d;\n"
+                   "  always @(posedge clk_b) q <= src;\nendmodule\n")
+    root = tmp_path / "ws"
+    create_workspace(CreateWorkspaceData(
+        directory=str(root), frontend_design_kind=GENERIC_RTL,
+        parameters={"Design": "top", "Top module": "top"}, rtl_list=[str(rtl)],
+    ))
+    workspace = load_workspace(str(root))
+    engine = EngineFlow(workspace=workspace)
+    engine.create_step_workspaces()
+    assert engine.run_step("prepare", rerun=True) == StateEnum.Success
+    directory = root / "review_fe" / "report"
+
+    def probe(workspace, step, *, flat_netlist, parameters):
+        if flat_netlist:
+            flat_netlist.write_text(json.dumps({"modules": {"top": {"cells": {}}}}))
+        return {"status": "success", "top_module": "top"}
+
+    def check(command, **kwargs):
+        assert command[1] == "clockcross_netlist.json"
+        assert command[command.index("--top") + 1] == "top"
+        output = Path(command[command.index("--output") + 1])
+        assert not output.exists()
+        output.write_text(json.dumps({
+            "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": False,
+            "summary": {"error": 1, "warning": 0, "info": 0}, "stats": {}, "notes": [],
+            "findings": [{
+                "rule": "CDC-UNSYNC", "message": "Direct crossing", "severity": "error",
+                "from": "src", "to": "q", "from_location": f"{rtl}:3", "to_location": f"{rtl}:4",
+                "from_domain": "clk_a", "to_domain": "clk_b",
+            }],
+        }))
+        return ToolResult(1, "")
+
+    def review(expected):
+        assert engine.run_step("review", rerun=True) == expected
+        return json.loads((directory / "rtl_review.json").read_text())
+
+    monkeypatch.setattr(crossings, "run_structural_probe", probe)
+    monkeypatch.setattr(crossings, "tool_executable", lambda name: "/bin/clockcross")
+    monkeypatch.setattr(crossings, "run_tool", check)
+    report = review(StateEnum.Incomplete)
+    issue = next(item for item in report["issues"] if item["origin"] == "clockcross")
+    assert (issue["category"], issue["source"], issue["line"]) == ("cdc", str(rtl), 4)
+    assert report["summary"]["clockcross"]["unwaived_errors"] == 1
+    assert report["summary"]["actionable_errors"] == 1
+    workspace["review_waivers"] = [{"fingerprint": issue["fingerprint"], "reason": "Reviewed externally"}]
+    assert review(StateEnum.Success)["summary"]["clockcross"]["unwaived_errors"] == 0
+
+    monkeypatch.setattr(crossings, "run_tool", lambda *a, **kw: ToolResult(0, ""))
+    retry = review(StateEnum.Incomplete)
+    assert retry["clockcross"]["status"] == "failed"
+    assert not (directory / "clockcross.json").exists()
+    assert not retry["resolved_issues"]
+    monkeypatch.setattr(crossings, "run_tool", lambda *a, **kw: ToolResult(124, "", timed_out=True))
+    assert review(StateEnum.Incomplete)["clockcross"]["status"] == "timeout"

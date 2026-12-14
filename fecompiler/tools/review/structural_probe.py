@@ -68,7 +68,10 @@ _STRUCTURAL_SCRIPT = "yosys_precheck.ys"
 
 
 
-def run_structural_probe(workspace: dict[str, Any], step: Any) -> dict[str, Any]:
+def run_structural_probe(
+    workspace: dict[str, Any], step: Any, *,
+    flat_netlist: Path | None = None, parameters: tuple[str, ...] = (),
+) -> dict[str, Any]:
     """Run a bounded Yosys precheck for the profile's user-owned RTL."""
     report_dir = Path(step.report["dir"])
     script_dir = Path(step.script["dir"])
@@ -163,7 +166,10 @@ def run_structural_probe(workspace: dict[str, Any], step: Any) -> dict[str, Any]
     netlist_path = Path(paths["netlist"])
     frontend = _select_yosys_frontend(yosys, inputs)
     script_path.write_text(
-        _build_yosys_script(inputs, workspace, stat_path, netlist_path, frontend=frontend),
+        _build_yosys_script(
+            inputs, workspace, stat_path, netlist_path, frontend=frontend,
+            flat_netlist=flat_netlist, parameters=parameters,
+        ),
         encoding="utf-8",
     )
 

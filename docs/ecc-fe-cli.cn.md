@@ -266,8 +266,47 @@ ecc-fe doctor --step sim
 ```
 
 `doctor` 会检查 Slang、Verilator、主机 C++ 编译器、Make、RISC-V 工具链、
-前端 catalog 和资源清单。Yosys 是 review 增强能力，缺失时只提示 attention。
-它不属于默认必需资源，可以按需执行 `ecc-fe resource install yosys`。
+前端 catalog 和资源清单。Yosys 和 clockcross 是 review 的可选工具，
+缺失时 `doctor` 提示 `attention`。
+
+### 跨时钟域和跨复位域预检
+
+注册表提供 `tool:clockcross` 后，可执行 `ecc-fe resource install clockcross`，
+资源管理器会同时解析 Yosys 依赖。也可以用 `ECOS_CLOCKCROSS` 指定本地可执行文件，
+或将 `clockcross` 加入 `PATH`。在工程目录运行
+
+```bash
+ecc-fe doctor --step review
+ecc-fe run --run-id crossings --to review
+```
+
+检查结果位于 `runs/crossings/review_fe/report/`。先看 `rtl_review_summary.md`
+里的 CDC / RDC 和源码位置。`rtl_review.json` 包含合并后的问题和检查状态，
+`clockcross.json` 保存工具原始路径、时钟域和复位域，工具故障可查 `clockcross.log`。
+
+- `completed` 表示工具完成分析。请核对报告中的警告、黑盒模块和被忽略的约束。
+- `violations` 表示工具发现错误。用户 RTL 中未豁免的错误会阻止 review 通过。
+- `unavailable` 或 `skipped` 表示缺少工具、Yosys 未成功或顶层参数覆盖超出整数范围。
+  这时仍可查看其他检查的结果。安装工具后可执行 `ecc-fe run --run-id crossings --only review --force`。
+- `failed` 或 `timeout` 表示执行失败、报告异常或超时，review 会停止。
+
+例如，寄存器直接采样另一个异步时钟域的信号时，查 `CDC-UNSYNC`。
+两个寄存器共用时钟但发送端能够独立异步复位时，查 `RDC-CROSS`。
+ECC-FE 还会用 `RDC-RESET-LOGIC` 提醒检查直接驱动异步复位引脚的常见组合门，
+需要结合复位顺序和电路时序判断是否会产生毛刺。
+
+默认由工具推断时钟关系。要提供时钟约束，可在工程里写 `clocks.sdc`，例如
+
+```tcl
+create_clock -name A -period 10 [get_ports clk_a]
+create_clock -name B -period 7 [get_ports clk_b]
+set_clock_groups -asynchronous -group {A} -group {B}
+```
+
+执行 `ecc-fe run --run-id constrained --to review --set review.sdc=clocks.sdc`。
+clockcross 默认将约束文件中声明的时钟视为相关时钟。设计中的异步时钟需明确分组，
+遗漏分组可能漏报。修改文件内容后，可用 `ecc-fe status --run-id constrained` 查看过期步骤。
+`review.sdc` 用于预检，`design.sdc` 用于交接。
 
 ## 资源管理
 

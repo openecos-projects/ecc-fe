@@ -136,7 +136,7 @@ ecc-fe/
 │   ├── engine/                 # EngineFlow orchestration
 │   ├── tools/
 │   │   ├── prepare/            # merge CPU/SoC/filelist inputs
-│   │   ├── review/             # CPU-only RTL quality and Yosys precheck
+│   │   ├── review/             # RTL quality, Yosys precheck and clockcross
 │   │   ├── slang/              # slang elaboration step
 │   │   ├── verilator/          # lint + simulation step
 │   │   ├── common/             # shared RTL parsing helpers
@@ -156,7 +156,7 @@ ecc-fe/
 
 ```text
 prepare (fe)        normalize CPU/SoC/filelist inputs
-review  (fe)        CPU-only RTL quality review and optional Yosys precheck
+review  (fe)        RTL quality review and optional Yosys and CDC/RDC checks
 elab    (slang)     SystemVerilog elaboration and hierarchy/semantic check
 lint    (verilator) Verilator lint diagnostics
 sim     (verilator) compile simulator, build images, run simulation cases
@@ -171,7 +171,7 @@ stronger tools or require more runtime context.
 | Step | Main question | What it does | Key outputs | Failure meaning |
 | --- | --- | --- | --- | --- |
 | `prepare` | Are the selected CPU, SoC harness, wrappers, include paths, defines, and filelists normalized into one usable RTL input set? | Parses CPU filelists, SoC filelists, adapter filelists, nested `.f` files, `+incdir+` entries, and `+define+` entries.  It also records source metadata and writes the merged RTL view consumed by later steps. | `prepare_fe/output/merged_rtl.f`, `prepare_fe/output/prepared_inputs.json`, `prepare_fe/report/prepare.rpt` | The project inputs are structurally incomplete: missing RTL, missing wrapper/socket expectations, bad filelist paths, or incompatible catalog metadata. |
-| `review` | Is the user CPU RTL healthy enough to inspect before running compiler-grade checks? | Reviews CPU RTL only and intentionally ignores the SoC harness.  It scans source text for RTL quality risks such as clock/reset usage, always-block style, case/default patterns, assignment style, hot signal references, and other static review hints.  If Yosys is available, it also runs a bounded CPU-only structural precheck that reports structural diagnostics and records inferred cells, fanout, fanin and combinational depth for comparing runs. | `review_fe/report/rtl_review.json`, `review_fe/report/rtl_review_summary.md`, `review_fe/report/yosys_precheck.json`, `review_fe/report/yosys_precheck.log` | A blocking CPU RTL quality issue was found, or Yosys produced a real parse/hierarchy/structural error.  If Yosys is unavailable, review can still succeed with the source-scan portion and reports Yosys as unavailable. |
+| `review` | What structural risks are present in the user RTL? | Scans the design (CPU only for CPU projects), runs optional Yosys checks for hierarchy, cells, fanout, fanin and combinational depth, and checks clock and reset crossings when clockcross is available. | `review_fe/report/rtl_review.json`, `rtl_review_summary.md`, `yosys_precheck.json`, `yosys_precheck.log`, `clockcross.json`, `clockcross.log` | Yosys detected a blocking structural error, clockcross failed to run, or the user's RTL has an unwaived clockcross error. Missing optional tools are reported separately. |
 | `elab` | Can a SystemVerilog frontend understand the complete design hierarchy? | Runs full Slang elaboration on the prepared RTL. It checks syntax, package/include/define handling, module resolution, top selection, parameter/port structure, and semantic consistency. The source-scanned module inventory is informational; only Slang diagnostics are authoritative for unresolved modules and readiness. | `elab_slang/report/log.txt`, `elab_slang/report/elab_summary.json`, `elab_slang/report/elab.rpt` | The RTL cannot be elaborated as a complete SystemVerilog design: syntax errors, unresolved modules, bad hierarchical references, bad packages/includes, or incompatible language constructs. |
 | `lint` | Does Verilator accept the RTL for simulation-oriented lint rules? | Runs `verilator --lint-only` with the prepared files, include directories, defines, and top module.  It parses Verilator diagnostics into structured errors, warnings, rule groups, and per-file hotspots for GUI display. | `lint_verilator/report/log.txt`, `lint_verilator/report/lint_summary.json`, `lint_verilator/report/lint.rpt` | Verilator found errors or returned a non-zero status.  Typical causes include unsupported constructs, width/range problems, undriven or multidriven signals, missing pins, latch/case warnings promoted by policy, or tool invocation problems. |
 | `sim` | Can the selected CPU and SoC harness build and run real software images? | Compiles the prepared RTL plus the configured C++ simulator testbench with Verilator. It builds requested test programs when needed, runs each simulation case, captures logs, preserves per-run history, and emits VCD waveforms. | `sim_verilator/output/<design>_sim`, `sim_verilator/output/cases/<case>/`, `sim_verilator/report/cases.json`, `sim_verilator/report/log.txt`, `sim_verilator/report/runs/<run_id>/` | The simulator failed to compile, a test image could not be built, a case returned failure, timeout policy failed, or the runtime/testbench configuration is incomplete. |
@@ -265,6 +265,8 @@ workspace created with `--workspace <dir>` has the same layout.
 ├── review_fe/report/
 │   ├── rtl_review.json
 │   ├── rtl_review_summary.md
+│   ├── clockcross.json          # raw findings when clockcross ran
+│   ├── clockcross.log
 │   ├── yosys_precheck.json
 │   └── yosys_precheck.log
 ├── elab_slang/report/log.txt
@@ -441,7 +443,7 @@ only transport locations; clients trust registry locks, not the tag name.
 
 ## Tool Dependencies
 
-`ecc-fe` does not carry Slang, Verilator, Yosys, Surfer, or the RISC-V GCC
+`ecc-fe` does not carry Slang, Verilator, Yosys, clockcross, Surfer, or the RISC-V GCC
 toolchain as repo-local binaries. Supply them through ECOS Studio Resource
 Manager when a registry entry is available, import a local resource, or make an
 equivalent executable available on `PATH`.
@@ -453,6 +455,7 @@ slang                         # or ECOS_SLANG=/path/to/slang
 verilator                     # or ECOS_VERILATOR=/path/to/verilator
 riscv32-unknown-elf-gcc       # or RISCV_PREFIX=<prefix>
 yosys                         # or an OSS CAD Suite resource root
+clockcross                    # or ECOS_CLOCKCROSS=/path/to/clockcross
 ECOS_SURFER_ASSETS_PATH       # offline Surfer web application used by Wave
 ```
 
@@ -469,6 +472,29 @@ ECOS_FE_SOC_ROOT=/path/to/ecc-fe-soc-ysyx-am
 `ECOS_FE_RESOURCE_ROOTS` is an ordered path list. Catalog discovery and
 third-party path resolution search these roots before falling back to resources
 inside a source checkout.
+
+### Optional CDC/RDC checks
+
+When the registry offers `tool:clockcross`, `ecc-fe resource install clockcross`
+also resolves Yosys. Check both with `ecc-fe doctor --step review`. Run
+`ecc-fe run --to review` in a project. Review retains the hierarchical Yosys
+statistics and writes a separate flattened netlist for clockcross. The
+combined report includes ECC-FE warnings for common gates driving asynchronous
+reset pins. These warnings identify structures to inspect for possible glitches.
+
+By default clockcross infers clocks and treats distinct domains as asynchronous.
+Use `--set review.sdc=clocks.sdc` to specify constraints for a new run.
+Declare asynchronous groups explicitly in that file. Clockcross treats
+constrained clocks as related by default. Check its notes for ignored constraints
+and opaque modules. Integer top parameter overrides are supported. Other values
+skip crossing analysis. Inspect `clockcross.status` in `rtl_review.json`
+to distinguish a completed analysis from skipped or unavailable checks.
+
+To build the standalone Linux x86_64 asset, run
+`uv run --frozen --group packaging --python 3.11 bash .github/scripts/package-clockcross.sh dist`.
+The script verifies the upstream 0.1.0 source archive and packages the JSON
+checker, its runtime and license. Publish the versioned archive and SHA256
+sidecar together and lock the actual archive size and digest in the registry.
 
 ## Resource Manager Integration
 

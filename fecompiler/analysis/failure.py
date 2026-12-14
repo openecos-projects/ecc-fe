@@ -151,6 +151,10 @@ def _prepare_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list
 
 def _review_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str]) -> None:
     review = _mapping(detail.get("review"))
+    crossing = _mapping(review.get("clockcross"))
+    if crossing.get("status") in {"failed", "timeout"}:
+        causes.append(_cause("tool", str(crossing.get("reason") or "Clockcross failed"), tool="clockcross"))
+        advice.append("check clockcross.log and the constraints named by review.sdc")
     precheck = _mapping(review.get("yosys_precheck") or review.get("structural_probe"))
     if str(precheck.get("status") or "").lower() == "failed" and precheck.get("reason"):
         # What the tool said, before the issues derived from it.
@@ -162,13 +166,13 @@ def _review_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[
             _cause(
                 "review_issue",
                 str(issue.get("title") or issue.get("detail") or "review issue"),
-                rule=str(issue.get("category") or ""),
-                advice=_clip(issue.get("recommendation")),
+                rule=str(_mapping(issue.get("evidence")).get("rule") or issue.get("category") or ""),
+                advice=_clip(issue.get("recommendation") or issue.get("detail")),
                 ownership=str(issue.get("ownership") or ""),
                 **_located(issue),
             )
         )
-    if causes:
+    if any(cause["category"] == "review_issue" for cause in causes):
         advice.append(
             "fix the issues in your sources; one that is intended can be waived "
             "(review.waivers)"

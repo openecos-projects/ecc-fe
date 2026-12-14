@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
 from fecompiler.allflow.steps import find_step_definition
-from fecompiler.resources import frontend_repo_root
+from fecompiler.resources import frontend_repo_root, tool_executable
 from fecompiler.tools.common.rtl_inputs import incdirs, workspace_input_fingerprint
 from fecompiler.tools.common.sv_includes import included_files
 from fecompiler.tools.common.tool_config import config_paths
@@ -173,7 +172,7 @@ def _tool_identity(step_name: str, tool: str) -> dict[str, Any]:
         )
     ]
     executables = {
-        name: _path_identity(shutil.which(name) or name)
+        name: _path_identity(tool_executable(name) or name)
         for name in (definition.executables if definition else ())
     }
     return {

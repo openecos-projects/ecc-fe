@@ -38,7 +38,7 @@ from fecompiler.utility.atomic_write import atomic_write_json
 DEFAULT_REGISTRY_URL = "https://emin017.github.io/ecos-registry/tool-registry.json"
 ALL_PLATFORM = "all-platform"
 EXECUTABLE_TOOLS = frozenset(
-    {"ecc-fe", "slang", "verilator", "yosys", "riscv-toolchain"}
+    {"ecc-fe", "slang", "verilator", "yosys", "clockcross", "riscv-toolchain"}
 )
 
 

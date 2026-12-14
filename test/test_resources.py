@@ -122,7 +122,7 @@ def test_frozen_runtime_discovers_sibling_fecompiler_directory(
     assert changed["ECOS_FE_COMPILER_ROOT"] == str(runtime.resolve())
 
 
-@pytest.mark.parametrize("name", ["slang", "yosys"])
+@pytest.mark.parametrize("name", ["slang", "yosys", "clockcross"])
 def test_executable_tools_require_their_named_binary(tmp_path, name: str) -> None:
     root = tmp_path / name
     root.mkdir()

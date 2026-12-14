@@ -36,6 +36,7 @@ from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.core.version_info import ecc_fe_version
 from fecompiler.cli.project.config import run_setting_differences
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
+from fecompiler.resources import tool_executable
 from fecompiler.tools.common.filelist import Filelist, parse_filelist
 from fecompiler.tools.common.sv_module import (
     macro_names,
@@ -361,7 +362,7 @@ def _tools(steps: list[dict[str, Any]]) -> dict[str, Any]:
     )
     tools: dict[str, Any] = {}
     for name in names:
-        path = shutil.which(name)
+        path = tool_executable(name)
         tools[name] = {
             "path": str(Path(path).resolve()) if path else None,
             "version": _tool_version(path) if path else None,
