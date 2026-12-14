@@ -151,6 +151,10 @@ def _prepare_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list
 
 def _review_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str]) -> None:
     review = _mapping(detail.get("review"))
+    buddy = _mapping(review.get("rtl_buddy_cdc"))
+    if buddy.get("status") in {"failed", "timeout"}:
+        causes.append(_cause("tool", str(buddy.get("reason") or "rtl-buddy-cdc failed"), tool="rtl-buddy-cdc"))
+        advice.append("check rtl_buddy_cdc.log and review.sdc")
     crossing = _mapping(review.get("clockcross"))
     if crossing.get("status") in {"failed", "timeout"}:
         causes.append(_cause("tool", str(crossing.get("reason") or "Clockcross failed"), tool="clockcross"))

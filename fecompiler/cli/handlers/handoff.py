@@ -219,7 +219,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
                 "steps": steps,
                 "lint": _lint_conclusion(Path(context.workspace_dir)),
             },
-            "tools": _tools(steps),
+            "tools": _tools(steps, parameters),
             "conventions": {
                 "frontend_defines": list(FRONTEND_DEFINES),
                 "default_timescale": FRONTEND_TIMESCALE,
@@ -350,7 +350,7 @@ def _lint_conclusion(workspace: Path) -> dict[str, Any] | None:
     }
 
 
-def _tools(steps: list[dict[str, Any]]) -> dict[str, Any]:
+def _tools(steps: list[dict[str, Any]], parameters: dict[str, Any]) -> dict[str, Any]:
     from fecompiler.cli.commands import _tool_version
 
     used = {step["step"] for step in steps}
@@ -358,14 +358,14 @@ def _tools(steps: list[dict[str, Any]]) -> dict[str, Any]:
         executable
         for definition in step_definitions()
         if definition.name in used
-        for executable in definition.executables
+        for executable in definition.executables_for(parameters)
     )
     tools: dict[str, Any] = {}
     for name in names:
         path = tool_executable(name)
         tools[name] = {
             "path": str(Path(path).resolve()) if path else None,
-            "version": _tool_version(path) if path else None,
+            "version": _tool_version(path, name) if path else None,
         }
     return tools
 

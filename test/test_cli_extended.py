@@ -192,7 +192,8 @@ def test_param_list_types_validation_and_dash_prefixed_value(
         capsys, "param", "list", "--all", "--workspace", str(workspace)
     )
     assert exit_code == 0
-    assert len(payload["records"]) == 27
+    assert len(payload["records"]) == 28
+    assert any(item["param"] == "review.rtl_buddy_cdc" for item in payload["records"])
     assert any(item["param"] == "review.sdc" for item in payload["records"])
     assert any(item["param"] == "review.sync_groups" for item in payload["records"])
 

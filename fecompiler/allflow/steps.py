@@ -57,6 +57,12 @@ class StepDefinition:
     def directory(self, workspace_dir: str | Path) -> Path:
         return Path(workspace_dir) / self.directory_name
 
+    def executables_for(self, settings: dict[str, Any]) -> tuple[str, ...]:
+        """Omit the opt-in checker from signatures and handoffs when disabled."""
+        if self.name == "review" and not settings.get("review_rtl_buddy_cdc"):
+            return tuple(name for name in self.executables if name != "rtl-buddy-cdc")
+        return self.executables
+
     def create_handler(self) -> Any:
         module_name, _, attribute = self.handler.partition(":")
         return getattr(import_module(module_name), attribute)()
@@ -96,12 +102,13 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
         tool="fe",
         handler="fecompiler.tools.review.runner:RtlReviewStep",
         qor_report="rtl_review.json",
-        config_fields=("review_waivers", "review_sdc", "review_sync_groups", "design_parameters"),
+        config_fields=("review_waivers", "review_sdc", "review_sync_groups", "review_rtl_buddy_cdc", "design_parameters"),
         config_files=("review_sdc",),
         source_files=(
             "tools/review/runner.py",
             "tools/review/analyzer.py",
             "tools/review/crossings.py",
+            "tools/review/rtl_buddy.py",
             "tools/review/inputs.py",
             "tools/review/structural_probe.py",
             "tools/review/probe_common.py",
@@ -112,8 +119,8 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/review/probe_diagnostics.py",
             "tools/review/probe_risks.py",
         ),
-        executables=("yosys", "clockcross"),
-        doctor_checks=("yosys", "clockcross"),
+        executables=("yosys", "clockcross", "rtl-buddy-cdc"),
+        doctor_checks=("yosys", "clockcross", "rtl-buddy-cdc"),
     ),
     StepDefinition(
         name="elab",

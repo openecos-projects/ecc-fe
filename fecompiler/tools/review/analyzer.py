@@ -220,9 +220,16 @@ def finalize_review_report(
         issue.get("ownership") == "tool" and issue.get("severity") in {"error", "warning"}
         for issue in current_issues
     )
-    if actionable_counts["error"] or actionable_counts["warning"]:
+    buddy = report.get("rtl_buddy_cdc", {})
+    buddy_status = buddy.get("status", "disabled")
+    if buddy:
+        summary["rtl_buddy_cdc"] = {
+            "status": buddy_status, "reason": buddy.get("reason", ""),
+            "advisories": len(buddy.get("violations", [])),
+        }
+    if actionable_counts["error"] or actionable_counts["warning"] or buddy.get("violations"):
         summary["status"] = "needs_attention"
-    elif tool_limit or (crossing and not checked_crossings):
+    elif tool_limit or (crossing and not checked_crossings) or buddy_status not in {"disabled", "completed"}:
         summary["status"] = "tool_limited"
     else:
         summary["status"] = "clean"

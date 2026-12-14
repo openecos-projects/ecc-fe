@@ -51,7 +51,7 @@ def build_step_provenance(
         source = workspace_input_fingerprint(workspace)
     configuration = _step_configuration(workspace, parameters, step_name)
     resources = _resource_versions(parameters)
-    tools = _tool_identity(step_name, tool)
+    tools = _tool_identity(step_name, tool, configuration)
     upstream_identity = {
         "step": str((upstream or {}).get("step", "")),
         "signature": str((upstream or {}).get("signature", "")),
@@ -160,7 +160,7 @@ def _resource_versions(parameters: dict[str, Any]) -> Any:
     return _normalize_value(versions) if isinstance(versions, (dict, list)) else {}
 
 
-def _tool_identity(step_name: str, tool: str) -> dict[str, Any]:
+def _tool_identity(step_name: str, tool: str, configuration: dict[str, Any]) -> dict[str, Any]:
     root = frontend_repo_root()
     definition = find_step_definition(step_name)
     source_files = [
@@ -173,7 +173,7 @@ def _tool_identity(step_name: str, tool: str) -> dict[str, Any]:
     ]
     executables = {
         name: _path_identity(tool_executable(name) or name)
-        for name in (definition.executables if definition else ())
+        for name in (definition.executables_for(configuration) if definition else ())
     }
     return {
         "runner": tool,

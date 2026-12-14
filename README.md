@@ -503,7 +503,22 @@ parameter overrides are supported. Other values
 skip crossing analysis. Inspect `clockcross.status` in `rtl_review.json`
 to distinguish a completed analysis from skipped or unavailable checks.
 
-To build the standalone Linux x86_64 asset, run
+For a supplemental check, put `rtl-buddy-cdc` on PATH or set
+`ECOS_RTL_BUDDY_CDC` to its executable (tested with 0.8.2). Run
+`ecc-fe run --to review --set review.rtl_buddy_cdc=true --set review.sdc=clocks.sdc`.
+It uses the same flattened netlist and the original SDC, independently of
+Clockcross. Declare asynchronous groups and input timing explicitly. Check
+the asynchronous crossing count and `rtl_buddy_cdc.status` in `rtl_review.json`.
+Missing constraints or tools yield `skipped` or `unavailable`. Unresolved
+domains or truncated paths can yield `partial`. Findings are advisory and
+listed separately in `rtl_buddy_cdc.json`. Execution errors, inconsistent
+reports and timeouts fail Review. The checker is off by default.
+
+With both checkers, Yosys and the checkout's ecc-fe on PATH, run
+`python test/cdc_regression.py` to compare the expected rules, statuses and
+Review exit codes. The baseline records known misses and false positives.
+
+To build the standalone Clockcross Linux x86_64 asset, run
 `uv run --frozen --group packaging --python 3.11 bash .github/scripts/package-clockcross.sh dist`.
 The script verifies the upstream 0.1.0 source archive and packages the JSON
 checker, its runtime and license. Publish the versioned archive and SHA256

@@ -58,7 +58,16 @@ PARAMETERS = (
         "string",
         "",
         "review",
-        "Optional clockcross constraints. Review also checks distinct clock domains conservatively.",
+        "Optional clock and reset crossing constraints. Review also checks distinct clock domains conservatively.",
+        advanced=True,
+    ),
+    ParameterSchema(
+        "review.rtl_buddy_cdc",
+        "review_rtl_buddy_cdc",
+        "boolean",
+        False,
+        "review",
+        "Run supplemental rtl-buddy-cdc checks with review.sdc. Findings are advisory.",
         advanced=True,
     ),
     ParameterSchema(

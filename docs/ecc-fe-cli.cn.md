@@ -316,6 +316,22 @@ Review 会把报告中识别出的各个时钟源分别成组，用同一份网�
 修改约束文件内容后，可用 `ecc-fe status --run-id constrained` 查看过期步骤。
 `review.sdc` 用于预检，`design.sdc` 用于交接。
 
+如需第二套检查，可把 `rtl-buddy-cdc` 加入 `PATH`，或用 `ECOS_RTL_BUDDY_CDC`
+指定可执行文件。已验证版本为 0.8.2。在工程目录执行
+
+```bash
+ecc-fe doctor --step review
+ecc-fe run --run-id dual --to review --set review.sdc=clocks.sdc --set review.rtl_buddy_cdc=true
+```
+
+该选项默认关闭。启用后，工具读取同一份展平网表和用户原始 SDC，可独立于 Clockcross 运行。
+请按实际设计声明异步时钟组和输入时序。查看 `rtl_review.json` 中的
+`rtl_buddy_cdc.status` 和 `summary.async_crossings`（位于 `rtl_buddy_cdc` 下）。
+未提供 SDC 时显示 `skipped`，找不到工具时显示 `unavailable`，时钟域无法解析或
+路径截断时可能显示 `partial`。漏写异步分组可能让工具识别到的异步路径数为零。
+`violations` 表示有待核查的提示，详见 `rtl_buddy_cdc.json`。这些提示单独列出，
+由设计者复核。启动失败、报告异常或超时会阻止 Review 通过，可查 `rtl_buddy_cdc.log`。
+
 ## 资源管理
 
 ```bash
