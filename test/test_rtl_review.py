@@ -1168,3 +1168,84 @@ def test_group_divider_only_with_unambiguous_evidence(tmp_path):
         assert coverage["status"] == "needs_review"
     module["cells"]["ff"]["connections"]["CLK"] = [5]
     assert not group_dividers(clocks, module, domains, [["A"], ["DIV"]])
+
+
+def test_pulse_requires_the_same_input_and_sampling_edge(tmp_path):
+    from fecompiler.tools.review.clock_constraints import read_clocks
+    from fecompiler.tools.review.crossing_patterns import pulse_issues
+
+    def register(d, q):
+        return {
+            "type": "$dff", "parameters": {"CLK_POLARITY": "1"},
+            "connections": {"D": [d], "Q": [q], "CLK": [2]},
+        }
+
+    cells = {
+        "delay": register(3, 4),
+        "inv": {"type": "$not", "connections": {"A": [4], "Y": [5]}},
+        "edge": {"type": "$and", "connections": {"A": [5], "B": [3], "Y": [6]},
+                 "attributes": {"src": "core.sv:17.5"}},
+        "event": register(6, 7),
+    }
+    module = {
+        "ports": {"start": {"direction": "input", "bits": [3]}}, "cells": cells,
+        "netnames": {"start": {"bits": [3]}, "event_q": {"bits": [7]}},
+    }
+    report = {"crossings": [{
+        "from": "event_q", "to": "capture", "from_domain": "S", "to_domain": "D",
+        "status": "synchronized", "bits": 1,
+    }]}
+    path = tmp_path / "clocks.sdc"
+    path.write_text("create_clock -name S -period 4 [get_ports s]\ncreate_clock -name D -period 12 [get_ports d]\n")
+    clocks = read_clocks(path)
+    issue, = pulse_issues(module, (report, report), clocks)
+    assert issue["line"] == 17
+    assert issue["evidence"] == {
+        "rule": "CDC-PULSE-WIDTH", "net": "event_q", "endpoint": "capture",
+        "from_domain": "S", "to_domain": "D", "source_period": 4, "destination_period": 12,
+        "input": "start", "edge": "rising",
+    }
+    clocks.periods["D"] = 2
+    assert not pulse_issues(module, (report,), clocks)
+    cells["delay"]["parameters"]["CLK_POLARITY"] = "0"
+    assert not pulse_issues(module, (report,), None)
+    cells["delay"] = register(8, 4)
+    assert not pulse_issues(module, (report,), None)
+
+
+def test_reset_bypass_requires_a_live_same_edge_release_chain():
+    from fecompiler.tools.review.crossing_patterns import reset_bypass_issues
+
+    def register(reset, d, q):
+        return {
+            "type": "$adff",
+            "parameters": {"CLK_POLARITY": "1", "ARST_POLARITY": "0", "ARST_VALUE": "0" * len(q)},
+            "connections": {"D": d, "Q": q, "ARST": [reset], "CLK": [2]},
+        }
+
+    cells = {
+        "chain": register(3, ["1", 4], [4, 5]),
+        "safe": register(5, [6], [7]),
+        "raw": register(3, [6, 6], [8, 9]),
+    }
+    module = {
+        "ports": {"reset_n": {"direction": "input", "bits": [3]}}, "cells": cells,
+        "netnames": {
+            "reset_n": {"bits": [3]}, "clk": {"bits": [2]}, "chain": {"bits": [4, 5]},
+            "raw": {"bits": [8, 9]},
+        },
+    }
+    issue, = reset_bypass_issues(module)
+    assert issue["evidence"] == {
+        "rule": "RDC-RESET-BYPASS", "net": "reset_n", "endpoint": "raw",
+        "clock": "clk", "release_nets": ["chain[1]"],
+    }
+    cells["raw"]["parameters"]["CLK_POLARITY"] = "0"
+    assert not reset_bypass_issues(module)
+    cells["raw"]["parameters"]["CLK_POLARITY"] = "1"
+    cells["safe"]["parameters"]["ARST_POLARITY"] = "1"
+    assert not reset_bypass_issues(module)
+    cells["safe"]["parameters"]["ARST_POLARITY"] = "0"
+    for start in ("0", 5, 6):
+        cells["chain"]["connections"]["D"] = [start, 4]
+        assert not reset_bypass_issues(module)

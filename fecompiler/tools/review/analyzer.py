@@ -180,7 +180,7 @@ def finalize_review_report(
     for fingerprint, issue in previous_by_id.items():
         if fingerprint in current_ids:
             continue
-        if issue.get("origin") in {"clockcross", "ecc_fe_rdc"} and not checked_crossings:
+        if issue.get("origin") in {"clockcross", "ecc_fe_cdc", "ecc_fe_rdc"} and not checked_crossings:
             # Missing analysis is not evidence of a fix.
             continue
         item = dict(issue)
@@ -762,7 +762,7 @@ def _decorate_issue(
         # Yosys names the place of most of what it finds. A file no one is
         # known to own, such as a module found in a library directory, leaves
         # the finding with the user, as it was before it had a place.
-        if located != "unknown" or decorated.get("origin") not in {"yosys_structural", "clockcross", "ecc_fe_rdc"}:
+        if located != "unknown" or decorated.get("origin") not in {"yosys_structural", "clockcross", "ecc_fe_cdc", "ecc_fe_rdc"}:
             decorated["ownership"] = located
     decorated["fingerprint"] = _issue_fingerprint(decorated, workspace)
     decorated["legacy_fingerprint"] = _legacy_issue_fingerprint(decorated, workspace)

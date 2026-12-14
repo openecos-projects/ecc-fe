@@ -12,6 +12,7 @@ from fecompiler.resources import tool_executable
 from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path
 from fecompiler.tools.review.clock_constraints import constraint_coverage, group_dividers, read_clocks
+from fecompiler.tools.review.crossing_patterns import pulse_issues, reset_bypass_issues
 from fecompiler.tools.review.netlist_graph import (
     _bit_names,
     _read_json,
@@ -130,7 +131,11 @@ def _check_clockcross(
     issues = [_finding_issue(item, scripts) for item in findings]
     reset_logic = _reset_logic_issues(module)
     check["reset_logic_warnings"] = len(reset_logic)
-    return check, issues + reset_logic
+    pulses = pulse_issues(module, (report, conservative), clocks)
+    bypasses = reset_bypass_issues(module)
+    check["pulse_warnings"] = len(pulses)
+    check["reset_bypass_warnings"] = len(bypasses)
+    return check, issues + reset_logic + pulses + bypasses
 
 
 def _clock_groups(domains: Any, related: list[str], inputs: set[str] | None = None) -> list[list[str]]:
