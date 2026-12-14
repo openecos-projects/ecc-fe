@@ -1,7 +1,7 @@
 """Simulate an RTL design with the user's own testbench.
 
 The testbench is SystemVerilog: Verilator builds it together with the design
-into one program (``--binary``) and the program is run once. The run passes
+into one program (``--binary``) per configuration. Each simulation passes
 when it exits with status 0, prints nothing that matches ``testbench.fail_pattern``
 and, when ``testbench.pass_pattern`` is set, prints something that matches it.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -35,12 +36,15 @@ from fecompiler.tools.common.tool_config import (
     config_paths,
     config_text,
     design_parameter_overrides,
+    resolve_config_path,
 )
 from fecompiler.tools.common.rtl_ownership import rtl_ownership_map, rtl_source_ownership
+from fecompiler.tools.common.verification_suite import read_suite
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.fe.subflow import update_substep_ok
 from fecompiler.tools.verilator import coverage
 from fecompiler.tools.verilator.command import verilator_cmd
+from fecompiler.tools.verilator.formal import run_formal
 from fecompiler.tools.verilator.subflow import SimSubFlowEnum, init_sim_subflow
 from fecompiler.utility.json import json_read, json_write
 
@@ -197,70 +201,178 @@ def _line_of(text: str, position: int) -> str:
     return text[start : end if end >= 0 else len(text)].strip()[:_EVIDENCE_LIMIT]
 
 
-class TestbenchSimStep(BaseStep):
-    """Build the design with its testbench and run it once.
+def _case_settings(workspace: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+    params = dict(workspace)
+    for key in ("top", "files", "pass_pattern", "fail_pattern", "plusargs"):
+        if key in entry:
+            params[f"testbench_{key}"] = entry[key]
+    overrides = {item.split("=", 1)[0]: item for item in design_parameter_overrides(workspace)}
+    for item in entry.get("parameters", []):
+        overrides[item.split("=", 1)[0]] = item
+    params["design_parameters"] = list(overrides.values())
+    settings = testbench_settings(params)
+    unused = [item for item in entry.get("parameters", []) if item not in settings["parameters"]]
+    if unused:
+        raise TestbenchSettingsError("unknown testbench parameter: " + ", ".join(unused))
+    if "seeds" in entry and any(
+        arg.startswith(("+verilator+seed+", "+seed=")) for arg in settings["plusargs"]
+    ):
+        raise TestbenchSettingsError("seeds conflict with a seed in plusargs")
+    return settings
 
-    Sub-steps: compile → simulate → report
-    """
+
+def _waves(case: dict[str, Any], directory: Path) -> None:
+    paths = sorted(
+        str(path) for path in directory.rglob("*")
+        if path.suffix.lower() in {".vcd", ".fst"} and path.is_file()
+    )
+    if paths:
+        case.update(wave=paths[0], waves=paths)
+
+
+def _settings_failure(name: str, log: Path, error: Exception) -> dict[str, Any]:
+    log.write_text(f"%Error: {error}\n", encoding="utf-8")
+    return {
+        "name": name, "ok": False, "returncode": None, "metrics": None, "log": str(log),
+        "failure": {"kind": "settings", "message": str(error)},
+    }
+
+
+class TestbenchSimStep(BaseStep):
+    """Build each testbench once per parameter set and gate all verification cases."""
 
     def run(self, step: WorkspaceStep, workspace: dict[str, Any]) -> None:
         init_sim_subflow(step)
         report_dir = Path(step.report["dir"])
+        output_dir = Path(step.output["dir"])
         report_dir.mkdir(parents=True, exist_ok=True)
-        log_path = report_dir / "log.txt"
-        case: dict[str, Any] = {
-            "name": config_text(workspace, "testbench_top") or "testbench",
-            "ok": False,
-            "returncode": None,
-            "log": str(log_path),
-            "metrics": None,
-            "failure": None,
-        }
-        try:
-            settings = testbench_settings(workspace)
-        except TestbenchSettingsError as error:
-            log_path.write_text(f"%Error: {error}\n", encoding="utf-8")
-            case["failure"] = {"kind": "settings", "message": str(error)}
-            update_substep_ok(
-                step, SimSubFlowEnum.compile.value, False, info={"error": str(error)}
-            )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        log = report_dir / "log.txt"
+        suite_path = config_text(workspace, "testbench_suite")
+        cases: list[dict[str, Any]] = []
+        data: list[Path] = []
+        sources: set[str] = set()
+        if suite_path:
+            root = Path(tempfile.mkdtemp(prefix="suite-", dir=output_dir))
+            try:
+                suite = read_suite(resolve_config_path(workspace, suite_path))
+            except (OSError, ValueError, RuntimeError) as error:
+                cases.append(_settings_failure("testbench.suite", root / "log.txt", error))
+                suite = {"cases": [], "formal": []}
         else:
-            program = self._compile(step, workspace, settings, case)
-            if program is not None:
-                self._simulate(step, program, settings, case)
-        report_coverage: dict[str, Any] | None = None
-        if case["failure"] is None or case["failure"]["kind"] not in {"settings", "compile"}:
-            report_coverage = self._coverage(step, workspace, settings)
-        if report_coverage is None:
-            (report_dir / coverage.REPORT_NAME).unlink(missing_ok=True)
-        if case["failure"] is not None and case["failure"]["kind"] in {"settings", "compile"}:
-            update_substep_ok(
-                step, SimSubFlowEnum.simulate.value, False, info={"skipped": "not compiled"}
-            )
-        json_write(
-            str(report_dir / "cases.json"),
-            {
-                "schema_version": 1,
-                "kind": REPORT_KIND,
-                "suite": REPORT_KIND,
-                "cases": [case],
-                **({"coverage": report_coverage} if report_coverage is not None else {}),
-            },
+            root = output_dir
+            name = config_text(workspace, "testbench_top") or "testbench"
+            suite = {"cases": [{"name": name}], "formal": []}
+
+        builds = []
+        for index, entry in enumerate(suite["cases"]):
+            directory = root / f"build-{index}" if suite_path else root
+            directory.mkdir(exist_ok=True)
+            build_log = directory / "compile.log" if suite_path else log
+            try:
+                settings = _case_settings(workspace, entry) if suite_path else testbench_settings(workspace)
+            except (ValueError, OSError, RuntimeError) as error:
+                build = _settings_failure(entry["name"], build_log, error)
+                program = None
+                settings = None
+            else:
+                build = {
+                    "name": entry["name"], "ok": False, "returncode": None,
+                    "log": str(build_log), "metrics": None, "failure": None,
+                }
+                if suite_path:
+                    build.update(kind="simulation", top=settings["top"], compile_log=str(build_log))
+                program = self._compile(step, workspace, settings, build, directory)
+            builds.append((entry, directory, build, program, settings))
+        errors = [case["failure"] for case in cases]
+        errors.extend(build["failure"] for _, _, build, _, _ in builds if build["failure"])
+        update_substep_ok(
+            step, SimSubFlowEnum.compile.value, not errors,
+            info={"error": errors[0]["message"]} if errors else {},
         )
+
+        for entry, directory, build, program, settings in builds:
+            for seed in entry.get("seeds", [None]):
+                case = dict(build)
+                cases.append(case)
+                if seed is not None:
+                    case.update(name=f"{entry['name']}[seed={seed}]", seed=seed)
+                if program is None or settings is None:
+                    continue
+                cwd = directory
+                args = settings["plusargs"]
+                if suite_path:
+                    cwd = root / f"case-{len(cases)}"
+                    cwd.mkdir()
+                    if seed is not None:
+                        args = [*args, f"+verilator+seed+{seed}", f"+seed={seed}"]
+                    case.update(log=str(cwd / "log.txt"), plusargs=args)
+                self._simulate(step, program, {**settings, "plusargs": args}, case, cwd)
+                if suite_path:
+                    _waves(case, cwd)
+                if settings["coverage"]:
+                    data.append(_coverage_data(cwd / program.name))
+                    sources.update(settings["sources"])
+
+        for index, job in enumerate(suite["formal"]):
+            directory = root / f"formal-{index}"
+            directory.mkdir()
+            case = run_formal(job, directory, Path(step.log["dir"]))
+            _waves(case, directory)
+            cases.append(case)
+
+        report: dict[str, Any] = {
+            "schema_version": 1, "kind": REPORT_KIND, "suite": REPORT_KIND, "cases": cases,
+        }
+        if data:
+            report["coverage"] = self._coverage(step, workspace, data, sources)
+        else:
+            (report_dir / coverage.REPORT_NAME).unlink(missing_ok=True)
+        self._report(step, report, suite_path)
+
+    def _report(self, step: WorkspaceStep, report: dict[str, Any], suite_path: str) -> None:
+        cases = report["cases"]
+        report_dir = Path(step.report["dir"])
+        failures = [case for case in cases if not case["ok"]]
+        if suite_path:
+            report["summary"] = {
+                "total": len(cases), "passed": len(cases) - len(failures),
+                "failed": len(failures), "failed_cases": [case["name"] for case in failures],
+            }
+            lines = [f"{len(cases) - len(failures)}/{len(cases)} passed"]
+            for case in cases:
+                verdict = "PASS" if case["ok"] else "FAIL"
+                lines.append(f"{verdict} {case['name']} log={case['log']}")
+                if case["failure"]:
+                    lines.append("  " + case["failure"]["message"])
+                lines.extend(f"  wave={path}" for path in case.get("waves", []))
+            summary = "\n".join(lines) + "\n"
+            (report_dir / "log.txt").write_text(summary, encoding="utf-8")
+            Path(step.log["file"]).write_text(summary, encoding="utf-8")
+        json_write(str(report_dir / "cases.json"), report)
         json_write(
             step.report["step"],
             {
-                "sim": "pass" if case["ok"] else "fail",
-                "testbench": case["name"],
-                "failure": case["failure"],
+                "sim": "fail" if failures else "pass",
+                "testbench": suite_path or cases[0]["name"],
+                "failure": failures[0]["failure"] if failures else None,
             },
         )
+        info = {"error": failures[0]["failure"]["message"]} if failures else {}
+        if not suite_path:
+            info["returncode"] = cases[0]["returncode"]
+        update_substep_ok(step, SimSubFlowEnum.simulate.value, not failures, info=info)
         update_substep_ok(step, SimSubFlowEnum.report.value, True)
 
     def check_result(self, step: WorkspaceStep) -> bool:
         report = json_read(str(Path(step.report["dir"]) / "cases.json"))
         cases = report.get("cases") if isinstance(report, dict) else None
-        return bool(cases) and all(
+        if not isinstance(cases, list) or not cases:
+            return False
+        summary = report.get("summary", {})
+        if not isinstance(summary, dict) or summary.get("total", len(cases)) != len(cases):
+            return False
+        return all(
             isinstance(case, dict) and case.get("ok") is True for case in cases
         )
 
@@ -270,12 +382,12 @@ class TestbenchSimStep(BaseStep):
         workspace: dict[str, Any],
         settings: dict[str, Any],
         case: dict[str, Any],
+        output_dir: Path,
     ) -> Path | None:
-        build_dir = Path(step.directory) / "obj_dir"
+        single = output_dir == Path(step.output["dir"])
+        build_dir = (Path(step.directory) if single else output_dir) / "obj_dir"
         if build_dir.exists():
             shutil.rmtree(build_dir)
-        output_dir = Path(step.output["dir"])
-        output_dir.mkdir(parents=True, exist_ok=True)
         program = output_dir / f"{settings['top']}_sim"
         program.unlink(missing_ok=True)
         # A testbench includes its own headers relative to where it is.
@@ -308,7 +420,7 @@ class TestbenchSimStep(BaseStep):
             *rtl_files(workspace),
             *settings["sources"],
         ]
-        compile_log = Path(step.log["dir"]) / "log.txt"
+        compile_log = Path(case.get("compile_log", Path(step.log["dir"]) / "log.txt"))
         compile_log.parent.mkdir(parents=True, exist_ok=True)
         timeout = tool_timeout("sim_compile")
         try:
@@ -318,7 +430,7 @@ class TestbenchSimStep(BaseStep):
                 timeout=timeout,
                 session_dir=Path(step.log["dir"]),
             )
-            ok = result.returncode == 0 and program.is_file()
+            ok = not result.timed_out and result.returncode == 0 and program.is_file()
             output = result.output
             if result.timed_out:
                 output += f"\n%Error: the build did not finish within {timeout:g}s\n"
@@ -326,19 +438,12 @@ class TestbenchSimStep(BaseStep):
             ok = False
             output = f"%Error: failed to execute verilator: {error}\n"
         if ok:
-            update_substep_ok(step, SimSubFlowEnum.compile.value, True)
             return program
         Path(case["log"]).write_text(output, encoding="utf-8")
         case["failure"] = {
             "kind": "compile",
             "message": _first_error(output) or "the testbench did not build",
         }
-        update_substep_ok(
-            step,
-            SimSubFlowEnum.compile.value,
-            False,
-            info={"error": case["failure"]["message"]},
-        )
         return None
 
     def _simulate(
@@ -347,11 +452,12 @@ class TestbenchSimStep(BaseStep):
         program: Path,
         settings: dict[str, Any],
         case: dict[str, Any],
+        cwd: Path,
     ) -> None:
         timeout = tool_timeout("sim_case")
         coverage_args: list[str] = []
         if settings["coverage"]:
-            data = _coverage_data(program)
+            data = _coverage_data(cwd / program.name)
             data.unlink(missing_ok=True)
             # The program Verilator builds writes its coverage where this says.
             coverage_args = [f"+verilator+coverage+file+{data}"]
@@ -361,7 +467,7 @@ class TestbenchSimStep(BaseStep):
                 log_path=Path(case["log"]),
                 timeout=timeout,
                 session_dir=Path(step.log["dir"]),
-                cwd=program.parent,
+                cwd=cwd,
             )
             returncode, output, timed_out = result.returncode, result.output, result.timed_out
         except OSError as error:
@@ -411,35 +517,26 @@ class TestbenchSimStep(BaseStep):
                 "default" if settings["fail_pattern_is_default"] else "project"
             )
         case.update(ok=failure is None, returncode=returncode, failure=failure)
-        update_substep_ok(
-            step,
-            SimSubFlowEnum.simulate.value,
-            failure is None,
-            info={"returncode": returncode, **({"error": failure["message"]} if failure else {})},
-        )
-
 
     def _coverage(
         self,
         step: WorkspaceStep,
         workspace: dict[str, Any],
-        settings: dict[str, Any],
-    ) -> dict[str, Any] | None:
-        if not settings["coverage"]:
-            return None
+        data: list[Path],
+        sources: set[str],
+    ) -> dict[str, Any]:
         output_dir = Path(step.output["dir"])
-        data = _coverage_data(output_dir / f"{settings['top']}_sim")
         ownership = rtl_ownership_map(workspace)
         report_dir = Path(step.report["dir"])
         return coverage.brief(
             coverage.write_report(
-                [data],
+                data,
                 report_dir=report_dir,
                 merged_path=output_dir / coverage.MERGED_NAME,
                 ownership_of=lambda source: rtl_source_ownership(workspace, source, ownership),
                 # The testbench is not the design whose coverage is asked for.
-                exclude=settings["sources"],
-                cases=1,
+                exclude=sources,
+                cases=len(data),
             ),
             report_dir,
         )

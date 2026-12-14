@@ -229,8 +229,63 @@ endmodule
 目录加入 include 搜索路径。testbench 通过 `` `include `` 引用到的文件（包括间接
 引用的）会和 testbench 源文件一起被跟踪，改了其中任何一个，sim 的结果就会过期。
 
-目前的限制：一个流程只跑一个 testbench、一次仿真，没有用例列表。`sim.*` 参数是 CPU 工程用来配置测试程序的，对 RTL 设计
-无效；反过来 `testbench.*` 对 CPU 工程无效。
+### 多个 testbench、随机种子和形式验证
+
+在 RTL 工程的 `ecc-fe.toml` 旁放一份 `verify.json`。下例假设有两个测试顶层，
+`tb_fifo` 把参数 `WIDTH` 传给设计，`tb_reset` 验证复位，两者通过时都打印 `PASS`。
+`formal/fifo.sby` 的 `safety` 任务检查用户写的断言。
+
+```json
+{
+  "cases": [
+    {"name": "fifo8", "top": "tb_fifo", "files": ["tb/fifo.sv"],
+     "parameters": ["WIDTH=8"], "seeds": [17, 19], "pass_pattern": "^PASS"},
+    {"name": "fifo16", "top": "tb_fifo", "files": ["tb/fifo.sv"],
+     "parameters": ["WIDTH=16"], "plusargs": ["+full"], "pass_pattern": "^PASS"},
+    {"name": "reset", "top": "tb_reset", "files": ["tb/reset.sv"], "pass_pattern": "^PASS"}
+  ],
+  "formal": [
+    {"name": "capacity", "config": "formal/fifo.sby", "task": "safety"}
+  ]
+}
+```
+
+在工程目录运行，给每次新建的运行取一个新名字。
+
+```bash
+ecc-fe param set testbench.suite verify.json
+ecc-fe check --step sim
+ecc-fe run --run-id regression
+ecc-fe log --step sim --run-id regression
+ecc-fe report failure --run-id regression
+ecc-fe report export --format junit --run-id regression --output regression.xml
+```
+
+- 只试一次可以直接用 `ecc-fe run --run-id trial --set testbench.suite=verify.json`。
+  清单路径相对工程目录，清单内的路径相对清单目录。可以只写 `cases` 或只写 `formal`。
+  所有条目的 `name` 必须唯一，用英文字母、数字、下划线、点或短横线，首字符只能是字母、数字或下划线。
+- 清单列出本轮全部任务。仿真条目可以省略 `top`、`files`、`plusargs`、`pass_pattern`
+  和 `fail_pattern`，省略时沿用工程的对应设置。每组 `parameters` 只覆盖本组测试顶层的同名参数。
+  不认识的测试参数会报错。设计的静态检查、交接和形式任务各自使用原有配置。
+- 每条仿真配置编译一次，省略 `seeds` 就运行一次。种子范围是 1 到 2147483647，
+  同组内不能重复。比如 17 会传入 `+verilator+seed+17` 和 `+seed=17`，
+  前者控制仿真器的随机序列，后者可用 `$value$plusargs("seed=%d", seed)` 读取。
+  使用 `seeds` 时请从 `plusargs` 移除已有的种子选项。
+- 形式验证通过 SymbiYosys（`sby`）运行。把它、Yosys 和配置中使用的求解器加入
+  `PATH`。只运行可信的配置，`.sby` 可以执行脚本。由它选择 RTL、断言、假设、时钟、
+  验证模式和深度，内部文件路径相对 `.sby` 所在目录。多任务文件每条选一个 `task`。
+  普通 `[files]` 输入会自动跟踪，脚本动态读取的其他依赖在该条目补充
+  `"inputs": ["formal/data.hex"]`。退出码为 0 且任务状态为 `PASS` 才通过。
+  有界检查只覆盖指定深度，`cover` 通过表示目标可达。
+- 合法清单会依次运行，失败后继续。上例有四次仿真和一个形式任务，全通过时汇总显示
+  `5/5 passed`。任一项失败，`sim` 失败。每项沿用 `ECOS_FE_TIMEOUT_SIM_CASE` 超时设置。
+  打开 `testbench.coverage` 可以合并各次仿真的设计覆盖率。
+- 查看 `runs/regression/sim_verilator/report/cases.json` 中的 `summary` 和 `cases`。
+  每项都有日志路径，失败原因在 `failure`。测试平台用 `$dumpfile("wave.vcd")`
+  和 `$dumpvars` 写波形时，每个种子有独立目录。`waves` 列出生成的 VCD、FST 和形式验证轨迹，
+  `wave` 指向其中第一份。重新执行会在 `output/` 生成新的独立目录，保留上次的文件。
+
+`sim.*` 用于 CPU 工程中的测试程序，`testbench.*` 用于 RTL 工程。
 
 ### 移动工程目录
 
@@ -894,7 +949,7 @@ $ ecc-fe flow list
   2  review    fe          review_fe
   3  elab      slang       elab_slang
   4  lint      verilator   lint_verilator
-  -  sim       not in this flow: an RTL design is simulated when it names a testbench (testbench.top)
+  -  sim       not in this flow: an RTL design is simulated when it names a testbench (testbench.top) or suite (testbench.suite)
 ```
 
 四列依次是顺序、步骤名、工具、步骤目录。不属于这个设计流程的步骤以 `-` 开头

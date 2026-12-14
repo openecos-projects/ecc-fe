@@ -122,6 +122,28 @@ def _signature(workspace: dict) -> str:
     return build_step_provenance(workspace, "sim", "verilator", None)["signature"]
 
 
+def test_suite_tracks_manifest_testbench_includes_and_formal_inputs(tmp_path):
+    workspace = _workspace(tmp_path, [], testbench_suite="../verify.json")
+    files = {
+        "verify.json": json.dumps({
+            "cases": [{"name": "tb", "files": ["tb.sv"]}],
+            "formal": [{"name": "proof", "config": "job.sby", "inputs": ["data.hex"]}],
+        }),
+        "tb.sv": '`include "checks.svh"\nmodule tb; endmodule\n',
+        "checks.svh": "`define LIMIT 4\n",
+        "job.sby": "[files]\nassertions.sv formal.sv\n",
+        "formal.sv": "module assertions; endmodule\n",
+        "data.hex": "aa",
+    }
+    for name, content in files.items():
+        (tmp_path / name).write_text(content)
+    for name, content in files.items():
+        before = _signature(workspace)
+        assert before == _signature(workspace)
+        (tmp_path / name).write_text(content + "\n")
+        assert before != _signature(workspace), name
+
+
 def test_editing_a_header_the_testbench_includes_changes_the_signature(tmp_path) -> None:
     bench = tmp_path / "tb.sv"
     header = tmp_path / "checks.svh"

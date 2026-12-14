@@ -206,6 +206,7 @@ _StepDetail = tuple[dict[str, Any], dict[str, Any]]
 def _sim_step_detail(workspace: dict[str, Any], step: Any) -> _StepDetail:
     sim = _build_frontend_sim_payload(step)
     cases = sim["cases"]
+    rtl = sim.get("suite") == "testbench"
     passed = len([case for case in cases if case.get("ok") is True])
     failed = len([case for case in cases if case.get("ok") is False])
     return {"cases": cases, "sim": sim}, {
@@ -215,11 +216,11 @@ def _sim_step_detail(workspace: dict[str, Any], step: Any) -> _StepDetail:
         "run_id": sim.get("run_id", ""),
         "regression": sim.get("regression", {}),
         "history_runs": len(sim.get("history", [])),
-        "test_suite": _sim_suite_label(workspace, cases),
-        "suite_id": _sim_suite_id(workspace, cases),
-        "cpu_test_mode": _sim_cpu_test_mode(workspace, cases),
-        "available_cpu_tests": _available_cpu_test_cases(workspace),
-        "default_cpu_tests": _default_cpu_test_cases(workspace),
+        "test_suite": "RTL verification" if rtl else _sim_suite_label(workspace, cases),
+        "suite_id": "testbench" if rtl else _sim_suite_id(workspace, cases),
+        "cpu_test_mode": "" if rtl else _sim_cpu_test_mode(workspace, cases),
+        "available_cpu_tests": [] if rtl else _available_cpu_test_cases(workspace),
+        "default_cpu_tests": [] if rtl else _default_cpu_test_cases(workspace),
     }
 
 
@@ -429,6 +430,8 @@ def _sim_step_artifacts(workspace: dict[str, Any], step: Any) -> list[Any]:
             path = str(case.get(key, "")).strip()
             label = f"{case_name} {suffix}".strip()
             items.append(_existing_path_item(path, label))
+        for index, path in enumerate(case.get("waves", [])[1:], start=2):
+            items.append(_existing_path_item(path, f"{case_name} wave {index}"))
         program = case.get("program", {})
         if isinstance(program, dict):
             for key, suffix in (
@@ -1013,6 +1016,10 @@ def _build_frontend_sim_payload(step: Any) -> dict[str, Any]:
             "validation": raw_case.get("validation", {}) if isinstance(raw_case.get("validation"), dict) else {},
             "metrics": raw_case.get("metrics", {}) if isinstance(raw_case.get("metrics"), dict) else {},
         }
+        for key in ("kind", "top", "seed", "plusargs", "design_parameters", "task", "config",
+                    "formal_status", "waves", "compile_log"):
+            if key in raw_case:
+                case[key] = raw_case[key]
         failure = raw_case.get("failure")
         if isinstance(failure, dict) and failure:
             case["failure"] = failure

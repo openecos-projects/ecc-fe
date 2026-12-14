@@ -11,7 +11,8 @@ from fecompiler.allflow.steps import find_step_definition
 from fecompiler.resources import frontend_repo_root, tool_executable
 from fecompiler.tools.common.rtl_inputs import incdirs, workspace_input_fingerprint
 from fecompiler.tools.common.sv_includes import included_files
-from fecompiler.tools.common.tool_config import config_paths
+from fecompiler.tools.common.tool_config import config_paths, resolve_config_path
+from fecompiler.tools.common.verification_suite import read_suite, suite_sources, suite_tools
 from fecompiler.utility.json import json_read
 
 
@@ -141,6 +142,8 @@ def _step_configuration(
     }
     # A setting that names files also depends on what is in them.
     for field in definition.config_files if definition is not None else ():
+        if field == "testbench_suite":
+            continue  # A single manifest path may itself start with a bracket.
         paths = config_paths(workspace, field)
         if paths:
             configuration[f"{field}:content"] = {
@@ -152,6 +155,21 @@ def _step_configuration(
                 configuration[f"{field}:includes"] = {
                     str(path): _file_sha256(path) for path in included
                 }
+    if step_name == "sim" and configuration.get("testbench_suite"):
+        try:
+            manifest = resolve_config_path(merged, str(configuration["testbench_suite"]).strip())
+            configuration["testbench_suite:content"] = {str(manifest): _file_sha256(manifest)}
+            suite = read_suite(manifest)
+            sources = suite_sources(suite)
+            search_dirs = [*incdirs(workspace), *(path.parent for path in sources)]
+            sources.extend(included_files([p for p in sources if p.is_file()], search_dirs))
+            configuration["testbench_suite:tools"] = list(suite_tools(suite))
+            configuration["testbench_suite:inputs"] = {
+                str(path): _file_sha256(path) if path.is_file() else "" for path in sources
+            }
+        except (OSError, ValueError, RuntimeError) as error:
+            # Keep status readable. Execution reports the invalid manifest as a failed case.
+            configuration["testbench_suite:error"] = str(error)
     return configuration
 
 

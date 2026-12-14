@@ -7,8 +7,8 @@
 | 设计类型 | 步骤 |
 | --- | --- |
 | CPU（`cpu`） | prepare → review → elab → lint → sim（在 SoC 外壳上跑程序） |
-| RTL（`rtl`），没有 testbench | prepare → review → elab → lint |
-| RTL（`rtl`），工程指定了 testbench | prepare → review → elab → lint → sim（跑这个 testbench） |
+| RTL（`rtl`），没有 testbench 或验证清单 | prepare → review → elab → lint |
+| RTL（`rtl`），工程指定了 testbench 或验证清单 | prepare → review → elab → lint → sim（仿真和可选的形式验证） |
 
 步骤本身只在 `fecompiler/allflow/steps.py` 定义一次，见文末的"Step 注册表"。
 
@@ -155,9 +155,11 @@ sim_verilator/
 └── log/log.txt                   # 仿真程序的编译日志
 ```
 
-RTL 工程的 `sim_verilator` 只有 `obj_dir/`、`output/<testbench top>_sim`、`report/log.txt`、
+RTL 工程单个 testbench 的 `sim_verilator` 包含 `obj_dir/`、`output/<testbench top>_sim`、`report/log.txt`、
 `report/cases.json` 和 `log/log.txt`；仿真在 `output/` 目录里运行，testbench 自己写出的
-波形文件也在那里。
+波形文件也在那里。配置 `testbench.suite` 后，各组编译、每次仿真和形式验证的文件
+分别在 `output/suite-*/` 下面的 `build-*`、`case-*`、`formal-*` 目录。
+`report/cases.json` 记录结果和路径，`report/log.txt` 汇总所有用例。
 
 ## 各步骤明细
 
@@ -168,7 +170,7 @@ RTL 工程的 `sim_verilator` 只有 `obj_dir/`、`output/<testbench top>_sim`�
 | `elab_slang` | `slang`（Resource Manager、`PATH` 或 `ECOS_SLANG`） | prepare 结果、`top_module`、`design.parameters`、`elab.extra_args` | `report/log.txt`、`report/elab_summary.json` | `elaborate`、`report` |
 | `lint_verilator` | `verilator --lint-only`（Resource Manager、`PATH` 或 `ECOS_VERILATOR`） | prepare 结果、`top_module`、`lint.*` 参数（规则集、waiver、baseline） | `report/log.txt`、`report/lint_summary.json` | `lint`、`report` |
 | `sim_verilator`（CPU） | `verilator --cc --exe --build`；SoC 的 `scripts/build_test.sh` 编译测试程序；可选 difftest 参考模型 | prepare 结果、C++ 外壳（`testbench`、`sim_cpp_sources`）、`sim_cflags`、`sim_ldflags`、`sim_run_args`、用例选择 | `output/<design>_sim`、`output/cases/<case>/`、`report/cases.json`、`report/runs/<run_id>/` | `compile`、`simulate`、`report` |
-| `sim_verilator`（RTL） | `verilator --binary --timing --trace` | prepare 结果、`testbench.top`、`testbench.files` 及其余 `testbench.*` 参数 | `output/<testbench top>_sim`、`report/log.txt`、`report/cases.json`（`kind` 为 `testbench`，一个 case） | `compile`、`simulate`、`report` |
+| `sim_verilator`（RTL） | `verilator --binary --timing --trace`、可选 `sby` | prepare 结果、`testbench.top`、`testbench.files` 及其余 `testbench.*` 参数 | `output/<testbench top>_sim`、`report/log.txt`、`report/cases.json`（`kind` 为 `testbench`，一个或多个用例） | `compile`、`simulate`、`report` |
 
 两种仿真的实现分别在 `fecompiler/tools/verilator/runner.py`（CPU）和
 `fecompiler/tools/verilator/testbench.py`（RTL），`fecompiler/tools/verilator/sim.py`

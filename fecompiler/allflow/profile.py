@@ -83,7 +83,7 @@ def flow_steps_for(value: object) -> list[tuple[str, str]]:
 
 def has_testbench(parameters: Mapping[str, object]) -> bool:
     """Whether the parameters of an RTL design name a testbench to simulate."""
-    return bool(str(parameters.get("testbench_top") or "").strip())
+    return any(str(parameters.get(key) or "").strip() for key in ("testbench_top", "testbench_suite"))
 
 
 def user_top_module(parameters: Mapping[str, object]) -> str:
@@ -111,7 +111,7 @@ def flow_profile(parameters: Mapping[str, object]) -> FrontendFlowProfile:
     """Return the profile of the design *parameters* describe.
 
     The design kind chooses it; an RTL design gains the ``sim`` step by
-    naming a testbench (``testbench_top``).
+    naming a testbench or verification suite.
     """
     profile = frontend_flow_profile(parameters.get("frontend_design_kind"))
     if profile.design_kind == GENERIC_RTL and has_testbench(parameters):

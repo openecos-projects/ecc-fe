@@ -1,0 +1,114 @@
+"""Read a project's RTL verification manifest without running any tools."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from fecompiler.tools.common.tool_config import design_parameter_overrides
+
+_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_FIELDS = {
+    "cases": {"name", "top", "files", "parameters", "seeds", "plusargs",
+              "pass_pattern", "fail_pattern"},
+    "formal": {"name", "config", "task", "inputs"},
+}
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate field {key!r}")
+        result[key] = value
+    return result
+
+
+def _strings(value: object, field: str) -> list[str]:
+    if not isinstance(value, list) or not all(
+        isinstance(item, str) and item.strip() and "\0" not in item for item in value
+    ):
+        raise ValueError(f"{field} must be an array of non-empty strings")
+    return [item.strip() for item in value]
+
+
+def _validate_case(case: dict[str, Any]) -> None:
+    for key in ("top", "pass_pattern", "fail_pattern"):
+        if key in case and not isinstance(case[key], str):
+            raise ValueError(f"{key} must be a string")
+    for key in ("parameters", "plusargs"):
+        case[key] = _strings(case.get(key, []), key)
+    parameters = design_parameter_overrides({"design_parameters": case["parameters"]})
+    if len({item.split("=", 1)[0] for item in parameters}) != len(parameters):
+        raise ValueError("duplicate parameter name")
+    if "seeds" in case:
+        seeds = case["seeds"]
+        if not isinstance(seeds, list) or not seeds or not all(
+            type(seed) is int and 1 <= seed <= 2147483647 for seed in seeds
+        ):
+            raise ValueError("seeds must be an array of integers from 1 to 2147483647")
+        if len(set(seeds)) != len(seeds):
+            raise ValueError("duplicate seed")
+
+
+def read_suite(path: Path) -> dict[str, list[dict[str, Any]]]:
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+    if not isinstance(data, dict) or data.keys() - _FIELDS.keys():
+        raise ValueError("expected an object containing only cases and/or formal")
+    names = set()
+    for section, fields in _FIELDS.items():
+        entries = data.setdefault(section, [])
+        if not isinstance(entries, list):
+            raise ValueError(f"{section} must be an array")
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.keys() - fields:
+                raise ValueError(f"invalid {section} entry or unknown field: {entry!r}")
+            name = entry.get("name")
+            if not isinstance(name, str) or not _NAME.fullmatch(name) or name in names:
+                raise ValueError(f"invalid or duplicate case name: {name!r}")
+            names.add(name)
+            if section == "cases":
+                _validate_case(entry)
+                key = "files"
+            else:
+                config = _strings([entry.get("config")], "config")[0]
+                if not config.endswith(".sby"):
+                    raise ValueError(f"{name} needs a .sby config")
+                entry["config"] = str((path.parent / config).resolve())
+                task = entry.get("task", "")
+                if not isinstance(task, str) or (task and not _NAME.fullmatch(task)):
+                    raise ValueError(f"{name} has an invalid task name")
+                key = "inputs"
+            if key in entry:
+                entry[key] = [
+                    str((path.parent / value).resolve()) for value in _strings(entry[key], key)
+                ]
+    if not names:
+        raise ValueError("the suite has no cases or formal tasks")
+    return data
+
+
+def suite_tools(suite: dict[str, list[dict[str, Any]]]) -> tuple[str, ...]:
+    tools = ("verilator",) if suite["cases"] else ()
+    return (*tools, "yosys", "sby") if suite["formal"] else tools
+
+
+def suite_sources(suite: dict[str, list[dict[str, Any]]]) -> list[Path]:
+    """Track explicit sources and ordinary SBY [files] entries, including renames."""
+    paths = [Path(src) for case in suite["cases"] for src in case.get("files", [])]
+    for job in suite["formal"]:
+        config = Path(job["config"])
+        paths.append(config)
+        paths.extend(Path(src) for src in job.get("inputs", []))
+        if not config.is_file():
+            continue
+        in_files = False
+        for line in config.read_text(encoding="utf-8").splitlines():
+            line = line.partition("#")[0].strip()
+            if line.startswith("["):
+                in_files = line == "[files]"
+            elif in_files and line and not line.endswith(":"):
+                paths.append((config.parent / line.split()[-1]).resolve())
+    return paths

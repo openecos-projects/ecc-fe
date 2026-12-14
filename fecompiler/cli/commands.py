@@ -74,6 +74,8 @@ from fecompiler.cli.resource_manager import ResourceManager, ResourceManagerErro
 from fecompiler.tools.common.build_policy import clean_build
 from fecompiler.tools.common.filelist import parse_filelist
 from fecompiler.tools.common.sv_module import macro_names, module_definitions
+from fecompiler.tools.common.tool_config import resolve_config_path
+from fecompiler.tools.common.verification_suite import read_suite, suite_tools
 from fecompiler.cli.workspace_access import (
     load_existing_workspace,
     read_json_object,
@@ -1205,10 +1207,34 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         )
 
     records: list[dict[str, object]] = []
-    relevant = _doctor_requirements(command_input.step, _flow_step_names(context))
-    if _is_rtl_design(context):
-        # Only a CPU compiles programs to run on it.
+    rtl = _rtl_settings(context)
+    steps = _flow_step_names(context)
+    if rtl.get("testbench_suite") and "sim" not in steps:
+        steps = (*steps, "sim")
+    relevant = _doctor_requirements(command_input.step, steps)
+    if rtl:
         relevant = tuple(item for item in relevant if item[0] != "riscv")
+    if rtl.get("testbench_suite") and command_input.step in (None, "", "sim"):
+        try:
+            manifest = resolve_config_path(rtl, str(rtl["testbench_suite"]))
+            suite = read_suite(manifest)
+        except (OSError, ValueError, RuntimeError) as error:
+            records.append({
+                "kind": "doctor_check", "check": "testbench.suite", "required": True,
+                "status": "fail", "label": "RTL verification suite", "error": str(error),
+            })
+        else:
+            programs = suite_tools(suite)
+            if "verilator" not in programs:
+                skip = {"cxx", "make"}
+                if command_input.step == "sim":
+                    skip.add("verilator")
+                relevant = tuple(item for item in relevant if item[0] not in skip)
+            if "sby" in programs:
+                relevant = tuple(item for item in relevant if item[0] != "yosys") + (
+                    ("yosys", "Yosys", ("yosys",), True),
+                    ("sby", "SymbiYosys", ("sby",), True),
+                )
     for check_id, label, candidates, required in relevant:
         path = _find_executable(candidates)
         version = _tool_version(path, check_id) if path else None
@@ -2080,7 +2106,7 @@ def _flow_step_names(context: CommandContext) -> tuple[str, ...]:
     return tuple(_FLOW_STEPS)
 
 
-def _is_rtl_design(context: CommandContext) -> bool:
+def _rtl_settings(context: CommandContext) -> dict[str, object]:
     for directory in (context.workspace_dir, context.template_dir):
         if not directory:
             continue
@@ -2088,8 +2114,15 @@ def _is_rtl_design(context: CommandContext) -> bool:
             parameters = read_json_object(Path(directory) / "home" / "parameters.json")
         except (OSError, TypeError, ValueError):
             continue
-        return str(parameters.get("frontend_design_kind", "")).strip() == "generic_rtl"
-    return False
+        if str(parameters.get("frontend_design_kind", "")).strip() != "generic_rtl":
+            return {}
+        if directory == context.template_dir:
+            try:
+                parameters = next_run_parameters(parameters, load_project_config(context.config_dir))
+            except (OSError, TypeError, ValueError):
+                pass  # A malformed project is diagnosed by the workspace check.
+        return {**parameters, "directory": directory}
+    return {}
 
 
 def _step_outside_flow(
@@ -2239,6 +2272,7 @@ def _doctor_remediation(
     }
     system_hints = {
         "rtl-buddy-cdc": "Set ECOS_RTL_BUDDY_CDC or add rtl-buddy-cdc to PATH.",
+        "sby": "Add SymbiYosys and the solvers named in the .sby file to PATH.",
         "cxx": "Install a host C++ compiler and ensure c++ is on PATH.",
         "make": "Install GNU Make and ensure make is on PATH.",
     }
