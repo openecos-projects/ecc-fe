@@ -14,7 +14,7 @@ from fecompiler.analysis.qor import write_step_qor
 from fecompiler.cli import main as cli_main
 from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.fe.builder import build_step, build_step_space
-from fecompiler.tools.verilator import formal, testbench
+from fecompiler.tools.verilator import formal, testbench, verification
 from fecompiler.tools.verilator.sim import SimStep
 from fecompiler.tools.verilator.testbench import judge_run
 
@@ -761,3 +761,104 @@ def test_formal_only_project_checks_sby_instead_of_build_tools(tmp_path, sources
     _, (sim,) = _call(capsys, "flow", "show", "sim", "--project", str(project))
     assert sim["in_flow"] and "testbench.suite" in sim["parameters"]
     assert set(sim["environment_checks"]) == set(sim["programs"]) == {"sby", "yosys"}
+
+
+
+@pytest.mark.parametrize("pattern,output,ok", [
+    ("", "PASS\n", False),
+    ("^", "unrelated\n", False),
+    ("PASS", "- PASS.sv:1: Verilog $finish\n", False),
+    ("^PASS", "PASS\n", True),
+    ("^PASS", "PASS\nFAIL mismatch\n", False),
+])
+def test_strict_verdict_needs_positive_evidence(tmp_path, sources, monkeypatch, pattern, output, ok):
+    workspace = _workspace(tmp_path, sources, testbench_strict=True, testbench_pass_pattern=pattern)
+    _fake_tools(monkeypatch, run=(0, output))
+    monkeypatch.setattr(verification, "compare_parameters", lambda *args: None)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    case = _report(step)["cases"][0]
+    assert SimStep().check_result(step) is ok
+    assert case["ok"] is ok
+    assert output in Path(case["log"]).read_text()
+    assert case["log"] != str(Path(step.report["dir"]) / "log.txt")
+
+
+def test_required_seeds_are_independent_of_suite(tmp_path, sources, monkeypatch):
+    workspace = _suite(tmp_path, sources, {"cases": [{"name": "fifo", "seeds": [4]}]},
+                       testbench_required=["fifo[seed=4]", "fifo[seed=9]", "reset"])
+    _fake_tools(monkeypatch)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    assert not SimStep().check_result(step)
+    report = _report(step)
+    assert report["verification"]["missing"] == ["fifo[seed=9]", "reset"]
+    assert [case["status"] for case in report["cases"]] == ["passed", "not_run", "not_run"]
+
+
+def test_diagnostic_seed_runs_alone_and_reports_skips(tmp_path, sources, monkeypatch):
+    workspace = _suite(tmp_path, sources, {
+        "cases": [{"name": "first"}, {"name": "fifo", "seeds": [4, 9]}],
+        "formal": [{"name": "proof", "config": "proof.sby"}],
+    }, testbench_case="fifo[seed=9]", testbench_required=["proof", "fifo[seed=4]"])
+    commands = _fake_tools(monkeypatch)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    assert SimStep().check_result(step)
+    assert len(commands) == 2 and "+seed=9" in commands[1]
+    report = _report(step)
+    assert report["verification"]["partial"]
+    assert report["verification"]["skipped"] == ["first", "fifo[seed=4]", "proof"]
+    workspace["testbench_case"] = "fifo[seed=1]"
+    SimStep().run(step, workspace)
+    assert not SimStep().check_result(step)
+    assert len(commands) == 2
+
+
+def test_strict_checks_actual_instance_not_just_testbench_parameters(tmp_path, monkeypatch):
+    def inspect(command, **options):
+        dest = Path(command[command.index("--json-only-output") + 1])
+        actual = dest.stem == "simulation"
+        parameter = {
+            "name": "WIDTH", "isGParam": True,
+            "valuep": [{"type": "CONST", "name": "32'h08" if actual else "32'h10"}],
+        }
+        module = {"type": "MODULE", "origName": "fifo", "level": 2 if actual else 1,
+                  "stmtsp": [parameter]}
+        dest.write_text(json.dumps({"modulesp": [module]}))
+        return ToolResult(0, "")
+
+    monkeypatch.setattr(verification, "run_tool", inspect)
+    case = {}
+    failure = verification.compare_parameters(
+        {"top_module": "fifo", "design_parameters": ["WIDTH=16"]}, case, tmp_path,
+        tmp_path, ["verilator"], ["fifo.sv"], ["-GWIDTH=16", "fifo.sv", "tb.sv"],
+    )
+    assert failure["kind"] == "parameter_mismatch"
+    assert case["parameter_check"]["status"] == "mismatch"
+
+
+@pytest.mark.parametrize("mode,property_type,ok", [
+    ("bmc", "assume", False), ("prove", "assert", True),
+    ("cover", "assert", False), ("cover", "cover", True),
+])
+def test_formal_checks_active_properties(tmp_path, monkeypatch, mode, property_type, ok):
+    def sby(command, **options):
+        work = Path(command[2])
+        (work / "model").mkdir(parents=True)
+        (work / "status").write_text("PASS 0 1\n")
+        (work / "config.sby").write_text(f"[options]\nmode {mode}\ndepth 17\n")
+        (work / "model/design_prep.il").write_text(
+            'attribute \\src "tb.sv:1"\n' + f"cell ${property_type} \\check\nend\n"
+        )
+        return ToolResult(0, "")
+
+    monkeypatch.setattr(formal, "run_tool", sby)
+    config = tmp_path / "job.sby"
+    config.touch()
+    case = formal.run_formal({"name": "job", "config": str(config)}, tmp_path, tmp_path, strict=True)
+    evidence = case["formal_evidence"]
+    assert case["ok"] is ok
+    assert evidence["depth"] == 17 and evidence["mode"] == mode
+    assert evidence["counts"][property_type] == 1
+    assert evidence["properties"][property_type][0]["source"] == "tb.sv:1"

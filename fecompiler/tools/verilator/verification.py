@@ -1,0 +1,128 @@
+"""Evidence and selection rules for RTL verification runs."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from fecompiler.tools.common.process import run_tool, tool_timeout
+from fecompiler.tools.common.tool_config import design_parameter_overrides
+
+
+def expanded_names(entry: dict[str, Any]) -> list[str]:
+    if "seeds" in entry:
+        return [f"{entry['name']}[seed={seed}]" for seed in entry["seeds"]]
+    return [entry["name"]]
+
+
+def select_jobs(suite: dict, selected: str) -> list[str]:
+    """Restrict the pending jobs before any build. Return all scheduled names."""
+    names = [name for entries in suite.values() for entry in entries for name in expanded_names(entry)]
+    if not selected:
+        return names
+    if selected not in names:
+        raise ValueError(f"unknown testbench.case {selected!r}, use an exact expanded case name")
+    for section, entries in suite.items():
+        suite[section] = [entry for entry in entries if selected in expanded_names(entry)]
+        for entry in suite[section]:
+            if "seeds" in entry:
+                index = expanded_names(entry).index(selected)
+                entry["seeds"] = [entry["seeds"][index]]
+    return names
+
+
+def case_status(case: dict) -> str:
+    if case["ok"]:
+        return "passed"
+    kind = case["failure"]["kind"]
+    if kind in {"settings", "not_run"}:
+        return "not_run"
+    if kind == "timeout":
+        return "timeout"
+    if kind in {"compile", "tool_error"}:
+        return "tool_error"
+    if kind == "formal" and case.get("formal_status") != "FAIL":
+        return "tool_error"
+    if kind in {"parameter_mismatch", "unverified", "pass_pattern_missing"}:
+        return "unverified"
+    return "failed"
+
+
+def _parameters(module: dict) -> dict[str, str]:
+    values = {}
+    for item in module["stmtsp"]:
+        if item.get("isGParam") or item.get("varType") == "GPARAM":
+            value = item.get("valuep", [])
+            if len(value) != 1 or value[0].get("type") != "CONST":
+                raise ValueError(f"unresolved parameter {item['name']}")
+            values[item["name"]] = value[0]["name"]
+    return values
+
+
+def compare_parameters(
+    workspace: dict, case: dict, directory: Path, session_dir: Path,
+    base: list[str], design: list[str], simulation: list[str],
+) -> dict[str, str] | None:
+    """Compare elaborated DUT variants, including defaults and hard-coded overrides."""
+    top = workspace.get("top_module", "")
+    assignments = design_parameter_overrides(workspace)
+    reference = [*(f"-G{item}" for item in assignments), "--top-module", top, *design]
+    evidence: dict[str, Any] = {"top": top, "status": "unverified"}
+    case["parameter_check"] = evidence
+    for label, args in (("design", reference), ("simulation", simulation)):
+        dest = directory / f"{label}.json"
+        log = directory.parent / f"{label}.parameters.log"
+        try:
+            result = run_tool(
+                [*base, "--json-only", "--json-only-output", str(dest),
+                 "--Mdir", str(directory), *args],
+                session_dir=session_dir, timeout=tool_timeout("sim_compile"), log_path=log,
+            )
+            if result.timed_out or result.returncode:
+                return {
+                    "kind": "timeout" if result.timed_out else "tool_error",
+                    "message": f"Verilator parameter inspection failed, see {log}",
+                }
+            modules = json.loads(dest.read_text(encoding="utf-8"))["modulesp"]
+            variants = [
+                _parameters(module) for module in modules
+                if module.get("type") == "MODULE" and module.get("origName") == top
+                and (label == "design" or module.get("level", 0) > 1)
+            ]
+            if not variants:
+                raise ValueError(f"no elaborated {top} instance in {label}")
+            evidence[label] = variants
+        except OSError as error:
+            return {"kind": "tool_error", "message": f"parameter inspection failed: {error}"}
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            return {"kind": "unverified", "message": f"cannot verify {top} parameters: {error}"}
+    expected = evidence["design"][0]
+    if any(item.split("=", 1)[0] not in expected for item in assignments):
+        return {"kind": "unverified", "message": f"missing declared parameter in {top}"}
+    for actual in evidence["simulation"]:
+        if actual != expected:
+            evidence["status"] = "mismatch"
+            return {
+                "kind": "parameter_mismatch",
+                "message": f"{top} parameter mismatch: design {expected}, simulation {actual}",
+            }
+    evidence["status"] = "matched"
+    return None
+
+
+def positive_evidence(output: str, pattern: re.Pattern[str] | None) -> dict[str, str] | None:
+    # Exclude Verilator's own finish location and statistics from positive evidence.
+    lines = [
+        line for line in output.splitlines()
+        if not (line.startswith(("- Verilator:", "- S i m u l a t i o n"))
+                or (line.startswith("- ") and "Verilog $finish" in line))
+    ]
+    text = "\n".join(lines)
+    if pattern is not None and any(match.group().strip() for match in pattern.finditer(text)):
+        return None
+    return {
+        "kind": "unverified",
+        "message": "strict verification requires a non-empty testbench.pass_pattern match",
+    }

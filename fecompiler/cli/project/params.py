@@ -133,6 +133,30 @@ PARAMETERS = (
         advanced=True,
     ),
     ParameterSchema(
+        "testbench.strict",
+        "testbench_strict",
+        "boolean",
+        False,
+        "sim",
+        "Require positive simulation evidence, matching design parameters and formal properties.",
+    ),
+    ParameterSchema(
+        "testbench.required",
+        "testbench_required",
+        "string_list",
+        [],
+        "sim",
+        "Required RTL case names, including individual expanded seeds, as a JSON array.",
+    ),
+    ParameterSchema(
+        "testbench.case",
+        "testbench_case",
+        "string",
+        "",
+        "sim",
+        "Run one named RTL case for diagnosis. A selection is incomplete for handoff.",
+    ),
+    ParameterSchema(
         "testbench.suite",
         "testbench_suite",
         "string",
@@ -448,6 +472,10 @@ def validate_value(value: object, schema: ParameterSchema) -> None:
         valid_type = False
     if not valid_type:
         raise ValueError(f"expected {schema.value_type}")
+    if schema.param == "testbench.required" and isinstance(value, list):
+        names = [name.strip() for name in value]
+        if not all(names) or len(names) != len(set(names)):
+            raise ValueError("expected unique, non-empty required case names")
     if value == "" and schema.default == "":
         return
     if schema.choices and value not in schema.choices:

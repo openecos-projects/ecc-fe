@@ -202,6 +202,17 @@ def _suite(cases, **options):
     return suite, counts
 
 
+@pytest.mark.parametrize("status", ["timeout", "not_run", "tool_error"])
+def test_rtl_diagnostic_distinguishes_errors_and_skips(status):
+    suite, counts = _suite(
+        [{"name": "proof", "ok": False, "status": status, "failure": {"message": "no result"}}],
+        skipped=["fifo[seed=4]"], step_error="sim failed",
+    )
+    assert counts == {"tests": 2, "errors": 1, "failures": 0, "skipped": 1}
+    assert suite.find("./testcase/error").get("type") == status
+    assert suite.find("./testcase[@name='fifo[seed=4]']/skipped") is not None
+
+
 def test_passing_and_failing_cases_become_testcases():
     suite, counts = _suite(
         [

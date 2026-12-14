@@ -1017,7 +1017,8 @@ def _build_frontend_sim_payload(step: Any) -> dict[str, Any]:
             "metrics": raw_case.get("metrics", {}) if isinstance(raw_case.get("metrics"), dict) else {},
         }
         for key in ("kind", "top", "seed", "plusargs", "design_parameters", "task", "config",
-                    "formal_status", "waves", "compile_log"):
+                    "formal_status", "waves", "compile_log", "status", "formal_evidence",
+                    "parameter_check"):
             if key in raw_case:
                 case[key] = raw_case[key]
         failure = raw_case.get("failure")
@@ -1028,6 +1029,7 @@ def _build_frontend_sim_payload(step: Any) -> dict[str, Any]:
     history = history_data.get("runs", []) if isinstance(history_data, dict) else []
     return {
         "cases": cases,
+        **({"verification": data["verification"]} if isinstance(data, dict) and "verification" in data else {}),
         "regression": data.get("regression", {}) if isinstance(data, dict) and isinstance(data.get("regression"), dict) else {},
         "history": history if isinstance(history, list) else [],
         "run_id": str(data.get("run_id", "")) if isinstance(data, dict) else "",

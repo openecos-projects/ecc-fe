@@ -157,6 +157,7 @@ def junit_xml(
     design: str,
     properties: Mapping[str, Any] | None = None,
     step_error: str | None = None,
+    skipped: Iterable[str] = (),
 ) -> tuple[str, dict[str, int]]:
     """Return a JUnit XML document of simulation *cases* and its counts.
 
@@ -181,13 +182,27 @@ def junit_xml(
             "testcase",
             {"classname": classname, "name": _xml_text(str(case.get("name") or "case"))},
         )
-        if not case.get("ok"):
+        if case.get("status") in {"tool_error", "timeout", "not_run"}:
+            counts["errors"] += 1
+            failure = case.get("failure") or {}
+            ElementTree.SubElement(testcase, "error", {
+                "type": _xml_text(str(case["status"])),
+                "message": _xml_text(str(failure.get("message") or case["status"])),
+            })
+        elif not case.get("ok"):
             counts["failures"] += 1
             _junit_failure(testcase, case)
         log = str(case.get("log") or "").strip()
         if log:
             ElementTree.SubElement(testcase, "system-out").text = f"log: {_xml_text(log)}"
-    if step_error and not counts["failures"]:
+    for name in skipped:
+        counts["tests"] += 1
+        counts["skipped"] = counts.get("skipped", 0) + 1
+        testcase = ElementTree.SubElement(
+            testsuite, "testcase", {"classname": classname, "name": _xml_text(name)}
+        )
+        ElementTree.SubElement(testcase, "skipped", {"message": "diagnostic case selection"})
+    if step_error and not counts["failures"] and not counts["errors"]:
         counts["tests"] += 1
         counts["errors"] += 1
         testcase = ElementTree.SubElement(
@@ -197,7 +212,7 @@ def junit_xml(
             testcase, "error", {"type": "step_failed", "message": _xml_text(step_error)}
         )
     totals = {name: str(value) for name, value in counts.items()}
-    testsuite.attrib.update({**totals, "skipped": "0"})
+    testsuite.attrib.update({"skipped": "0", **totals})
     root = ElementTree.Element("testsuites", {"name": "ecc-fe sim", **totals})
     root.append(testsuite)
     ElementTree.indent(root)

@@ -8,6 +8,7 @@ and, when ``testbench.pass_pattern`` is set, prints something that matches it.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import tempfile
@@ -42,11 +43,12 @@ from fecompiler.tools.common.rtl_ownership import rtl_ownership_map, rtl_source_
 from fecompiler.tools.common.verification_suite import read_suite
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.fe.subflow import update_substep_ok
-from fecompiler.tools.verilator import coverage
+from fecompiler.tools.verilator import coverage, verification
 from fecompiler.tools.verilator.command import verilator_cmd
 from fecompiler.tools.verilator.formal import run_formal
 from fecompiler.tools.verilator.subflow import SimSubFlowEnum, init_sim_subflow
-from fecompiler.utility.json import json_read, json_write
+from fecompiler.utility.atomic_write import atomic_write_json
+from fecompiler.utility.json import json_read
 
 REPORT_KIND = "testbench"
 _MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -247,8 +249,10 @@ class TestbenchSimStep(BaseStep):
         output_dir = Path(step.output["dir"])
         report_dir.mkdir(parents=True, exist_ok=True)
         output_dir.mkdir(parents=True, exist_ok=True)
-        log = report_dir / "log.txt"
         suite_path = config_text(workspace, "testbench_suite")
+        strict = config_text(workspace, "testbench_strict").lower() in {"true", "1"}
+        required = config_list(workspace, "testbench_required")
+        selected = config_text(workspace, "testbench_case")
         cases: list[dict[str, Any]] = []
         data: list[Path] = []
         sources: set[str] = set()
@@ -264,11 +268,20 @@ class TestbenchSimStep(BaseStep):
             name = config_text(workspace, "testbench_top") or "testbench"
             suite = {"cases": [{"name": name}], "formal": []}
 
+        try:
+            scheduled = verification.select_jobs(suite, selected)
+        except ValueError as error:
+            cases.append(_settings_failure("testbench.case", root / "selection.log", error))
+            suite = {"cases": [], "formal": []}
+            scheduled = []
+
         builds = []
         for index, entry in enumerate(suite["cases"]):
             directory = root / f"build-{index}" if suite_path else root
             directory.mkdir(exist_ok=True)
-            build_log = directory / "compile.log" if suite_path else log
+            build_log = report_dir / ("testbench.log" if strict or selected or required else "log.txt")
+            if suite_path:
+                build_log = directory / "compile.log"
             try:
                 settings = _case_settings(workspace, entry) if suite_path else testbench_settings(workspace)
             except (ValueError, OSError, RuntimeError) as error:
@@ -282,6 +295,7 @@ class TestbenchSimStep(BaseStep):
                 }
                 if suite_path:
                     build.update(kind="simulation", top=settings["top"], compile_log=str(build_log))
+                settings["strict"] = strict
                 program = self._compile(step, workspace, settings, build, directory)
             builds.append((entry, directory, build, program, settings))
         errors = [case["failure"] for case in cases]
@@ -317,13 +331,27 @@ class TestbenchSimStep(BaseStep):
         for index, job in enumerate(suite["formal"]):
             directory = root / f"formal-{index}"
             directory.mkdir()
-            case = run_formal(job, directory, Path(step.log["dir"]))
+            case = run_formal(job, directory, Path(step.log["dir"]), strict=strict)
             _waves(case, directory)
             cases.append(case)
 
         report: dict[str, Any] = {
             "schema_version": 1, "kind": REPORT_KIND, "suite": REPORT_KIND, "cases": cases,
         }
+        if suite_path or strict or selected or required:
+            missing = sorted(set(required) - set(scheduled))
+            for name in missing:
+                error = ValueError(f"required case {name!r} is missing from this verification suite")
+                path = root / f"missing-{len(cases)}.log"
+                cases.append(_settings_failure(name, path, error))
+            for case in cases:
+                case["status"] = verification.case_status(case)
+            report["verification"] = {
+                "scheduled": scheduled,
+                "strict": strict, "required": required, "missing": missing,
+                "selected": selected, "partial": bool(selected),
+                "skipped": [name for name in scheduled if selected and name != selected],
+            }
         if data:
             report["coverage"] = self._coverage(step, workspace, data, sources)
         else:
@@ -334,26 +362,37 @@ class TestbenchSimStep(BaseStep):
         cases = report["cases"]
         report_dir = Path(step.report["dir"])
         failures = [case for case in cases if not case["ok"]]
-        if suite_path:
+        if "verification" in report:
+            plan = report["verification"]
             report["summary"] = {
                 "total": len(cases), "passed": len(cases) - len(failures),
                 "failed": len(failures), "failed_cases": [case["name"] for case in failures],
             }
             lines = [f"{len(cases) - len(failures)}/{len(cases)} passed"]
+            if plan["partial"]:
+                lines.insert(0, "PARTIAL: diagnostic selection only")
+                lines.extend(f"SKIPPED {name}" for name in plan["skipped"])
             for case in cases:
-                verdict = "PASS" if case["ok"] else "FAIL"
+                verdict = "PASS" if case["ok"] else case["status"].upper()
                 lines.append(f"{verdict} {case['name']} log={case['log']}")
+                if details := case.get("formal_evidence"):
+                    lines.append(
+                        f"  mode={details['mode']} depth={details['depth']} "
+                        f"properties={details.get('counts', 'unknown')}"
+                    )
                 if case["failure"]:
                     lines.append("  " + case["failure"]["message"])
                 lines.extend(f"  wave={path}" for path in case.get("waves", []))
             summary = "\n".join(lines) + "\n"
             (report_dir / "log.txt").write_text(summary, encoding="utf-8")
             Path(step.log["file"]).write_text(summary, encoding="utf-8")
-        json_write(str(report_dir / "cases.json"), report)
-        json_write(
+        case_file = report_dir / "cases.json"
+        atomic_write_json(case_file, report)
+        atomic_write_json(
             step.report["step"],
             {
                 "sim": "fail" if failures else "pass",
+                "cases_sha256": hashlib.sha256(case_file.read_bytes()).hexdigest(),
                 "testbench": suite_path or cases[0]["name"],
                 "failure": failures[0]["failure"] if failures else None,
             },
@@ -372,9 +411,15 @@ class TestbenchSimStep(BaseStep):
         summary = report.get("summary", {})
         if not isinstance(summary, dict) or summary.get("total", len(cases)) != len(cases):
             return False
-        return all(
-            isinstance(case, dict) and case.get("ok") is True for case in cases
-        )
+        if not all(isinstance(case, dict) and case.get("ok") is True for case in cases):
+            return False
+        plan = report.get("verification")
+        if plan is None:
+            return True
+        if not isinstance(plan, dict) or plan.get("missing"):
+            return False
+        expected = [plan["selected"]] if plan.get("selected") else plan.get("scheduled")
+        return [case.get("name") for case in cases] == expected
 
     def _compile(
         self,
@@ -396,33 +441,47 @@ class TestbenchSimStep(BaseStep):
             "applied": settings["parameters"],
             "not_applied": settings["parameters_not_applied"],
         }
-        command = [
-            verilator_cmd(),
-            "--binary",
-            "--timing",
-            "--trace",
-            "-Wno-fatal",
-            *(coverage.BUILD_ARGS if settings["coverage"] else ()),
-            "-j",
-            "0",
+        base = [
+            verilator_cmd(), "--timing", "--trace", "-Wno-fatal",
             *verilator_incdir_args(workspace),
-            *(f"+incdir+{directory}" for directory in testbench_dirs),
             *verilator_library_args(workspace),
             *verilator_define_args(workspace),
+        ]
+        design = rtl_files(workspace)
+        simulation = [
+            *(f"+incdir+{directory}" for directory in testbench_dirs),
             *(f"-G{item}" for item in settings["parameters"]),
             *settings["extra_args"],
             "--top-module",
             settings["top"],
+        ]
+        sources = [*design, *settings["sources"]]
+        if settings["strict"]:
+            with tempfile.TemporaryDirectory(dir=output_dir) as scratch:
+                failure = verification.compare_parameters(
+                    workspace, case, Path(scratch), Path(step.log["dir"]), base,
+                    design, [*simulation, *sources],
+                )
+            if failure:
+                case["failure"] = failure
+                Path(case["log"]).write_text(failure["message"] + "\n", encoding="utf-8")
+                return None
+        command = [
+            *base, "--binary", *(coverage.BUILD_ARGS if settings["coverage"] else ()),
+            "-j", "0", *simulation,
             "--Mdir",
             str(build_dir),
             "-o",
             str(program),
-            *rtl_files(workspace),
-            *settings["sources"],
+            *sources,
         ]
         compile_log = Path(case.get("compile_log", Path(step.log["dir"]) / "log.txt"))
+        if settings["strict"] and single:
+            compile_log = output_dir / "compile.log"
+            case["compile_log"] = str(compile_log)
         compile_log.parent.mkdir(parents=True, exist_ok=True)
         timeout = tool_timeout("sim_compile")
+        failure_kind = "compile"
         try:
             result = run_tool(
                 command,
@@ -433,6 +492,7 @@ class TestbenchSimStep(BaseStep):
             ok = not result.timed_out and result.returncode == 0 and program.is_file()
             output = result.output
             if result.timed_out:
+                failure_kind = "timeout"
                 output += f"\n%Error: the build did not finish within {timeout:g}s\n"
         except OSError as error:
             ok = False
@@ -441,7 +501,7 @@ class TestbenchSimStep(BaseStep):
             return program
         Path(case["log"]).write_text(output, encoding="utf-8")
         case["failure"] = {
-            "kind": "compile",
+            "kind": failure_kind,
             "message": _first_error(output) or "the testbench did not build",
         }
         return None
@@ -461,6 +521,7 @@ class TestbenchSimStep(BaseStep):
             data.unlink(missing_ok=True)
             # The program Verilator builds writes its coverage where this says.
             coverage_args = [f"+verilator+coverage+file+{data}"]
+        launch_error = None
         try:
             result = run_tool(
                 [str(program), *settings["plusargs"], *coverage_args],
@@ -471,7 +532,8 @@ class TestbenchSimStep(BaseStep):
             )
             returncode, output, timed_out = result.returncode, result.output, result.timed_out
         except OSError as error:
-            returncode, output, timed_out = 127, f"%Error: failed to run {program}: {error}\n", False
+            launch_error = f"%Error: failed to run {program}: {error}"
+            returncode, output, timed_out = 127, launch_error, False
         failure = judge_run(
             returncode,
             output,
@@ -480,6 +542,10 @@ class TestbenchSimStep(BaseStep):
             fail_pattern=settings["fail_pattern"],
             fail_pattern_is_default=settings["fail_pattern_is_default"],
         )
+        if failure is None and settings["strict"]:
+            failure = verification.positive_evidence(output, settings["pass_pattern"])
+        if launch_error:
+            failure = {"kind": "tool_error", "message": launch_error}
         # Say how the run was judged where the run output and `log` show it.
         if failure is not None:
             verdict = f"simulation failed: {failure['message']}"

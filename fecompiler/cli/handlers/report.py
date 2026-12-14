@@ -709,9 +709,16 @@ def export(command_input: CommandInput, context: CommandContext) -> CommandResul
             cases = payload.get("cases")
             if not isinstance(cases, list):
                 raise TypeError("cases must be a list")
+            verification = payload.get("verification", {})
+            skipped = verification.get("skipped", []) if isinstance(verification, dict) else []
+            if not isinstance(skipped, list) or not all(isinstance(item, str) for item in skipped):
+                raise TypeError("skipped must be a list of case names")
+            if isinstance(verification, dict) and verification.get("partial"):
+                properties["partial"] = "true"
             content, counts = junit_xml(
                 [case for case in cases if isinstance(case, dict)],
                 suite=str(payload.get("suite") or "sim"),
+                skipped=skipped,
                 design=str(workspace.get("design") or ""),
                 properties=properties,
                 step_error=_step_error(record["state"], step),

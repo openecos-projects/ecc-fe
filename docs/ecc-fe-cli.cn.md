@@ -287,6 +287,42 @@ ecc-fe report export --format junit --run-id regression --output regression.xml
 
 `sim.*` 用于 CPU 工程中的测试程序，`testbench.*` 用于 RTL 工程。
 
+### 严格验证、必跑用例和单例重跑
+
+假设工程的 `verify.json` 里有一项 `protocol` 仿真，种子为 17 和 19，
+成功标记为 `"pass_pattern": "^PROTOCOL_PASS"`，另有 `good` 和 `reach` 两个形式任务。
+让测试平台在所有预期结果都比对成功后才打印该标记。在 RTL 工程目录运行以下命令。
+
+```bash
+ecc-fe param set testbench.suite verify.json
+ecc-fe param set testbench.strict true
+ecc-fe param set testbench.required '["protocol[seed=17]","protocol[seed=19]","good","reach"]'
+ecc-fe run --run-id full
+ecc-fe run --run-id debug19 --set 'testbench.case=protocol[seed=19]'
+ecc-fe report export --format junit --run-id debug19 --output debug19.xml
+```
+
+- `testbench.required` 独立于清单，默认空列表。使用展开后的完整名称，省略种子的条目直接用名称。
+  删除清单中的种子 19 后，完整回归会列出 `NOT_RUN protocol[seed=19]` 并失败。
+  清单里的其他用例也参与判定。
+- `testbench.strict` 默认关闭。打开后，仿真还需要匹配非空成功文本，仅执行 `$finish` 会被拒绝。
+  每组编译前，Verilator 通过两次 `--json-only` 展开设计和测试平台，比较设计顶层与仿真中
+  各个被测模块变体的参数值，包括默认值和写死的覆盖值。结果在 `parameter_check`。
+  无法检查、未实例化设计或参数不符都会阻止通过。上例的 FIFO 若实际有两种位宽，
+  请按位宽分开运行，各自配置对应的 `design.parameters` 和清单。
+- 形式任务的 `formal_evidence` 记录所选任务的模式和配置深度（未指定时为 `null`），
+  并列出 Yosys 预处理后保留的断言、假设和覆盖目标的数量、名称及可用的源码位置。
+  严格模式要求 `bmc`、`prove` 至少保留一个断言，`cover` 至少保留一个覆盖目标。
+  形式模型由用户的 `.sby` 决定，仍需人工核对模型参数、假设和待验证的功能。
+- `testbench.case` 只运行指定的一项，形式任务也可直接用名字。名称不存在会报错。
+  即使该项通过，`verification.partial` 仍为真，其余三项列入 `verification.skipped`。
+  默认交接要求完整运行。用 `--set` 临时选项调试后，运行 `ecc-fe run --run-id full2`；
+  如果曾把选择写进工程，先执行 `ecc-fe param unset testbench.case`。
+- 在 `cases.json` 中，`passed` 表示通过，`failed` 表示测试失败，`unverified` 表示证据不足或参数不一致，
+  `not_run` 表示缺项或配置问题导致未运行，`timeout` 表示超时，`tool_error` 表示工具或编译异常。
+  严格模式或配置了必跑列表时，交接还会核对 `sim.rpt` 记录的 `cases.json` 摘要。
+  若报告丢失或内容发生变化，用 `ecc-fe run --run-id full --from sim` 重新生成。
+
 ### 移动工程目录
 
 工程目录可以整体移动或复制。下一条命令会发现位置变了，把工程内部的路径（包括放在
@@ -767,7 +803,8 @@ SARIF（2.1.0）供 GitHub code scanning 这类界面使用：
   根目录执行，或者用 `--base-dir` 指向仓库根目录；其余文件保留绝对路径。
 - 配置了 lint 基线时，已知警告标为 `unchanged`，新增警告标为 `new`。
 
-JUnit 每个仿真用例对应一个 `testcase`，未通过的带失败类型、原因和日志结尾。
+JUnit 每个用例对应一个 `testcase`。测试失败或证据不足记录为 `failure`，带类型、原因和日志结尾。
+RTL 回归中的超时、工具异常和未运行项记录为 `error`，单例重跑时其余项记录为 `skipped`。
 如果 sim 步骤失败但没有任何用例失败（例如测试程序编译失败），报告里会有一条
 名为 `sim` 的错误，避免"没有用例"被当成通过。用例耗时没有单独记录，所以不写。
 

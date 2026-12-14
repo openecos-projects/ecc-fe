@@ -202,6 +202,23 @@ def test_bundle_replaces_a_previous_bundle(project, rtl, tmp_path, capsys) -> No
 # --- readiness --------------------------------------------------------------
 
 
+@pytest.mark.parametrize("settings,reason", [
+    ({"testbench_case": "fifo[seed=17]"}, "diagnostic"),
+    ({"testbench_strict": True}, "unavailable"),
+    ({"testbench_required": ["fifo"]}, "unavailable"),
+])
+def test_incomplete_rtl_evidence_blocks_handoff(project, capsys, settings, reason):
+    path = project / "runs" / "default" / "home" / "parameters.json"
+    parameters = json.loads(path.read_text())
+    path.write_text(json.dumps({**parameters, **settings}))
+
+    exit_code, records = _call(capsys, "handoff", "--project", str(project))
+
+    assert exit_code == 1
+    assert records[0]["error"] == "handoff_not_ready"
+    assert reason in records[0]["blockers"][0]["reason"]
+
+
 def test_unfinished_or_failed_run_is_refused(project, capsys) -> None:
     _finish(project / "runs" / "default", lint=StateEnum.Incomplete, elab=StateEnum.Unstart)
 
