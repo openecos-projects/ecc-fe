@@ -487,16 +487,37 @@ Use `--set review.sdc=clocks.sdc` to specify constraints for a new run.
 Declare asynchronous groups explicitly in that file. Clockcross normally treats
 constrained clocks as related. To catch omitted relationships, Review rechecks
 the same netlist with separate asynchronous groups for the active clock roots
-reported by Clockcross. Both passes use the original SDC. Explicit exclusions
+reported by Clockcross and literal `set_input_delay -clock` references. This
+includes virtual clocks that only launch inputs. Both passes use the original
+SDC. Explicit exclusions
 still apply. Review combines findings and blocks on failure of either pass.
 Inspect `clockcross.json` for the original run and `clockcross_domains.json`
 for the additional pass when present.
 
 For confirmed related clocks, add `--set 'review.sync_groups=["A,B","C,D"]'`
 with the active names from the report. Each group must have at least two
-distinct names and groups must be disjoint. Other clocks stay separate.
+distinct names and groups must be disjoint.
 This setting only narrows the extra pass. It cannot waive an explicit
 asynchronous crossing in the original SDC.
+
+Review also groups a simple divide-by-two clock with its source when the
+literal declarations below match a one-bit register that toggles on every
+source edge (`div <= ~div`). It checks the actual clock pin and feedback in
+the flattened netlist. Ambiguous clocks and other divider structures stay
+separate unless grouped manually.
+
+```tcl
+create_clock -name A -period 4 [get_ports clk_a]
+create_generated_clock -name DIV -source [get_ports clk_a] -divide_by 2 [get_nets div]
+```
+
+Inspect `clockcross.constraints` in `rtl_review.json` for the active domains,
+input clocks, missing declarations, verified dividers and clock pairs seen
+on actual paths. Compare `original_pairs` with `conservative_only_pairs`.
+Even a synchronized crossing found only on the second pass calls for a
+constraint review. Missing targets and unsupported syntax such as dynamic Tcl
+also set `needs_review`. This advisory alone does not block the run. A
+`checked` constraint status can coexist with crossing errors.
 
 Check the notes for ignored constraints and opaque modules. Integer top
 parameter overrides are supported. Other values
@@ -519,7 +540,7 @@ reports and timeouts fail Review. To disable the supplemental check, add
 
 With both checkers, Yosys and the checkout's ecc-fe on PATH, run
 `python test/cdc_regression.py` to compare the expected rules, statuses and
-Review exit codes. The baseline records known misses and false positives.
+Review exit codes. The baseline records known limitations.
 
 To build the standalone Clockcross Linux x86_64 asset, run
 `uv run --frozen --group packaging --python 3.11 bash .github/scripts/package-clockcross.sh dist`.

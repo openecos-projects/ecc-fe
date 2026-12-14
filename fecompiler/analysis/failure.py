@@ -156,6 +156,11 @@ def _review_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[
         causes.append(_cause("tool", str(buddy.get("reason") or "rtl-buddy-cdc failed"), tool="rtl-buddy-cdc"))
         advice.append("check rtl_buddy_cdc.log and review.sdc")
     crossing = _mapping(review.get("clockcross"))
+    constraints = _mapping(crossing.get("constraints"))
+    if constraints.get("clock_warnings") or constraints.get("undeclared_domains"):
+        advice.append("check review.sdc clock targets against the design ports and nets")
+    if constraints.get("conservative_only_pairs"):
+        advice.append("verify the conservative clock pairs in rtl_review_summary.md and declare their relationships")
     if crossing.get("status") in {"failed", "timeout"}:
         causes.append(_cause("tool", str(crossing.get("reason") or "Clockcross failed"), tool="clockcross"))
         log = "clockcross_domains.log" if crossing.get("domain_check") else "clockcross.log"

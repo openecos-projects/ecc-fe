@@ -124,6 +124,7 @@ def _format_log(report: dict[str, Any]) -> str:
     lines.append(
         f"[rtl-review] clockcross_status={crossing.get('status', 'not run')} reason={crossing.get('reason', '')}"
     )
+    lines.extend(f"[rtl-review] {line}" for line in _constraint_lines(crossing))
     lines.extend(f"[rtl-review] {line}" for line in _advisory_lines(report))
     for issue in report.get("issues", [])[:40]:
         source = str(issue.get("source", ""))
@@ -139,6 +140,29 @@ def _format_log(report: dict[str, Any]) -> str:
             parts.append(f"({evidence})")
         lines.append(" ".join(parts))
     return "\n".join(lines) + "\n"
+
+
+def _constraint_lines(crossing: dict[str, Any]) -> list[str]:
+    coverage = crossing.get("constraints")
+    if not coverage:
+        return []
+    clocks = ", ".join(coverage["active_domains"]) or "none"
+    lines = [f"Clock constraints: {coverage['status']} (active domains: {clocks})"]
+    if coverage["input_clocks"]:
+        lines.append("Input clocks: " + ", ".join(coverage["input_clocks"]))
+    if coverage["undeclared_domains"]:
+        lines.append("Missing clock declarations: " + ", ".join(coverage["undeclared_domains"]))
+    if coverage["unsupported_syntax"]:
+        lines.append("Some SDC commands could not be verified. Check input clocks and related groups manually.")
+    for item in coverage["verified_dividers"]:
+        lines.append(f"Verified divide-by-two: {item['clock']} from {item['master']} ({item['target']})")
+    pairs = coverage["conservative_only_pairs"]
+    if pairs:
+        lines.append("Only in conservative check: " + ", ".join(f"{a} -> {b}" for a, b in pairs))
+        lines.append("Declare asynchronous groups in review.sdc or confirm related clocks in review.sync_groups.")
+    if coverage["clock_warnings"]:
+        lines.append("Check the clock targets in review.sdc against the design ports and nets.")
+    return lines
 
 
 def _advisory_lines(report: dict[str, Any]) -> list[str]:
@@ -195,6 +219,7 @@ def _format_summary_markdown(report: dict[str, Any]) -> str:
         f"- Clockcross: {crossing.get('status', 'not run')} {crossing.get('reason', '')}".rstrip(),
         f"- Unwaived errors: {summary.get('clockcross', {}).get('unwaived_errors', 0)}",
         f"- Reset logic warnings: {crossing.get('reset_logic_warnings', 0)}",
+        *(f"- {line}" for line in _constraint_lines(crossing)),
         *(f"- {note}" for note in crossing.get("notes", [])),
         *(f"- {line}" for line in _advisory_lines(report)),
         "",

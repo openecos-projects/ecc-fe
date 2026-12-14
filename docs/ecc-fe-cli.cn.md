@@ -305,14 +305,31 @@ set_clock_groups -asynchronous -group {A} -group {B}
 
 执行 `ecc-fe run --run-id constrained --to review --set review.sdc=clocks.sdc`。
 Clockcross 默认将约束文件中声明的时钟视为相关时钟。为防止遗漏异步分组，
-Review 会把报告中识别出的各个时钟源分别成组，用同一份网表和原始约束追加异步检查。
+Review 会将寄存器等使用的时钟和 `set_input_delay -clock` 直接指定的输入时钟
+一起纳入复查。这样，即使外部时钟只负责发送输入数据，也会检查它到接收端的路径。
 两轮都保留原文件中的互斥约束。复查结果见 `clockcross_domains.json`，两轮的问题在
 `rtl_review.json` 中合并去重。复查失败或超时会阻止 Review 通过。
 
 如果设计者已确认 A 和 B 同步，可在新运行中指定
 `--set review.sdc=clocks.sdc --set 'review.sync_groups=["A,B"]'`。
-每组至少填写两个报告中的有效时钟名，各组不能重叠。其他时钟仍独立成组。
+每组至少填写两个报告中的有效时钟名，各组不能重叠。
 分组仅影响复查，原始约束中明确声明的异步路径仍会检查。只有一组时省去复查。
+对于下面的二分频声明，Review 会核对展平网表。只有确认单比特寄存器由
+`clk_a` 直接驱动，且每个有效沿都执行 `div <= ~div` 时，才自动把 A 和 DIV
+放入同一组。源时钟不匹配、带使能或时钟来源有歧义时，保留独立复查。
+
+```tcl
+create_clock -name A -period 4 [get_ports clk_a]
+create_generated_clock -name DIV -source [get_ports clk_a] -divide_by 2 [get_nets div]
+```
+
+查看 `rtl_review_summary.md` 或 `rtl_review.json` 中的 `clockcross.constraints`。
+`original_pairs` 记录按原约束发现的跨域方向，`conservative_only_pairs` 记录仅复查
+发现的方向。例如后者出现 A → B，即使已经加了两级同步器，也要确认约束里是否漏写
+异步分组。缺少时钟声明、目标拼错、使用无法静态核实的动态 Tcl 等情况也会提示
+`needs_review`。此提示本身不阻断运行。`checked` 仅表示本次约束核对未发现上述
+问题，仍需查看跨域错误。`incomplete` 表示复查未完成。
+
 修改约束文件内容后，可用 `ecc-fe status --run-id constrained` 查看过期步骤。
 `review.sdc` 用于预检，`design.sdc` 用于交接。
 

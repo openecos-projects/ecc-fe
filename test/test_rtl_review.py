@@ -1050,6 +1050,7 @@ def test_review_checks_implicit_sdc_relations_and_keeps_explicit_errors(tmp_path
         output.write_text(json.dumps({
             "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": not error,
             "domains": {"B": {}, "A": {}}, "stats": {"crossings": int(error)}, "notes": [],
+            "crossings": [{"from_domain": "A", "to_domain": "B"}] if error else [],
             "summary": {"error": int(error), "warning": 0, "info": 0},
             "findings": [{
                 "rule": "CDC-UNSYNC", "message": "Direct crossing", "severity": "error",
@@ -1072,17 +1073,24 @@ def test_review_checks_implicit_sdc_relations_and_keeps_explicit_errors(tmp_path
     assert report["summary"]["clockcross"]["unwaived_errors"] == 1
     assert json.loads((directory / "clockcross.json").read_text())["passed"]
     assert not json.loads(extra_output.read_text())["passed"]
+    assert report["clockcross"]["constraints"]["conservative_only_pairs"] == [["A", "B"]]
+    assert report["summary"]["clockcross"]["constraint_status"] == "needs_review"
+    assert "Only in conservative check: A -> B" in (directory / "rtl_review_summary.md").read_text()
 
     timeout = True
     failed = review(StateEnum.Incomplete)
     assert failed["clockcross"]["status"] == "timeout"
+    assert failed["clockcross"]["constraints"]["status"] == "incomplete"
     assert not failed["resolved_issues"]
     assert not extra_output.exists()
     timeout = False
     workspace["review_sync_groups"] = ["A,B"]
     assert "domain_check" not in review(StateEnum.Success)["clockcross"]
     sdc.write_text(clocks + groups)
-    assert review(StateEnum.Incomplete)["clockcross"]["status"] == "violations"
+    explicit = review(StateEnum.Incomplete)["clockcross"]
+    assert explicit["status"] == "violations"
+    assert explicit["constraints"]["original_pairs"] == [["A", "B"]]
+    assert explicit["constraints"]["status"] == "checked"
     workspace["review_sync_groups"] = []
     assert review(StateEnum.Incomplete)["summary"]["clockcross"]["unwaived_errors"] == 1
 
@@ -1093,6 +1101,8 @@ def test_review_clock_groups_cover_remaining_domains_and_reject_ambiguous_names(
     domains = {"A": {}, "B": {}, "B|C": {}, "<none>": {}}
     assert _clock_groups(domains, ["A, B"]) == [["A", "B"], ["C"]]
     assert _clock_groups({}, []) == []
+    assert _clock_groups({"B": {}}, [], {"EXT"}) == [["B"], ["EXT"]]
+    assert _clock_groups({"B": {}}, ["EXT,B"], {"EXT"}) == [["EXT", "B"]]
     assert _clock_groups({"A": {}}, []) == [["A"]]
     for groups in (["A,C", "B,C"], ["A,A"], ["A,unknown"], ["A"]):
         with pytest.raises(ValueError, match="review.sync_groups"):
@@ -1101,3 +1111,60 @@ def test_review_clock_groups_cover_remaining_domains_and_reject_ambiguous_names(
         _clock_groups({"A": {}, "B}\nset x {1": {}}, [])
     with pytest.raises(ValueError, match="Missing clock domains"):
         _clock_groups(None, [])
+
+
+@pytest.mark.parametrize("reference", ["EXT", "{EXT}", "[get_clocks EXT]"])
+def test_input_only_clock_coverage(tmp_path, reference):
+    from fecompiler.tools.review.clock_constraints import constraint_coverage, read_clocks
+
+    path = tmp_path / "input.sdc"
+    path.write_text(f"create_clock -name EXT -period 10\nset_input_delay 2 -clock {reference} [get_ports d]\n")
+    clocks = read_clocks(path)
+    assert clocks.inputs == {"EXT"}
+    report = {"domains": {"clk_b": {}}, "notes": []}
+    coverage = constraint_coverage(report, {}, clocks)
+    assert coverage["status"] == "needs_review"
+    assert coverage["undeclared_domains"] == ["clk_b"]
+    assert coverage["input_clocks"] == ["EXT"]
+    path.write_text(path.read_text() + "create_clock -period 5 [get_ports clk_b]\n")
+    assert constraint_coverage(report, {}, read_clocks(path))["status"] == "checked"
+
+
+def test_group_divider_only_with_unambiguous_evidence(tmp_path):
+    from fecompiler.tools.review.clock_constraints import constraint_coverage, group_dividers, read_clocks
+
+    path = tmp_path / "div.sdc"
+    sdc = (
+        "create_clock -name A -period 4 [get_ports clk_a]\n"
+        "set_input_delay -clock A 1 [get_ports d]\n"
+        "create_generated_clock -name DIV -source [get_ports clk_a] "
+        "-divide_by 2 [get_nets div]\n"
+    )
+    module = {
+        "ports": {"clk_a": {"direction": "input", "bits": [2]}},
+        "netnames": {"div": {"bits": [3]}},
+        "cells": {
+            "ff": {"type": "$dff", "connections": {"Q": [3], "CLK": [2], "D": [4]}},
+            "inv": {"type": "$not", "connections": {"A": [3], "Y": [4]}},
+        },
+    }
+    domains = {"A": {"derived_clocks": ["clk_a"]}, "DIV": {"derived_clocks": ["div"]}}
+    path.write_text(sdc)
+    clocks = read_clocks(path)
+    groups = [["A"], ["DIV"], ["B"]]
+    assert group_dividers(clocks, module, domains, groups) == [
+        {"master": "A", "clock": "DIV", "source": "clk_a", "target": "div"},
+    ]
+    assert groups == [["A", "DIV"], ["B"]]
+    assert not group_dividers(clocks, module, domains, [["A", "B"], ["DIV"]])
+    assert not group_dividers(clocks, module, {**domains, "A|B": {}}, [["A"], ["DIV"]])
+    for other in ("create_clock -name A -period 8 [get_ports other]", "set_input_delay -clock $clk 2 d"):
+        path.write_text(sdc + other + "\n")
+        ambiguous = read_clocks(path)
+        assert ambiguous.inputs == {"A"}
+        assert not group_dividers(ambiguous, module, domains, [["A"], ["DIV"]])
+        coverage = constraint_coverage({"domains": domains, "notes": []}, {}, ambiguous)
+        assert coverage["unsupported_syntax"]
+        assert coverage["status"] == "needs_review"
+    module["cells"]["ff"]["connections"]["CLK"] = [5]
+    assert not group_dividers(clocks, module, domains, [["A"], ["DIV"]])

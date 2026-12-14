@@ -11,6 +11,7 @@ from typing import Any
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path
+from fecompiler.tools.review.clock_constraints import constraint_coverage, group_dividers, read_clocks
 from fecompiler.tools.review.netlist_graph import (
     _bit_names,
     _read_json,
@@ -92,12 +93,20 @@ def _check_clockcross(
     if not report:
         return check, []
 
+    netlist = _with_absolute_sources(_read_json(flat), scripts)
+    module = netlist.get("modules", {}).get(report["top"])
+    if not isinstance(module, dict):
+        return dict(check, status="failed", reason="Clockcross top missing from flattened netlist"), []
     findings = list(report["findings"])
-    if sdc:
+    conservative = {}
+    dividers = []
+    clocks = read_clocks(sdc) if sdc else None
+    if clocks:
         try:
-            groups = _clock_groups(report.get("domains"), related)
+            groups = _clock_groups(report.get("domains"), related, clocks.inputs)
         except ValueError as exc:
             return dict(check, status="failed", reason=str(exc)), []
+        dividers = group_dividers(clocks, module, report["domains"], groups)
         check["clock_groups"] = groups
         if len(groups) > 1:
             # Clockcross assumes all SDC clocks are related by default. Ask it
@@ -113,21 +122,24 @@ def _check_clockcross(
             )
             _merge_domain_check(check, findings, extra, conservative)
 
+    coverage = constraint_coverage(report, conservative, clocks)
+    coverage["verified_dividers"] = dividers
+    if check["status"] in {"failed", "timeout"}:
+        coverage["status"] = "incomplete"
+    check["constraints"] = coverage
     issues = [_finding_issue(item, scripts) for item in findings]
-    netlist = _with_absolute_sources(_read_json(flat), scripts)
-    module = netlist.get("modules", {}).get(report["top"])
-    if not isinstance(module, dict):
-        return dict(check, status="failed", reason="Clockcross top missing from flattened netlist"), []
     reset_logic = _reset_logic_issues(module)
     check["reset_logic_warnings"] = len(reset_logic)
     return check, issues + reset_logic
 
 
-def _clock_groups(domains: Any, related: list[str]) -> list[list[str]]:
+def _clock_groups(domains: Any, related: list[str], inputs: set[str] | None = None) -> list[list[str]]:
     """Partition active clock roots. Clockcross joins mux alternatives with |."""
     if not isinstance(domains, dict) or any(not name or not isinstance(info, dict) for name, info in domains.items()):
         raise ValueError("Missing clock domains in Clockcross report")
     clocks = {root for name in domains if name != "<none>" for root in name.split("|")}
+    # Clockcross lists internal clock consumers, omitting input-only launch clocks.
+    clocks.update(inputs or ())
     groups = []
     for value in related:
         names = [name.strip() for name in value.split(",")]
@@ -215,6 +227,11 @@ def _valid_report(data: dict, code: int, top: str | None) -> bool:
         and isinstance(data.get("top"), str) and (not top or data["top"] == top)
         and isinstance(data.get("stats"), dict) and isinstance(data.get("notes"), list)
         and isinstance(data.get("summary"), dict) and isinstance(findings, list)
+        and isinstance(data.get("domains", {}), dict) and isinstance(data.get("crossings", []), list)
+        and all(
+            isinstance(row, dict) and isinstance(row.get("from_domain"), str)
+            and isinstance(row.get("to_domain"), str) for row in data.get("crossings", [])
+        )
         and data.get("passed") is (code == 0)
     ):
         return False
