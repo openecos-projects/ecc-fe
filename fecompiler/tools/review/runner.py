@@ -9,7 +9,7 @@ from fecompiler.data.workspace import WorkspaceStep
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.fe.subflow import update_substep_ok
 from fecompiler.tools.review.analyzer import build_rtl_review, finalize_review_report, merge_structural_probe
-from fecompiler.tools.review.structural_probe import run_structural_probe
+from fecompiler.tools.review.crossings import run_review_probes
 from fecompiler.tools.review.subflow import ReviewSubFlowEnum, init_review_subflow
 from fecompiler.utility.json import json_read, json_write
 
@@ -27,8 +27,10 @@ class RtlReviewStep(BaseStep):
             bool(report.get("source_files")),
             info={"source_files": len(report.get("source_files", []))},
         )
-        probe = run_structural_probe(workspace, step)
+        probe, crossing, findings = run_review_probes(workspace, step)
         report = merge_structural_probe(report, probe)
+        report["clockcross"] = crossing
+        report["issues"].extend(findings)
         update_substep_ok(
             step,
             ReviewSubFlowEnum.scan_rtl.value,
@@ -36,6 +38,7 @@ class RtlReviewStep(BaseStep):
             info={
                 "total_lines": report.get("metrics", {}).get("total_lines", 0),
                 "yosys_precheck": probe.get("status", ""),
+                "clockcross": crossing["status"],
             },
         )
         report = finalize_review_report(
@@ -47,7 +50,7 @@ class RtlReviewStep(BaseStep):
         update_substep_ok(
             step,
             ReviewSubFlowEnum.analyze_quality.value,
-            not _review_is_blocked_by_yosys_precheck(report),
+            _review_passed(report),
             info=report.get("summary", {}),
         )
         self._write_outputs(step, report)
@@ -63,7 +66,7 @@ class RtlReviewStep(BaseStep):
             data = json.loads(review_path.read_text(encoding="utf-8"))
         except Exception:
             return False
-        return bool(data.get("source_files")) and not _review_is_blocked_by_yosys_precheck(data)
+        return _review_passed(data)
 
     def _write_outputs(self, step: WorkspaceStep, report: dict[str, Any]) -> None:
         review_path = Path(step.report["dir"]) / "rtl_review.json"
@@ -76,7 +79,7 @@ class RtlReviewStep(BaseStep):
         json_write(review_path, report)
         json_write(output_path, report)
         summary_md_path.write_text(_format_summary_markdown(report), encoding="utf-8")
-        status = "Success" if report.get("source_files") and not _review_is_blocked_by_yosys_precheck(report) else "Incomplete"
+        status = "Success" if _review_passed(report) else "Incomplete"
         json_write(metrics_path, {
             "step": step.name,
             "status": status,
@@ -115,6 +118,10 @@ def _format_log(report: dict[str, Any]) -> str:
                 f"max_comb_depth={metrics.get('max_comb_depth', 0)}"
             ),
         ])
+    crossing = report.get("clockcross", {})
+    lines.append(
+        f"[rtl-review] clockcross_status={crossing.get('status', 'not run')} reason={crossing.get('reason', '')}"
+    )
     for issue in report.get("issues", [])[:40]:
         source = str(issue.get("source", ""))
         line = int(issue.get("line", 0) or 0)
@@ -137,6 +144,7 @@ def _format_summary_markdown(report: dict[str, Any]) -> str:
     probe = report.get("yosys_precheck") or report.get("structural_probe") or {}
     probe = probe if isinstance(probe, dict) else {}
     metrics = probe.get("metrics", {}) if isinstance(probe.get("metrics"), dict) else {}
+    crossing = report.get("clockcross", {})
 
     lines = [
         "# RTL Review Summary",
@@ -162,6 +170,13 @@ def _format_summary_markdown(report: dict[str, Any]) -> str:
         f"- Max fanout: {metrics.get('max_fanout', 0)}",
         f"- Max fanin: {metrics.get('max_fanin', 0)}",
         f"- Max combinational depth: {metrics.get('max_comb_depth', 0)}",
+        "",
+        "## CDC / RDC",
+        "",
+        f"- Clockcross: {crossing.get('status', 'not run')} {crossing.get('reason', '')}".rstrip(),
+        f"- Unwaived errors: {summary.get('clockcross', {}).get('unwaived_errors', 0)}",
+        f"- Reset logic warnings: {crossing.get('reset_logic_warnings', 0)}",
+        *(f"- {note}" for note in crossing.get("notes", [])),
         "",
         "## Top Problems",
         "",
@@ -212,6 +227,16 @@ def _issue_evidence_label(issue: dict[str, Any]) -> str:
         f"depth={evidence['depth']}" if evidence.get("depth") else "",
     ]
     return ", ".join(part for part in parts if part)
+
+
+def _review_passed(report: dict[str, Any]) -> bool:
+    crossing = report.get("summary", {}).get("clockcross", {})
+    return (
+        bool(report.get("source_files"))
+        and not _review_is_blocked_by_yosys_precheck(report)
+        and crossing.get("status") not in {"failed", "timeout"}
+        and not crossing.get("unwaived_errors")
+    )
 
 
 def _review_is_blocked_by_yosys_precheck(report: dict[str, Any]) -> bool:

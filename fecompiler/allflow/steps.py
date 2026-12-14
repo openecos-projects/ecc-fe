@@ -96,10 +96,12 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
         tool="fe",
         handler="fecompiler.tools.review.runner:RtlReviewStep",
         qor_report="rtl_review.json",
-        config_fields=("review_waivers",),
+        config_fields=("review_waivers", "review_sdc", "design_parameters"),
+        config_files=("review_sdc",),
         source_files=(
             "tools/review/runner.py",
             "tools/review/analyzer.py",
+            "tools/review/crossings.py",
             "tools/review/inputs.py",
             "tools/review/structural_probe.py",
             "tools/review/probe_common.py",
@@ -110,7 +112,8 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/review/probe_diagnostics.py",
             "tools/review/probe_risks.py",
         ),
-        executables=("yosys",),
+        executables=("yosys", "clockcross"),
+        doctor_checks=("yosys", "clockcross"),
     ),
     StepDefinition(
         name="elab",

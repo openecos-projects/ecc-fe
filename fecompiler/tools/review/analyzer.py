@@ -89,7 +89,6 @@ def build_rtl_review(workspace: dict[str, Any]) -> dict[str, Any]:
             "Verilator SARIF diagnostics",
             "Yosys logic depth/fanout probe",
             "OpenSTA constraint/timing checks",
-            "CDC/RDC structural checks",
             "VCD toggle and power hints",
         ],
     }
@@ -174,9 +173,14 @@ def finalize_review_report(
             issue["waiver"] = waiver
             waived_count += 1
 
+    crossing = report.get("clockcross", {})
+    checked_crossings = crossing.get("status") in {"completed", "violations"}
     resolved = []
     for fingerprint, issue in previous_by_id.items():
         if fingerprint in current_ids:
+            continue
+        if issue.get("origin") in {"clockcross", "ecc_fe_rdc"} and not checked_crossings:
+            # Missing analysis is not evidence of a fix.
             continue
         item = dict(issue)
         item["status"] = "resolved"
@@ -193,6 +197,16 @@ def finalize_review_report(
     ]
     actionable_counts = Counter(str(issue.get("severity", "info")) for issue in actionable)
     summary = dict(report.get("summary", {}))
+    if crossing:
+        summary.update(_summary(current_issues, report["metrics"]))
+        summary["clockcross"] = {
+            "status": crossing["status"],
+            "reason": crossing.get("reason", ""),
+            "unwaived_errors": sum(
+                issue["origin"] == "clockcross" and issue["severity"] == "error"
+                for issue in actionable
+            ),
+        }
     summary.update({
         "new_issues": new_count,
         "existing_issues": existing_count,
@@ -208,7 +222,7 @@ def finalize_review_report(
     )
     if actionable_counts["error"] or actionable_counts["warning"]:
         summary["status"] = "needs_attention"
-    elif tool_limit:
+    elif tool_limit or (crossing and not checked_crossings):
         summary["status"] = "tool_limited"
     else:
         summary["status"] = "clean"
@@ -736,7 +750,7 @@ def _decorate_issue(
         # Yosys names the place of most of what it finds. A file no one is
         # known to own, such as a module found in a library directory, leaves
         # the finding with the user, as it was before it had a place.
-        if located != "unknown" or decorated.get("origin") != "yosys_structural":
+        if located != "unknown" or decorated.get("origin") not in {"yosys_structural", "clockcross", "ecc_fe_rdc"}:
             decorated["ownership"] = located
     decorated["fingerprint"] = _issue_fingerprint(decorated, workspace)
     decorated["legacy_fingerprint"] = _legacy_issue_fingerprint(decorated, workspace)
