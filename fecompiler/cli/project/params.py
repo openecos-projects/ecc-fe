@@ -58,7 +58,16 @@ PARAMETERS = (
         "string",
         "",
         "review",
-        "Optional clockcross constraints. Declare asynchronous clock groups explicitly.",
+        "Optional clockcross constraints. Review also checks distinct clock domains conservatively.",
+        advanced=True,
+    ),
+    ParameterSchema(
+        "review.sync_groups",
+        "review_sync_groups",
+        "string_list",
+        [],
+        "review",
+        'Confirmed related SDC clock names per group, e.g. ["A,B"]. Explicit asynchronous constraints still apply.',
         advanced=True,
     ),
     ParameterSchema(

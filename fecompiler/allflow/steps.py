@@ -96,7 +96,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
         tool="fe",
         handler="fecompiler.tools.review.runner:RtlReviewStep",
         qor_report="rtl_review.json",
-        config_fields=("review_waivers", "review_sdc", "design_parameters"),
+        config_fields=("review_waivers", "review_sdc", "review_sync_groups", "design_parameters"),
         config_files=("review_sdc",),
         source_files=(
             "tools/review/runner.py",

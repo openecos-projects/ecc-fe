@@ -304,8 +304,16 @@ set_clock_groups -asynchronous -group {A} -group {B}
 ```
 
 执行 `ecc-fe run --run-id constrained --to review --set review.sdc=clocks.sdc`。
-clockcross 默认将约束文件中声明的时钟视为相关时钟。设计中的异步时钟需明确分组，
-遗漏分组可能漏报。修改文件内容后，可用 `ecc-fe status --run-id constrained` 查看过期步骤。
+Clockcross 默认将约束文件中声明的时钟视为相关时钟。为防止遗漏异步分组，
+Review 会把报告中识别出的各个时钟源分别成组，用同一份网表和原始约束追加异步检查。
+两轮都保留原文件中的互斥约束。复查结果见 `clockcross_domains.json`，两轮的问题在
+`rtl_review.json` 中合并去重。复查失败或超时会阻止 Review 通过。
+
+如果设计者已确认 A 和 B 同步，可在新运行中指定
+`--set review.sdc=clocks.sdc --set 'review.sync_groups=["A,B"]'`。
+每组至少填写两个报告中的有效时钟名，各组不能重叠。其他时钟仍独立成组。
+分组仅影响复查，原始约束中明确声明的异步路径仍会检查。只有一组时省去复查。
+修改约束文件内容后，可用 `ecc-fe status --run-id constrained` 查看过期步骤。
 `review.sdc` 用于预检，`design.sdc` 用于交接。
 
 ## 资源管理

@@ -192,8 +192,9 @@ def test_param_list_types_validation_and_dash_prefixed_value(
         capsys, "param", "list", "--all", "--workspace", str(workspace)
     )
     assert exit_code == 0
-    assert len(payload["records"]) == 26
+    assert len(payload["records"]) == 27
     assert any(item["param"] == "review.sdc" for item in payload["records"])
+    assert any(item["param"] == "review.sync_groups" for item in payload["records"])
 
     original = (workspace / "ecc-fe.toml").read_text(encoding="utf-8")
     exit_code, payload = _json_call(

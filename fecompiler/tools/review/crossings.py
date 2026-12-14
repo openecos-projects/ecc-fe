@@ -30,8 +30,11 @@ def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict,
     flat = scripts / "clockcross_netlist.json"
     output = directory / "clockcross.json"
     log = directory / "clockcross.log"
+    extra_sdc = scripts / "clockcross_domains.sdc"
+    extra_output = directory / "clockcross_domains.json"
+    extra_log = directory / "clockcross_domains.log"
     # A retry that skips analysis or produces no JSON must not reuse earlier evidence.
-    for artifact in (flat, output, log):
+    for artifact in (flat, output, log, extra_sdc, extra_output, extra_log):
         artifact.unlink(missing_ok=True)
 
     executable = tool_executable("clockcross")
@@ -53,51 +56,137 @@ def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict,
     command = [
         str(Path(executable).resolve()), flat.name,
         "--format", "json", "--fail-on", "error",
-        "--output", str(output.resolve()), "--config", os.devnull,
+        "--config", os.devnull,
     ]
-    if probe.get("top_module"):
-        command.extend(["--top", probe["top_module"]])
+    top = probe.get("top_module")
+    if top:
+        command.extend(["--top", top])
     sdc = config_text(workspace, "review_sdc")
+    related = config_list(workspace, "review_sync_groups")
+    if related and not sdc:
+        return probe, {"status": "failed", "reason": "review.sync_groups requires review.sdc"}, []
     if sdc:
         command.extend(["--sdc", str(resolve_config_path(workspace, sdc))])
+    if not flat.is_file():
+        return probe, {"status": "failed", "reason": "Missing flattened Yosys netlist"}, []
+    check, report = _run_clockcross(command, scripts, output, log, top)
+    if not report:
+        return probe, check, []
+
+    findings = list(report["findings"])
+    if sdc:
+        try:
+            groups = _clock_groups(report.get("domains"), related)
+        except ValueError as exc:
+            return probe, dict(check, status="failed", reason=str(exc)), []
+        check["clock_groups"] = groups
+        if len(groups) > 1:
+            # Clockcross assumes all SDC clocks are related by default. Ask it
+            # to check across groups as well, keeping the original SDC active.
+            # Separate files avoid interpreting or rewriting user Tcl.
+            arguments = " ".join("-group {" + " ".join(group) + "}" for group in groups)
+            try:
+                extra_sdc.write_text(f"set_clock_groups -asynchronous {arguments}\n", encoding="utf-8")
+            except OSError as exc:
+                return probe, dict(check, status="failed", reason=str(exc)), []
+            extra, conservative = _run_clockcross(
+                [*command, "--sdc", str(extra_sdc)], scripts, extra_output, extra_log, report["top"],
+            )
+            _merge_domain_check(check, findings, extra, conservative)
+
+    issues = [_finding_issue(item, scripts) for item in findings]
+    netlist = _with_absolute_sources(_read_json(flat), scripts)
+    module = netlist.get("modules", {}).get(report["top"])
+    if not isinstance(module, dict):
+        return probe, dict(check, status="failed", reason="Clockcross top missing from flattened netlist"), []
+    reset_logic = _reset_logic_issues(module)
+    check["reset_logic_warnings"] = len(reset_logic)
+    return probe, check, issues + reset_logic
+
+
+def _clock_groups(domains: Any, related: list[str]) -> list[list[str]]:
+    """Partition active clock roots. Clockcross joins mux alternatives with |."""
+    if not isinstance(domains, dict) or any(not name or not isinstance(info, dict) for name, info in domains.items()):
+        raise ValueError("Missing clock domains in Clockcross report")
+    clocks = {root for name in domains if name != "<none>" for root in name.split("|")}
+    groups = []
+    for value in related:
+        names = [name.strip() for name in value.split(",")]
+        if len(names) < 2 or len(set(names)) != len(names) or not clocks.issuperset(names):
+            raise ValueError(f"review.sync_groups requires distinct, active clocks in disjoint groups: {value}")
+        clocks.difference_update(names)
+        groups.append(names)
+    groups.extend([name] for name in sorted(clocks))
+    if len(groups) < 2:
+        return groups
+    for group in groups:
+        for name in group:
+            if not re.fullmatch(r"[\w$./:\[\]-]+", name):
+                raise ValueError(f"Unsupported clock name in conservative domain check: {name!r}")
+    return groups
+
+
+def _merge_domain_check(check: dict, findings: list[dict], extra: dict, report: dict) -> None:
+    """Keep each invocation trace and count a finding only once across passes."""
+    check["domain_check"] = extra
+    if not report:
+        check.update(status=extra["status"], reason="Conservative clock domain check: " + extra["reason"])
+        return
+
+    def key(item: dict) -> tuple:
+        return (
+            item["rule"], item["severity"], item["from"], item["to"],
+            item["from_location"], item["to_location"],
+            str(item.get("from_domain", "")), str(item.get("to_domain", "")),
+        )
+
+    original = {key(item) for item in findings}
+    additions = [item for item in report["findings"] if key(item) not in original]
+    findings.extend(additions)
+    counts = Counter(item["severity"] for item in findings)
+    check["summary"] = {**check["summary"], **counts}
+    check["stats"] = extra["stats"]
+    check["status"] = "violations" if counts["error"] else "completed"
+    check["notes"].extend(note for note in extra["notes"] if note not in check["notes"])
+    check["notes"].append(
+        f"Conservative clock domain check added {len(additions)} finding(s). "
+        "Use review.sync_groups only for confirmed related clocks."
+    )
+
+
+def _run_clockcross(
+    args: list[str], scripts: Path, output: Path, log: Path, top: str | None,
+) -> tuple[dict, dict]:
+    command = [*args, "--output", str(output.resolve())]
     check = {
         "tool": "clockcross", "command": command, "cwd": str(scripts),
         "log": str(log), "status": "failed",
     }
-    if not flat.is_file():
-        return probe, dict(check, reason="Missing flattened Yosys netlist"), []
     try:
         result = run_tool(
             command, cwd=scripts, log_path=log, timeout=tool_timeout("review"),
             session_dir=scripts,
         )
     except OSError as exc:
-        return probe, dict(check, reason=str(exc)), []
+        return dict(check, reason=str(exc)), {}
     check["returncode"] = result.returncode
     if result.timed_out:
-        return probe, dict(check, status="timeout", reason="Clockcross timed out"), []
+        return dict(check, status="timeout", reason="Clockcross timed out"), {}
     if result.returncode not in (0, 1):
-        return probe, dict(check, reason=result.output.strip()[:500] or "Clockcross failed"), []
+        return dict(check, reason=result.output.strip()[:500] or "Clockcross failed"), {}
 
     try:
         report = _read_json(output)
     except UnicodeDecodeError:
-        return probe, dict(check, reason="Clockcross report is not UTF-8"), []
-    if not _valid_report(report, result.returncode, probe.get("top_module")):
-        return probe, dict(check, reason="Missing, invalid or inconsistent clockcross report"), []
-    issues = [_finding_issue(item, scripts) for item in report["findings"]]
-    netlist = _with_absolute_sources(_read_json(flat), scripts)
-    module = netlist.get("modules", {}).get(report["top"])
-    if not isinstance(module, dict):
-        return probe, dict(check, reason="Clockcross top missing from flattened netlist"), []
-    issues.extend(_reset_logic_issues(module))
+        return dict(check, reason="Clockcross report is not UTF-8"), {}
+    if not _valid_report(report, result.returncode, top):
+        return dict(check, reason="Missing, invalid or inconsistent clockcross report"), {}
     check.update(
         status="violations" if result.returncode else "completed",
         report=str(output), version=report["version"], top=report["top"],
         summary=report["summary"], stats=report["stats"], notes=report["notes"],
-        reset_logic_warnings=sum(issue["origin"] == "ecc_fe_rdc" for issue in issues),
     )
-    return probe, check, issues
+    return check, report
 
 
 def _valid_report(data: dict, code: int, top: str | None) -> bool:

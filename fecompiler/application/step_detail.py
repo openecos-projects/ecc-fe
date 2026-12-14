@@ -351,6 +351,7 @@ def _build_frontend_step_logs(step_log_path: str, report_log_path: str) -> list[
     for item in (
         _existing_path_item(report_dir / "rtl_review_summary.md" if report_dir else "", "Review summary"),
         _existing_path_item(report_dir / "clockcross.log" if report_dir else "", "Clockcross log"),
+        _existing_path_item(report_dir / "clockcross_domains.log" if report_dir else "", "Clockcross domain check log"),
         _existing_path_item(step_log_path, "Step log"),
         _existing_path_item(report_log_path, "Tool log"),
         _existing_path_item(_first_existing(report_dir, ("yosys_precheck.log", "structural_probe.log")) if report_dir else "", "Yosys precheck log"),
@@ -373,6 +374,7 @@ def _build_frontend_step_reports(step: Any) -> list[dict[str, str]]:
         _existing_path_item(report_dir / "lint_summary.json" if report_dir else "", "Lint summary"),
         _existing_path_item(report_dir / "rtl_review.json" if report_dir else "", "RTL review"),
         _existing_path_item(report_dir / "clockcross.json" if report_dir else "", "Clockcross CDC/RDC"),
+        _existing_path_item(report_dir / "clockcross_domains.json" if report_dir else "", "Clockcross domain check"),
         _existing_path_item(_first_existing(report_dir, ("yosys_precheck.json", "structural_probe.json")) if report_dir else "", "Yosys precheck"),
         _existing_path_item(report_dir / "cases.json" if report_dir else "", "Simulation cases"),
         _existing_path_item(report_dir / "history.json" if report_dir else "", "Simulation history"),
