@@ -31,12 +31,18 @@ module tb #(parameter int FAULT = 0);
                 fifo_expected.push_back(data);
                 writes++;
             end
-            if (src_up && push && !fifo_ready && fifo_expected.size() == 4) saw_full = 1;
+            if (src_up && push && !fifo_ready && fifo_expected.size() == 4) begin
+                fifo_full: cover (1);
+                saw_full = 1;
+            end
             if (send && msg_ready) begin
                 msg_expected.push_back(data);
                 sent++;
             end
-            if (src_up && send && !msg_ready) saw_stall = 1;
+            if (src_up && send && !msg_ready) begin
+                handshake_stall: cover (1);
+                saw_stall = 1;
+            end
         end
     end
 
@@ -51,7 +57,10 @@ module tb #(parameter int FAULT = 0);
                 void'(fifo_expected.pop_front());
                 reads++;
             end
-            if (dst_up && pop && !fifo_valid && fifo_expected.size() == 0) saw_empty = 1;
+            if (dst_up && pop && !fifo_valid && fifo_expected.size() == 0) begin
+                fifo_empty: cover (1);
+                saw_empty = 1;
+            end
         end
     end
 

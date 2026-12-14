@@ -157,6 +157,14 @@ PARAMETERS = (
         "Run one named RTL case for diagnosis. A selection is incomplete for handoff.",
     ),
     ParameterSchema(
+        "testbench.coverage_plan",
+        "testbench_coverage_plan",
+        "string",
+        "",
+        "sim",
+        "JSON file of required RTL functional coverage points and minimum hit counts.",
+    ),
+    ParameterSchema(
         "testbench.suite",
         "testbench_suite",
         "string",

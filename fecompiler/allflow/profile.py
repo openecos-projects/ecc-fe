@@ -87,7 +87,7 @@ def has_testbench(parameters: Mapping[str, object]) -> bool:
         return True
     return bool(parameters.get("testbench_required")) or any(
         str(parameters.get(key) or "").strip()
-        for key in ("testbench_top", "testbench_suite", "testbench_case")
+        for key in ("testbench_top", "testbench_suite", "testbench_case", "testbench_coverage_plan")
     )
 
 

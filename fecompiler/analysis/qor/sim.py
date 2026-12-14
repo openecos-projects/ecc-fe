@@ -231,6 +231,13 @@ def _sim_qor(step: Any, workspace: dict[str, Any]) -> _QorResult:
                     )
                 )
     if report.get("kind") == "testbench":
+        functional = _record(report.get("functional"))
+        if functional.get("status") in {"passed", "failed"}:
+            result.gates.append(_gate(
+                "functional_coverage", "Functional coverage targets met",
+                _number(functional.get("met")), "==", _number(functional.get("required")),
+                _source("report/cases.json", "/functional"),
+            ))
         # User verification is gated but has no CPU performance score.
         result.comparison = {
             "input_fingerprint": _prepared_input_fingerprint(step),

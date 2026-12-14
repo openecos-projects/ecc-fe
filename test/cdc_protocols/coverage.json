@@ -1,0 +1,14 @@
+[
+  {
+    "point": "tb.fifo_full",
+    "risk": "high"
+  },
+  {
+    "point": "tb.fifo_empty",
+    "risk": "high"
+  },
+  {
+    "point": "tb.handshake_stall",
+    "risk": "high"
+  }
+]

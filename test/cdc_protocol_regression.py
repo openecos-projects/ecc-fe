@@ -39,13 +39,18 @@ def simulate(base: Path, fault: int, expected: str) -> None:
         "ecc-fe", "run", "--project", str(project), "--run-id", "check", "--plain",
         "--set", f"design.parameters={json.dumps([parameter])}",
         "--set", "testbench.pass_pattern=PROTOCOL_PASS",
+        "--set", f"testbench.coverage_plan={FIXTURES / 'coverage.json'}",
         "--set", f"review.sdc={FIXTURES / 'bridge.sdc'}",
     ], capture_output=True, text=True)
     run = project / "runs/check"
     report = run / "sim_verilator/report/cases.json"
     if not report.is_file():
         raise RuntimeError(f"{expected}: missing simulation report\n{result.stdout}\n{result.stderr}")
-    case, = json.loads(report.read_text())["cases"]
+    payload = json.loads(report.read_text())
+    case, = payload["cases"]
+    functional = payload["functional"]
+    if functional["required"] != 3 or functional["met"] != (0 if fault else 3):
+        raise RuntimeError(f"{expected}: unexpected functional coverage {functional}")
     log = Path(case["log"]).read_text()
     marker = f"FAIL {expected} " if fault else "PROTOCOL_PASS "
     if (

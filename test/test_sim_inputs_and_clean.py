@@ -122,6 +122,15 @@ def _signature(workspace: dict) -> str:
     return build_step_provenance(workspace, "sim", "verilator", None)["signature"]
 
 
+def test_functional_coverage_plan_changes_expire_the_simulation(tmp_path):
+    plan = tmp_path / "plan.json"
+    workspace = _workspace(tmp_path, [], testbench_coverage_plan="../plan.json")
+    plan.write_text('[{"point":"tb.full"}]')
+    before = _signature(workspace)
+    plan.write_text('[{"point":"tb.full","min_hits":2}]')
+    assert _signature(workspace) != before
+
+
 def test_suite_tracks_manifest_testbench_includes_and_formal_inputs(tmp_path):
     workspace = _workspace(tmp_path, [], testbench_suite="../verify.json")
     files = {

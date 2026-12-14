@@ -149,6 +149,20 @@ def _failure_line(record: dict[str, object]) -> str:
 
 
 def _coverage_line(record: dict[str, object]) -> str:
+    if record.get("kind") == "functional_coverage":
+        return (
+            f"Functional coverage {record['status']}  {record['met']}/{record['required']} goals met"
+            f"  {record['waived']} waived"
+        )
+    if record.get("kind") == "coverage_goal":
+        line = f"{record['status']}  {record['point']}  hits={record['hits']} target={record['min_hits']}"
+        if record.get("risk"):
+            line += f"  risk={record['risk']}"
+        waiver = record.get("waiver")
+        if isinstance(waiver, dict):
+            line += f"  {waiver.get('reason')} (reviewer={waiver.get('reviewer')})"
+        return line
+
     def show(kind: str) -> str:
         numbers = record.get(kind)
         if not isinstance(numbers, dict) or not numbers.get("total"):

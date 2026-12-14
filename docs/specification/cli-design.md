@@ -539,6 +539,7 @@ An RTL design is simulated with a SystemVerilog testbench of its own. The
 | `testbench.fail_pattern` | Regular expression that fails the run when the output matches. Not set: the default rule below. `none`: no fail rule. |
 | `testbench.plusargs` | Arguments for the simulation, such as `+seed=1`. |
 | `testbench.extra_args` | Additional Verilator arguments for the build. |
+| `testbench.coverage_plan` | Project-relative JSON file of required functional coverage goals. Empty by default. |
 | `testbench.coverage` | Collect line and toggle coverage of the design (default `false`). See Coverage. |
 
 `init --kind rtl ... --testbench <file>... --testbench-top <module>` sets the
@@ -929,6 +930,29 @@ collected none; `unknown_ownership` and `invalid_limit` exit with status 2.
 Coverage of the design under test is part of the simulation score of a CPU
 and appears in `report compare` as the `line_coverage` and `toggle_coverage`
 metrics; see [quality-scoring.md](quality-scoring.md). It has no gate.
+
+### RTL Functional Coverage
+
+`testbench.coverage_plan` enables a simulation gate independent of code
+coverage. Its input is a nonempty array of goals. Each names an exact,
+unique hierarchical `point`, an optional positive integer `min_hits`
+(default 1), an optional `risk` label and an optional `waiver` with a
+nonempty `reason` and `reviewer`. At least one goal must remain required.
+The plan contents participate in simulation provenance and the handoff
+checks the case report digest.
+
+Verilator receives `--assert --coverage-user --coverage-per-instance`.
+The case report records `assertions_requested` and raw `functional_hits`.
+The `functional` section sums matching user counters from passing simulations
+by expanded case name. Its percentage is the fraction of required goals met.
+A goal may be `met`, `below_target`, `missing` (no matching counter), or
+`waived`. A full run fails on any unmet required goal. JUnit includes a
+`[functional coverage]` failure for this condition. Diagnostic runs report
+`partial` and leave the full coverage gate unevaluated.
+
+Without `--ownership`, `report coverage` includes a `functional_coverage`
+summary followed by `coverage_goal` records, even when code coverage is off.
+The limit applies separately to goals, with unmet goals first.
 
 ### Failure Report
 

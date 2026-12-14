@@ -212,7 +212,7 @@ def _testbench_workspace(tmp_path: Path, **parameters) -> tuple[dict, Path]:
     return {"directory": str(directory), "design": "demo", "parameters_path": str(path)}, bench
 
 
-def _fake_tools(monkeypatch, bench: Path, *, write_data: bool = True) -> list[list[str]]:
+def _fake_tools(monkeypatch, bench: Path, *, write_data: bool = True, points=None) -> list[list[str]]:
     commands: list[list[str]] = []
 
     def run_tool(command, **_options):
@@ -224,7 +224,7 @@ def _fake_tools(monkeypatch, bench: Path, *, write_data: bool = True) -> list[li
             if str(argument).startswith("+verilator+coverage+file+") and write_data:
                 _data(
                     Path(str(argument).removeprefix("+verilator+coverage+file+")),
-                    {
+                    points if points is not None else {
                         _key("/design/dut.sv", "line", "b"): 1,
                         _key("/design/dut.sv", "toggle", "q"): 0,
                         _key(str(bench), "line", "b"): 0,
@@ -318,6 +318,72 @@ def test_a_simulation_that_wrote_no_data_says_so(tmp_path, monkeypatch) -> None:
     assert cases["coverage"]["reason"] == "the simulation wrote no coverage data"
 
 
+def test_functional_goals_count_only_matching_instances_in_passing_cases(tmp_path, monkeypatch):
+    (tmp_path / "plan.json").write_text(json.dumps([
+        {"point": "tb.a.full", "min_hits": 5, "risk": "high"},
+        {"point": "tb.a.empty"},
+        {"point": "tb.unknown"},
+        {"point": "tb.off", "waiver": {"reason": "disabled", "reviewer": "verification"}},
+    ]))
+    (tmp_path / "suite.json").write_text(json.dumps({"cases": [
+        {"name": "fifo", "seeds": [3, 7]}, {"name": "bad", "pass_pattern": "never"},
+    ]}))
+    workspace, bench = _testbench_workspace(
+        tmp_path, testbench_suite="../suite.json", testbench_coverage_plan="../plan.json",
+    )
+    commands = _fake_tools(monkeypatch, bench, points={
+        _key("tb.sv", "user", "full").replace("top.m", "tb.a.full"): 2,
+        _key("tb.sv", "user", "full").replace("top.m", "tb.b.full"): 10,
+        _key("tb.sv", "user", "empty").replace("top.m", "tb.a.empty"): 0,
+        _key("tb.sv", "line", "unknown").replace("top.m", "tb.unknown"): 1,
+    })
+    step, report = _run_sim(workspace)
+    assert not SimStep().check_result(step)
+    assert {"--assert", "--coverage-per-instance", "--coverage-user"} <= set(commands[0])
+    assert "--coverage-line" not in commands[0]
+    full, empty, absent, waived = report["functional"]["goals"]
+    assert full["by_case"] == {"fifo[seed=3]": 2, "fifo[seed=7]": 2}
+    assert full["hits"] == 4 and full["status"] == "below_target"
+    assert empty["status"] == "below_target" and absent["status"] == "missing"
+    assert waived["status"] == "waived" and waived["waiver"]["reason"] == "disabled"
+    assert report["functional"]["required"] == 3
+    workspace["testbench_case"] = "fifo[seed=7]"
+    step, report = _run_sim(workspace)
+    assert SimStep().check_result(step)
+    assert report["functional"]["status"] == "partial"
+
+
+@pytest.mark.parametrize("write_data", [True, False])
+def test_coverage_plan_gates_a_passing_simulation(tmp_path, monkeypatch, write_data):
+    (tmp_path / "plan.json").write_text('[{"point":"tb.full"}]')
+    workspace, bench = _testbench_workspace(
+        tmp_path, testbench_coverage_plan="../plan.json", testbench_coverage=True,
+    )
+    _fake_tools(monkeypatch, bench, write_data=write_data, points={
+        _key("tb.sv", "user", "full").replace("top.m", "tb.full"): 1,
+    })
+    step, report = _run_sim(workspace)
+    assert report["cases"][0]["ok"] is True
+    assert SimStep().check_result(step) is write_data
+    assert report["functional"]["percent"] == (100 if write_data else 0)
+    assert json.loads(Path(step.report["step"]).read_text())["sim"] == ("pass" if write_data else "fail")
+
+
+@pytest.mark.parametrize("goals", [
+    [], [{"point": "tb.full", "min_hits": True}], [{"point": "tb.full", "min_hits": 0}],
+    [{"point": "tb.*.full"}], [{"point": "tb.full"}, {"point": "tb.full"}],
+    [{"point": "tb.full", "waiver": {"reason": "disabled", "reviewer": "verification"}}],
+    [{"point": "tb.a"}, {"point": "tb.b", "waiver": {"reason": "disabled"}}],
+])
+def test_bad_functional_plan_stops_before_compilation(tmp_path, monkeypatch, goals):
+    (tmp_path / "plan.json").write_text(json.dumps(goals))
+    workspace, bench = _testbench_workspace(tmp_path, testbench_coverage_plan="../plan.json")
+    commands = _fake_tools(monkeypatch, bench)
+    step, report = _run_sim(workspace)
+    assert not commands and not SimStep().check_result(step)
+    assert report["cases"][0]["name"] == "testbench.coverage_plan"
+
+
 # --- the command ------------------------------------------------------------
 
 
@@ -362,6 +428,32 @@ def _write_report(workspace: Path, **overrides) -> Path:
 def _coverage(capsys, workspace: Path, *args: str) -> tuple[int, list[dict[str, object]]]:
     exit_code = cli_main.run(["report", "coverage", "--workspace", str(workspace), *args, "--json"])
     return exit_code, json.loads(capsys.readouterr().out)["records"]
+
+
+def test_report_functional_goals_without_code_coverage(workspace, capsys):
+    path = workspace / "sim_verilator" / "report" / "cases.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"functional": {
+        "met": 1, "required": 2, "waived": 0, "percent": 50, "status": "failed",
+        "goals": [
+            {"point": "tb.a", "status": "met", "hits": 4, "min_hits": 1},
+            {"point": "tb.b", "status": "missing", "hits": 0, "min_hits": 2},
+        ],
+    }}))
+    code, records = _coverage(capsys, workspace, "--limit", "1")
+    assert code == 0
+    summary, missing = records
+    assert summary["kind"] == "functional_coverage" and summary["percent"] == 50
+    assert missing["point"] == "tb.b"
+    for with_code in (False, True):
+        if with_code:
+            _write_report(workspace)
+        assert cli_main.run(["report", "coverage", "--workspace", str(workspace)]) == 0
+        text = capsys.readouterr().out
+        assert "missing  tb.b  hits=0 target=2" in text
+        assert "met  tb.a  hits=4 target=1" in text
+        if with_code:
+            assert "Functional coverage failed  1/2 goals met" in text
 
 
 def test_report_coverage_lists_the_least_covered_files_first(workspace, capsys) -> None:
