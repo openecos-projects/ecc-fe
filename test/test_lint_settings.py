@@ -360,7 +360,7 @@ def test_doctor_checks_the_minimum_verilator_version(
     tmp_path, monkeypatch, capsys, version, status
 ) -> None:
     monkeypatch.setattr(cli_commands, "_find_executable", lambda candidates: "/usr/bin/tool")
-    monkeypatch.setattr(cli_commands, "_tool_version", lambda path: version)
+    monkeypatch.setattr(cli_commands, "_tool_version", lambda path, name: version)
 
     cli_main.run(["doctor", "--step", "lint", "--workspace", str(tmp_path), "--json"])
 

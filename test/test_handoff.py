@@ -30,7 +30,7 @@ def _isolated(monkeypatch, tmp_path) -> None:
     monkeypatch.delenv("ECOS_SLANG", raising=False)
     # No tool is run in these tests; staleness is controlled explicitly.
     monkeypatch.setattr(cli_commands, "_stale_step_reasons", lambda workspace, steps: {})
-    monkeypatch.setattr(cli_commands, "_tool_version", lambda path: "tool 1.0")
+    monkeypatch.setattr(cli_commands, "_tool_version", lambda path, name: "tool 1.0")
     monkeypatch.setattr(handoff_handler.shutil, "which", lambda name: None)
 
 

@@ -27,9 +27,10 @@ class RtlReviewStep(BaseStep):
             bool(report.get("source_files")),
             info={"source_files": len(report.get("source_files", []))},
         )
-        probe, crossing, findings = run_review_probes(workspace, step)
+        probe, crossing, buddy, findings = run_review_probes(workspace, step)
         report = merge_structural_probe(report, probe)
         report["clockcross"] = crossing
+        report["rtl_buddy_cdc"] = buddy
         report["issues"].extend(findings)
         update_substep_ok(
             step,
@@ -39,6 +40,7 @@ class RtlReviewStep(BaseStep):
                 "total_lines": report.get("metrics", {}).get("total_lines", 0),
                 "yosys_precheck": probe.get("status", ""),
                 "clockcross": crossing["status"],
+                "rtl_buddy_cdc": buddy["status"],
             },
         )
         report = finalize_review_report(
@@ -122,6 +124,7 @@ def _format_log(report: dict[str, Any]) -> str:
     lines.append(
         f"[rtl-review] clockcross_status={crossing.get('status', 'not run')} reason={crossing.get('reason', '')}"
     )
+    lines.extend(f"[rtl-review] {line}" for line in _advisory_lines(report))
     for issue in report.get("issues", [])[:40]:
         source = str(issue.get("source", ""))
         line = int(issue.get("line", 0) or 0)
@@ -136,6 +139,22 @@ def _format_log(report: dict[str, Any]) -> str:
             parts.append(f"({evidence})")
         lines.append(" ".join(parts))
     return "\n".join(lines) + "\n"
+
+
+def _advisory_lines(report: dict[str, Any]) -> list[str]:
+    check = report.get("rtl_buddy_cdc", {})
+    if check.get("status", "disabled") == "disabled":
+        return []
+    findings = check.get("violations", [])
+    lines = [f"rtl-buddy-cdc (advisory): {check['status']} {check.get('reason', '')}".rstrip()]
+    summary = check.get("summary", {})
+    if summary:
+        lines.append(f"Crossings: {summary['crossings']}, asynchronous per SDC: {summary['async_crossings']}")
+    if findings:
+        lines.append(f"{len(findings)} advisories (see rtl_buddy_cdc.json for all locations)")
+        for item in findings[:20]:
+            lines.append(f"[{item['severity']}] {item['rule_id']} {item['message']}")
+    return lines
 
 
 def _format_summary_markdown(report: dict[str, Any]) -> str:
@@ -177,6 +196,7 @@ def _format_summary_markdown(report: dict[str, Any]) -> str:
         f"- Unwaived errors: {summary.get('clockcross', {}).get('unwaived_errors', 0)}",
         f"- Reset logic warnings: {crossing.get('reset_logic_warnings', 0)}",
         *(f"- {note}" for note in crossing.get("notes", [])),
+        *(f"- {line}" for line in _advisory_lines(report)),
         "",
         "## Top Problems",
         "",
@@ -235,6 +255,7 @@ def _review_passed(report: dict[str, Any]) -> bool:
         bool(report.get("source_files"))
         and not _review_is_blocked_by_yosys_precheck(report)
         and crossing.get("status") not in {"failed", "timeout"}
+        and report.get("rtl_buddy_cdc", {}).get("status") not in {"failed", "timeout"}
         and not crossing.get("unwaived_errors")
     )
 
