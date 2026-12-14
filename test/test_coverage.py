@@ -247,6 +247,19 @@ def _run_sim(workspace: dict):
     return step, json.loads((report_dir / "cases.json").read_text(encoding="utf-8"))
 
 
+def test_suite_merges_coverage_across_seeds(tmp_path, monkeypatch):
+    (tmp_path / "verify.json").write_text('{"cases":[{"name":"smoke","seeds":[3,7]}]}')
+    workspace, bench = _testbench_workspace(
+        tmp_path, testbench_suite="../verify.json", testbench_coverage=True
+    )
+    _fake_tools(monkeypatch, bench)
+    step, cases = _run_sim(workspace)
+    report = json.loads((Path(step.report["dir"]) / "coverage.json").read_text())
+    assert report["cases"] == report["cases_with_data"] == 2
+    assert cases["summary"]["passed"] == 2
+    assert SimStep().check_result(step)
+
+
 def test_a_testbench_simulation_collects_coverage_of_the_design(tmp_path, monkeypatch) -> None:
     workspace, bench = _testbench_workspace(tmp_path, testbench_coverage=True)
     commands = _fake_tools(monkeypatch, bench)

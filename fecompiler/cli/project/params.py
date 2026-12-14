@@ -133,6 +133,14 @@ PARAMETERS = (
         advanced=True,
     ),
     ParameterSchema(
+        "testbench.suite",
+        "testbench_suite",
+        "string",
+        "",
+        "sim",
+        "JSON file listing RTL testbench cases and optional SymbiYosys tasks.",
+    ),
+    ParameterSchema(
         "testbench.top",
         "testbench_top",
         "string",

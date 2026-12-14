@@ -27,6 +27,8 @@ from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.handlers.param import load_parameters
 from fecompiler.cli.project.config import next_run_parameters
 from fecompiler.cli.project.params import PARAMETERS
+from fecompiler.tools.common.tool_config import resolve_config_path
+from fecompiler.tools.common.verification_suite import read_suite, suite_tools
 
 
 def list_flow(command_input: CommandInput, context: CommandContext) -> CommandResult:
@@ -82,6 +84,20 @@ def show_step(command_input: CommandInput, context: CommandContext) -> CommandRe
     position = in_flow.index(definition.name) if included else None
     hidden_groups = parameter_groups_outside(parameters)
     target = _target(command_input, context)
+    programs = list(definition.executables)
+    checks = list(definition.doctor_checks)
+    if definition.name == "sim" and profile.design_kind == GENERIC_RTL:
+        checks.remove("riscv")
+        if parameters.get("testbench_suite"):
+            base = context.workspace_dir if context.workspace_mode else context.project_dir
+            try:
+                manifest = resolve_config_path({"directory": base}, str(parameters["testbench_suite"]))
+                programs = list(suite_tools(read_suite(manifest)))
+            except (OSError, ValueError, RuntimeError) as error:
+                return CommandResult.err([error_record("invalid_testbench_suite", reason=str(error))])
+            checks = list(programs)
+            if "verilator" in programs:
+                checks.extend(("cxx", "make"))
     record: dict[str, object] = {
         "kind": "flow_step",
         "step": definition.name,
@@ -100,8 +116,8 @@ def show_step(command_input: CommandInput, context: CommandContext) -> CommandRe
         "inputs_from": (
             None if definition.prepares_inputs else input_preparation_step().name
         ),
-        "programs": list(definition.executables),
-        "environment_checks": list(definition.doctor_checks),
+        "programs": programs,
+        "environment_checks": checks,
         "parameters": [
             schema.param
             for schema in PARAMETERS
@@ -120,7 +136,7 @@ def show_step(command_input: CommandInput, context: CommandContext) -> CommandRe
             "design_settings": [
                 key for key in definition.config_fields if key not in _PARAMETER_NAMES
             ],
-            "programs": list(definition.executables),
+            "programs": programs,
             "sources": [f"fecompiler/{path}" for path in definition.source_files],
         },
     }
@@ -178,7 +194,7 @@ def _target(command_input: CommandInput, context: CommandContext) -> dict[str, s
 
 def _outside_reason(definition: StepDefinition, profile: FrontendFlowProfile) -> str:
     if definition.name == "sim" and profile.design_kind == GENERIC_RTL:
-        return "an RTL design is simulated when it names a testbench (testbench.top)"
+        return "an RTL design is simulated when it names a testbench (testbench.top) or suite (testbench.suite)"
     return f"not part of the flow of a {profile.design_kind} design"
 
 

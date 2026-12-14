@@ -14,7 +14,7 @@ from fecompiler.analysis.qor import write_step_qor
 from fecompiler.cli import main as cli_main
 from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.fe.builder import build_step, build_step_space
-from fecompiler.tools.verilator import testbench
+from fecompiler.tools.verilator import formal, testbench
 from fecompiler.tools.verilator.sim import SimStep
 from fecompiler.tools.verilator.testbench import judge_run
 
@@ -638,3 +638,126 @@ def test_a_project_that_recorded_an_empty_rule_is_still_valid(project, capsys) -
     assert config["defaults"]["testbench.fail_pattern"] == ""
     exit_code, records = _call(capsys, "param", "list", "--project", str(project))
     assert exit_code == 0, records
+
+
+# --- RTL verification suites ------------------------------------------------
+
+
+def _suite(tmp_path, sources, manifest, **parameters):
+    path = tmp_path / "verify.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return _workspace(tmp_path, sources, testbench_suite="../verify.json", **parameters)
+
+
+def test_suite_reuses_each_build_and_gates_every_seed(tmp_path, sources, monkeypatch):
+    (tmp_path / "alt.sv").write_text("module alt #(parameter WIDTH=8); endmodule\n")
+    workspace = _suite(tmp_path, sources, {"cases": [
+        {"name": "bad", "pass_pattern": "missing"},
+        {"name": "wide", "top": "alt", "files": ["alt.sv"], "parameters": ["WIDTH=16"],
+         "seeds": [2, 7], "plusargs": ["+verbose"]},
+    ]}, design_parameters=["WIDTH=8"])
+    commands = _fake_tools(monkeypatch)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    report = _report(step)
+    assert report["summary"] == {"total": 3, "passed": 2, "failed": 1, "failed_cases": ["bad"]}
+    assert not SimStep().check_result(step)
+    bad, first, second = report["cases"]
+    assert bad["failure"]["kind"] == "pass_pattern_missing"
+    assert first["name"] == "wide[seed=2]" and second["seed"] == 7
+    assert first["log"] != second["log"]
+    assert all(Path(case["log"]).is_file() for case in report["cases"])
+    assert len(commands) == 5
+    builds = [cmd for cmd in commands if "--binary" in cmd]
+    assert len(builds) == 2
+    wide, = [cmd for cmd in builds if cmd[cmd.index("--top-module") + 1] == "alt"]
+    assert "-GWIDTH=16" in wide and "-GWIDTH=8" not in wide
+    program = wide[wide.index("-o") + 1]
+    runs = [cmd[1:] for cmd in commands if cmd[0] == program]
+    assert runs == [
+        ["+verbose", "+verilator+seed+2", "+seed=2"],
+        ["+verbose", "+verilator+seed+7", "+seed=7"],
+    ]
+    assert Path(step.log["file"]).read_text() == (Path(step.report["dir"]) / "log.txt").read_text()
+
+
+@pytest.mark.parametrize("manifest", [
+    {}, {"cases": [{"name": "empty", "seeds": []}]},
+    {"cases": [{"name": "zero", "seeds": [0]}]},
+    {"cases": [{"name": "dup", "seeds": [3, 3]}]},
+    {"cases": [{"name": "typo", "seed": 9}]},
+    {"cases": [{"name": "typo", "parameters": ["MISSING=2"]}]},
+    {"cases": [{"name": "conflict", "seeds": [2], "plusargs": ["+seed=1"]}]},
+    {"cases": [{"name": "dup"}], "formal": [{"name": "dup", "config": "x.sby"}]},
+    {"formal": [{"name": "unsafe", "config": "x.sby", "task": "-f"}]},
+])
+def test_invalid_suite_cannot_pass(tmp_path, sources, monkeypatch, manifest):
+    workspace = _suite(tmp_path, sources, manifest)
+    commands = _fake_tools(monkeypatch)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    assert not SimStep().check_result(step)
+    assert _report(step)["cases"][0]["failure"]["kind"] == "settings"
+    assert not commands
+
+
+def test_suite_keeps_running_after_a_build_failure(tmp_path, sources, monkeypatch):
+    workspace = _suite(tmp_path, sources, {"cases": [
+        {"name": "build", "seeds": [2, 4]}, {"name": "next"},
+    ]})
+    commands = _fake_tools(monkeypatch, build=1)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    assert len(commands) == 2
+    assert _report(step)["summary"]["failed_cases"] == ["build[seed=2]", "build[seed=4]", "next"]
+    assert all(case["failure"]["kind"] == "compile" for case in _report(step)["cases"])
+
+
+def test_formal_requires_both_pass_status_and_successful_exit(tmp_path, sources, monkeypatch):
+    (tmp_path / "job.sby").write_text("[options]\nmode bmc\n")
+    tasks = ["negative", "missing", "error", "timeout", "good"]
+    workspace = _suite(tmp_path, sources, {"formal": [
+        {"name": task, "task": task, "config": "job.sby"} for task in tasks
+    ]}, testbench_top="", testbench_files=[])
+
+    def fake_sby(command, *, cwd, log_path, **options):
+        assert cwd == tmp_path and command[1] == "-d"
+        task = command[-1]
+        work = Path(command[2])
+        work.mkdir()
+        log_path.write_text(task)
+        if task != "missing":
+            (work / "status").write_text("FAIL 2 1" if task == "negative" else "PASS 0 1")
+        if task == "negative":
+            (work / "trace.vcd").write_text("trace")
+            return ToolResult(0, "summary: failed assertion top.capacity")
+        return ToolResult(int(task == "error"), "", task == "timeout")
+
+    monkeypatch.setattr(formal, "run_tool", fake_sby)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    assert not SimStep().check_result(step)
+    report = _report(step)
+    assert report["summary"]["failed_cases"] == tasks[:-1]
+    negative, missing, error, timeout, good = report["cases"]
+    assert negative["returncode"] == 0 and "top.capacity" in negative["failure"]["message"]
+    assert Path(negative["wave"]).is_file()
+    assert missing["formal_status"] == "MISSING"
+    assert error["returncode"] == 1
+    assert timeout["failure"]["kind"] == "timeout"
+    assert good["ok"] and good["formal_status"] == "PASS"
+
+
+def test_formal_only_project_checks_sby_instead_of_build_tools(tmp_path, sources, capsys):
+    project = tmp_path / "project"
+    assert _init(capsys, project, sources)[0] == 0
+    (project / "verify.json").write_text('{"formal":[{"name":"proof","config":"proof.sby"}]}')
+    assert _call(capsys, "param", "set", "testbench.suite", "verify.json",
+                 "--project", str(project))[0] == 0
+    _, records = _call(capsys, "doctor", "--step", "sim", "--project", str(project))
+    checks = {record.get("check") for record in records if record.get("required")}
+    assert {"sby", "yosys"} <= checks
+    assert not {"cxx", "make", "riscv", "verilator"} & checks
+    _, (sim,) = _call(capsys, "flow", "show", "sim", "--project", str(project))
+    assert sim["in_flow"] and "testbench.suite" in sim["parameters"]
+    assert set(sim["environment_checks"]) == set(sim["programs"]) == {"sby", "yosys"}

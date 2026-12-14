@@ -231,10 +231,10 @@ def _sim_qor(step: Any, workspace: dict[str, Any]) -> _QorResult:
                     )
                 )
     if report.get("kind") == "testbench":
-        # One run of the user's testbench: gated, not scored.
+        # User verification is gated but has no CPU performance score.
         result.comparison = {
             "input_fingerprint": _prepared_input_fingerprint(step),
-            "testbench": str(cases[0].get("name") or "") if cases else "",
+            "testbench": ", ".join(str(case.get("name") or "") for case in cases),
         }
         return result
     result.score = _simulation_score(report, cases, coverage)

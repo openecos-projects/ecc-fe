@@ -531,6 +531,7 @@ An RTL design is simulated with a SystemVerilog testbench of its own. The
 | --- | --- |
 | `testbench.top` | Top module of the testbench. Setting it adds `sim` to the flow. |
 | `testbench.files` | The testbench sources. They are compiled after the design and are not part of it: they are not reviewed, linted, or handed off. |
+| `testbench.suite` | Project-relative JSON manifest of RTL simulations and optional SymbiYosys jobs. Setting it adds `sim`. |
 | `testbench.pass_pattern` | Regular expression the output must match for the run to pass. |
 | `testbench.fail_pattern` | Regular expression that fails the run when the output matches. Not set: the default rule below. `none`: no fail rule. |
 | `testbench.plusargs` | Arguments for the simulation, such as `+seed=1`. |
@@ -598,9 +599,27 @@ the sources: editing one makes the result stale. They are looked up beside
 the including file, then in the include directories of the design; includes
 in every `` `ifdef `` branch are followed.
 
-Limits of this form: one testbench and one run per flow, no test lists. The
-`sim.*`
-parameters configure the programs a CPU runs and do not apply to an RTL
+With `testbench.suite`, the manifest selects all jobs. See the
+[worked example](../ecc-fe-cli.cn.md#多个-testbench随机种子和形式验证).
+Paths in the manifest resolve beside it. At least one entry is required.
+Names are unique across both arrays.
+
+- Each `cases` entry can override the project's `top`, `files`, `plusargs`,
+  `pass_pattern` and `fail_pattern`. Its `parameters` array overrides
+  matching design settings for this testbench build only. Undeclared case
+  parameters fail. Optional distinct `seeds` (1 through 2147483647) share a
+  build and get separate directories, `+verilator+seed+N` and `+seed=N`.
+- Each `formal` entry runs one trusted `config` with optional `task` through
+  `sby` in the config directory. The config supplies RTL, properties and
+  engines. Add dynamic dependencies to `inputs` alongside ordinary SBY
+  `[files]` entries tracked automatically. Only exit zero with status
+  `PASS` passes, including for tasks with an explicit `expect` setting.
+- All results contribute to the step verdict. The report adds `summary`
+  counts and failed names. Each case records its log and available waves,
+  with the seed or formal status where applicable. Coverage combines the
+  simulations. Both simulations and formal jobs use `ECOS_FE_TIMEOUT_SIM_CASE`.
+
+The `sim.*` parameters configure the programs a CPU runs and do not apply to an RTL
 design, as `testbench.*` do not apply to a CPU.
 
 ### Moving A Direct Workspace
