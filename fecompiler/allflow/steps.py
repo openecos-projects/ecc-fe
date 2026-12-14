@@ -171,7 +171,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "cpu_supports_difftest",
             "soc_supports_difftest",
         ),
-        config_files=("testbench_files", "testbench_suite"),
+        config_files=("testbench_files", "testbench_suite", "testbench_coverage_plan"),
         config_files_with_includes=("testbench_files",),
         config_prefixes=("sim_", "testbench_"),
         config_untracked=(
@@ -196,6 +196,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/verilator/formal.py",
             "tools/verilator/verification.py",
             "tools/verilator/coverage.py",
+            "tools/verilator/functional.py",
             "tools/verilator/command.py",
         ),
         executables=("verilator",),

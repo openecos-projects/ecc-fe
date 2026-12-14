@@ -93,7 +93,9 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
     rtl = parameters.get("frontend_design_kind") == GENERIC_RTL
     selected = rtl and str(parameters.get("testbench_case") or "").strip()
     strict = str(parameters.get("testbench_strict")).lower() in {"true", "1"}
-    check_report = rtl and not blockers and (strict or parameters.get("testbench_required"))
+    check_report = rtl and not blockers and (
+        strict or parameters.get("testbench_required") or parameters.get("testbench_coverage_plan")
+    )
     if selected:
         blockers.append({"step": "sim", "reason": "diagnostic testbench.case selection, run the full suite"})
     elif check_report:

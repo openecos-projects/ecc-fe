@@ -20,6 +20,7 @@ from fecompiler.cli.core.inputs import (
     ReportQorInput,
 )
 from fecompiler.tools.verilator.coverage import REPORT_NAME as COVERAGE_REPORT
+from fecompiler.tools.verilator.functional import failure_message
 from fecompiler.tools.verilator.lint import BASELINE_SCHEMA_VERSION, lint_baseline_entries
 from fecompiler.cli.project.layout import RUN_ID_RULE, is_valid_run_id, resolve_run_dir
 from fecompiler.cli.core.records import (
@@ -482,6 +483,29 @@ def lint_baseline(command_input: CommandInput, context: CommandContext) -> Comma
     )
 
 
+def _functional_records(path: Path, limit: int) -> list[dict]:
+    if not path.is_file():
+        return []
+    result = read_json_object(path).get("functional")
+    if result is None:
+        return []
+    goals = result["goals"]
+    if not isinstance(goals, list) or not all(
+        isinstance(goal, dict) and {"point", "status", "hits", "min_hits"} <= goal.keys()
+        for goal in goals
+    ):
+        raise TypeError("invalid functional coverage goals")
+    ordered = sorted(goals, key=lambda goal: goal["status"] in {"met", "waived"})
+    return [
+        {
+            "kind": "functional_coverage",
+            **{key: result[key] for key in ("status", "met", "required", "waived", "percent")},
+            "report": str(path), "shown": min(limit, len(goals)),
+        },
+        *({"kind": "coverage_goal", **goal} for goal in ordered[:limit]),
+    ]
+
+
 def coverage(command_input: CommandInput, context: CommandContext) -> CommandResult:
     """Show the coverage a simulation collected: totals, then the least covered files."""
     assert isinstance(command_input, ReportCoverageInput)
@@ -495,6 +519,11 @@ def coverage(command_input: CommandInput, context: CommandContext) -> CommandRes
         return loaded
     path = _report_directory(Path(context.workspace_dir), "sim") / COVERAGE_REPORT
     try:
+        goals = []
+        if command_input.ownership is None:
+            goals = _functional_records(path.with_name("cases.json"), command_input.limit)
+            if goals and not path.exists():
+                return CommandResult.ok(goals)
         report = read_json_object(path)
         files = report["files"]
         if not isinstance(files, list) or not isinstance(report.get("kinds"), dict):
@@ -507,7 +536,7 @@ def coverage(command_input: CommandInput, context: CommandContext) -> CommandRes
                     error,
                     workspace=context.workspace_dir,
                     reason="coverage is collected when sim.coverage (CPU) or "
-                    "testbench.coverage (RTL design) is true",
+                    "testbench.coverage (RTL design) is true, or testbench.coverage_plan is set",
                 )
             ]
         )
@@ -545,7 +574,7 @@ def coverage(command_input: CommandInput, context: CommandContext) -> CommandRes
             f"verilator_coverage --annotate coverage-annotated {shlex.quote(str(report['data']))}"
         )
     return CommandResult.ok(
-        [summary, *({"kind": "coverage_file", **item} for item in shown)]
+        [summary, *({"kind": "coverage_file", **item} for item in shown), *goals]
     )
 
 
@@ -715,8 +744,17 @@ def export(command_input: CommandInput, context: CommandContext) -> CommandResul
                 raise TypeError("skipped must be a list of case names")
             if isinstance(verification, dict) and verification.get("partial"):
                 properties["partial"] = "true"
+            listed = [case for case in cases if isinstance(case, dict)]
+            functional = payload.get("functional")
+            if isinstance(functional, dict):
+                properties["functional_coverage"] = functional["status"]
+                if functional["status"] == "failed":
+                    listed.append({
+                        "name": "[functional coverage]", "ok": False,
+                        "failure": {"kind": "functional_coverage", "message": failure_message(functional)},
+                    })
             content, counts = junit_xml(
-                [case for case in cases if isinstance(case, dict)],
+                listed,
                 suite=str(payload.get("suite") or "sim"),
                 skipped=skipped,
                 design=str(workspace.get("design") or ""),

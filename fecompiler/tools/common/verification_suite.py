@@ -54,6 +54,34 @@ def _validate_case(case: dict[str, Any]) -> None:
             raise ValueError("duplicate seed")
 
 
+def read_coverage_plan(path: Path) -> list[dict[str, Any]]:
+    goals = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+    if not isinstance(goals, list) or not goals:
+        raise ValueError("testbench.coverage_plan must be a non-empty array")
+    seen = set()
+    for goal in goals:
+        if not isinstance(goal, dict) or goal.keys() - {"point", "min_hits", "risk", "waiver"}:
+            raise ValueError(f"invalid functional coverage goal: {goal!r}")
+        point = _strings([goal.get("point")], "point")[0]
+        if "." not in point or "*" in point or point in seen:
+            raise ValueError(f"expected a unique, exact hierarchical point: {point!r}")
+        seen.add(point)
+        goal["point"] = point
+        minimum = goal.setdefault("min_hits", 1)
+        if type(minimum) is not int or minimum < 1:
+            raise ValueError(f"{point}: min_hits must be a positive integer")
+        if "risk" in goal:
+            goal["risk"] = _strings([goal["risk"]], "risk")[0]
+        if "waiver" in goal:
+            waiver = goal["waiver"]
+            if not isinstance(waiver, dict) or set(waiver) != {"reason", "reviewer"}:
+                raise ValueError(f"{point}: waiver needs a reason and reviewer")
+            _strings(list(waiver.values()), "waiver")
+    if all("waiver" in goal for goal in goals):
+        raise ValueError("a coverage plan needs at least one unwaived goal")
+    return goals
+
+
 def read_suite(path: Path) -> dict[str, list[dict[str, Any]]]:
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
     if not isinstance(data, dict) or data.keys() - _FIELDS.keys():

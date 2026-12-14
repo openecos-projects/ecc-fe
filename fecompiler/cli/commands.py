@@ -75,7 +75,7 @@ from fecompiler.tools.common.build_policy import clean_build
 from fecompiler.tools.common.filelist import parse_filelist
 from fecompiler.tools.common.sv_module import macro_names, module_definitions
 from fecompiler.tools.common.tool_config import resolve_config_path
-from fecompiler.tools.common.verification_suite import read_suite, suite_tools
+from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite, suite_tools
 from fecompiler.cli.workspace_access import (
     load_existing_workspace,
     read_json_object,
@@ -1209,7 +1209,16 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
     records: list[dict[str, object]] = []
     rtl = _rtl_settings(context)
     steps = _flow_step_names(context)
-    if rtl.get("testbench_suite") and "sim" not in steps:
+    plan = rtl.get("testbench_coverage_plan")
+    if plan and command_input.step in (None, "", "sim"):
+        try:
+            read_coverage_plan(resolve_config_path(rtl, str(plan)))
+        except (OSError, ValueError, RuntimeError) as error:
+            records.append({
+                "kind": "doctor_check", "check": "testbench.coverage_plan", "required": True,
+                "status": "fail", "label": "RTL functional coverage plan", "error": str(error),
+            })
+    if (rtl.get("testbench_suite") or plan) and "sim" not in steps:
         steps = (*steps, "sim")
     relevant = _doctor_requirements(command_input.step, steps)
     if rtl:

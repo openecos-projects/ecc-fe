@@ -40,10 +40,10 @@ from fecompiler.tools.common.tool_config import (
     resolve_config_path,
 )
 from fecompiler.tools.common.rtl_ownership import rtl_ownership_map, rtl_source_ownership
-from fecompiler.tools.common.verification_suite import read_suite
+from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.fe.subflow import update_substep_ok
-from fecompiler.tools.verilator import coverage, verification
+from fecompiler.tools.verilator import coverage, functional, verification
 from fecompiler.tools.verilator.command import verilator_cmd
 from fecompiler.tools.verilator.formal import run_formal
 from fecompiler.tools.verilator.subflow import SimSubFlowEnum, init_sim_subflow
@@ -253,6 +253,8 @@ class TestbenchSimStep(BaseStep):
         strict = config_text(workspace, "testbench_strict").lower() in {"true", "1"}
         required = config_list(workspace, "testbench_required")
         selected = config_text(workspace, "testbench_case")
+        plan_path = config_text(workspace, "testbench_coverage_plan")
+        goals = []
         cases: list[dict[str, Any]] = []
         data: list[Path] = []
         sources: set[str] = set()
@@ -268,18 +270,25 @@ class TestbenchSimStep(BaseStep):
             name = config_text(workspace, "testbench_top") or "testbench"
             suite = {"cases": [{"name": name}], "formal": []}
 
+        setting = "testbench.coverage_plan"
         try:
+            if plan_path:
+                if not suite["cases"]:
+                    raise ValueError("functional coverage requires a simulation")
+                goals = read_coverage_plan(resolve_config_path(workspace, plan_path))
+            setting = "testbench.case"
             scheduled = verification.select_jobs(suite, selected)
-        except ValueError as error:
-            cases.append(_settings_failure("testbench.case", root / "selection.log", error))
+        except (OSError, ValueError, RuntimeError) as error:
+            cases.append(_settings_failure(setting, root / "selection.log", error))
             suite = {"cases": [], "formal": []}
             scheduled = []
 
+        detailed = bool(suite_path or strict or selected or required or plan_path)
         builds = []
         for index, entry in enumerate(suite["cases"]):
             directory = root / f"build-{index}" if suite_path else root
             directory.mkdir(exist_ok=True)
-            build_log = report_dir / ("testbench.log" if strict or selected or required else "log.txt")
+            build_log = report_dir / ("testbench.log" if detailed else "log.txt")
             if suite_path:
                 build_log = directory / "compile.log"
             try:
@@ -296,6 +305,7 @@ class TestbenchSimStep(BaseStep):
                 if suite_path:
                     build.update(kind="simulation", top=settings["top"], compile_log=str(build_log))
                 settings["strict"] = strict
+                settings["goals"] = goals
                 program = self._compile(step, workspace, settings, build, directory)
             builds.append((entry, directory, build, program, settings))
         errors = [case["failure"] for case in cases]
@@ -338,7 +348,7 @@ class TestbenchSimStep(BaseStep):
         report: dict[str, Any] = {
             "schema_version": 1, "kind": REPORT_KIND, "suite": REPORT_KIND, "cases": cases,
         }
-        if suite_path or strict or selected or required:
+        if detailed:
             missing = sorted(set(required) - set(scheduled))
             for name in missing:
                 error = ValueError(f"required case {name!r} is missing from this verification suite")
@@ -352,6 +362,8 @@ class TestbenchSimStep(BaseStep):
                 "selected": selected, "partial": bool(selected),
                 "skipped": [name for name in scheduled if selected and name != selected],
             }
+        if goals:
+            report["functional"] = functional.evaluate(goals, cases, partial=bool(selected))
         if data:
             report["coverage"] = self._coverage(step, workspace, data, sources)
         else:
@@ -362,6 +374,10 @@ class TestbenchSimStep(BaseStep):
         cases = report["cases"]
         report_dir = Path(step.report["dir"])
         failures = [case for case in cases if not case["ok"]]
+        failure = failures[0]["failure"] if failures else None
+        result = report.get("functional")
+        if result and result["status"] == "failed" and not failure:
+            failure = {"kind": "functional_coverage", "message": functional.failure_message(result)}
         if "verification" in report:
             plan = report["verification"]
             report["summary"] = {
@@ -383,6 +399,15 @@ class TestbenchSimStep(BaseStep):
                 if case["failure"]:
                     lines.append("  " + case["failure"]["message"])
                 lines.extend(f"  wave={path}" for path in case.get("waves", []))
+            if result:
+                lines.append(
+                    f"Functional coverage {result['status']}: "
+                    f"{result['met']}/{result['required']} targets met, {result['waived']} waived"
+                )
+                for goal in result["goals"]:
+                    lines.append(
+                        f"  {goal['status']} {goal['point']} hits={goal['hits']} target={goal['min_hits']}"
+                    )
             summary = "\n".join(lines) + "\n"
             (report_dir / "log.txt").write_text(summary, encoding="utf-8")
             Path(step.log["file"]).write_text(summary, encoding="utf-8")
@@ -391,16 +416,16 @@ class TestbenchSimStep(BaseStep):
         atomic_write_json(
             step.report["step"],
             {
-                "sim": "fail" if failures else "pass",
+                "sim": "fail" if failure else "pass",
                 "cases_sha256": hashlib.sha256(case_file.read_bytes()).hexdigest(),
                 "testbench": suite_path or cases[0]["name"],
-                "failure": failures[0]["failure"] if failures else None,
+                "failure": failure,
             },
         )
-        info = {"error": failures[0]["failure"]["message"]} if failures else {}
+        info = {"error": failure["message"]} if failure else {}
         if not suite_path:
             info["returncode"] = cases[0]["returncode"]
-        update_substep_ok(step, SimSubFlowEnum.simulate.value, not failures, info=info)
+        update_substep_ok(step, SimSubFlowEnum.simulate.value, not failure, info=info)
         update_substep_ok(step, SimSubFlowEnum.report.value, True)
 
     def check_result(self, step: WorkspaceStep) -> bool:
@@ -418,6 +443,11 @@ class TestbenchSimStep(BaseStep):
             return True
         if not isinstance(plan, dict) or plan.get("missing"):
             return False
+        if "functional" in report:
+            result = report["functional"]
+            status = "partial" if plan.get("partial") else "passed"
+            if not isinstance(result, dict) or result.get("status") != status:
+                return False
         expected = [plan["selected"]] if plan.get("selected") else plan.get("scheduled")
         return [case.get("name") for case in cases] == expected
 
@@ -452,6 +482,7 @@ class TestbenchSimStep(BaseStep):
             *(f"+incdir+{directory}" for directory in testbench_dirs),
             *(f"-G{item}" for item in settings["parameters"]),
             *settings["extra_args"],
+            *(functional.BUILD_ARGS if settings["goals"] else ()),
             "--top-module",
             settings["top"],
         ]
@@ -476,7 +507,7 @@ class TestbenchSimStep(BaseStep):
             *sources,
         ]
         compile_log = Path(case.get("compile_log", Path(step.log["dir"]) / "log.txt"))
-        if settings["strict"] and single:
+        if single and (settings["strict"] or settings["goals"]):
             compile_log = output_dir / "compile.log"
             case["compile_log"] = str(compile_log)
         compile_log.parent.mkdir(parents=True, exist_ok=True)
@@ -516,11 +547,13 @@ class TestbenchSimStep(BaseStep):
     ) -> None:
         timeout = tool_timeout("sim_case")
         coverage_args: list[str] = []
-        if settings["coverage"]:
+        if settings["coverage"] or settings["goals"]:
             data = _coverage_data(cwd / program.name)
             data.unlink(missing_ok=True)
             # The program Verilator builds writes its coverage where this says.
             coverage_args = [f"+verilator+coverage+file+{data}"]
+        if settings["goals"]:
+            case["assertions_requested"] = True
         launch_error = None
         try:
             result = run_tool(
@@ -583,6 +616,8 @@ class TestbenchSimStep(BaseStep):
                 "default" if settings["fail_pattern_is_default"] else "project"
             )
         case.update(ok=failure is None, returncode=returncode, failure=failure)
+        if settings["goals"]:
+            case["functional_hits"] = functional.collect(data, settings["goals"])
 
     def _coverage(
         self,

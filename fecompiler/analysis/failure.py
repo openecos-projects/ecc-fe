@@ -91,6 +91,7 @@ _COUNT_PHRASE = {
     "lint_new_warning": lambda count: _plural(count, "warning")
     + " not in the lint baseline",
     "sim_case": lambda count: _plural(count, "failed case"),
+    "functional_coverage": lambda count: _plural(count, "unmet functional coverage goal"),
     "sim_build": lambda count: "the simulation did not build",
 }
 
@@ -277,6 +278,16 @@ def _sim_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str
                 newly_failing=str(case.get("name") or "") in newly_failing,
             )
         )
+    functional = _mapping(_mapping(detail.get("sim")).get("functional"))
+    if functional.get("status") == "failed":
+        for goal in _items(functional.get("goals")):
+            if goal.get("status") in {"missing", "below_target"}:
+                causes.append(_cause(
+                    "functional_coverage",
+                    f"{goal.get('point')} {goal.get('status')}, "
+                    f"{goal.get('hits')} hits of {goal.get('min_hits')} required",
+                ))
+        advice.append("inspect the planned point names and passing cases in ecc-fe report coverage")
     if not causes:
         # No case failed, so the step stopped before or while building.
         for log in _named_logs(detail, ("Build programs log", "Step log", "Tool log")):

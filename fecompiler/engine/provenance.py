@@ -142,9 +142,16 @@ def _step_configuration(
     }
     # A setting that names files also depends on what is in them.
     for field in definition.config_files if definition is not None else ():
-        if field == "testbench_suite":
-            continue  # A single manifest path may itself start with a bracket.
-        paths = config_paths(workspace, field)
+        if field in {"testbench_suite", "testbench_coverage_plan"}:
+            # A single path may itself start with a bracket.
+            name = str(configuration.get(field) or "").strip()
+            try:
+                paths = [resolve_config_path(merged, name)] if name else []
+            except (OSError, ValueError, RuntimeError) as error:
+                configuration[f"{field}:error"] = str(error)
+                continue
+        else:
+            paths = config_paths(workspace, field)
         if paths:
             configuration[f"{field}:content"] = {
                 str(path): _file_sha256(path) for path in paths
@@ -158,7 +165,6 @@ def _step_configuration(
     if step_name == "sim" and configuration.get("testbench_suite"):
         try:
             manifest = resolve_config_path(merged, str(configuration["testbench_suite"]).strip())
-            configuration["testbench_suite:content"] = {str(manifest): _file_sha256(manifest)}
             suite = read_suite(manifest)
             sources = suite_sources(suite)
             search_dirs = [*incdirs(workspace), *(path.parent for path in sources)]

@@ -1045,7 +1045,7 @@ def build_app() -> typer.Typer:
 
     @report_app.command(
         "coverage",
-        help="Show the line and toggle coverage a simulation collected.",
+        help="Show simulation code coverage and functional coverage goals.",
     )
     def report_coverage_command(
         workspace: WorkspaceOption = None,
@@ -1058,7 +1058,7 @@ def build_app() -> typer.Typer:
             ),
         ] = None,
         limit: Annotated[
-            int, typer.Option("--limit", help="How many files to list, least covered first")
+            int, typer.Option("--limit", help="How many files and goals to list per section, gaps first")
         ] = 20,
         json_output: JsonOption = False,
         jsonl: JsonlOption = False,

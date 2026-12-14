@@ -783,7 +783,62 @@ $ ecc-fe report coverage --ownership cpu --limit 3
 - 开了覆盖率后分数可能比不开时低：一个用例通过、不开覆盖率是 100 分，开了之后会
   如实反映这个用例没有跑到的部分。
 - `report compare` 会列出两次运行之间行覆盖率和翻转覆盖率的变化。
-- 没有覆盖率门槛，覆盖率低不会让步骤失败。
+- 行覆盖率和翻转覆盖率只用于统计和评分。
+
+### RTL 功能覆盖计划
+
+假设要验证 FIFO 满时再次写入。测试平台用参考队列记录已写入、尚未读出的数据。
+在源时钟上升沿，当队列确实已满、发出了写请求而且接口拒绝写入时，给这个场景计一次数。
+在测试顶层 `tb` 中可以这样写。
+
+```systemverilog
+always @(posedge src_clk) begin
+    if (rst_n && src_up && push && !fifo_ready && fifo_expected.size() == 4) begin
+        fifo_full: cover (1);
+    end
+end
+```
+
+`cover` 记录条件出现次数。测试平台仍需检查是否溢出、读回的数据和顺序是否正确。
+连续多个时钟周期满足条件会分别计数。完整示例见
+[双时钟测试平台](../test/cdc_protocols/tb.sv) 和 [覆盖计划](../test/cdc_protocols/coverage.json)。
+
+从 ECC-FE 仓库根目录运行以下命令，选择一个新的工程目录。
+
+```bash
+ecc-fe init bridge-demo --kind rtl --top bridge --clock src_clk \
+  --rtl test/cdc_protocols/bridge.sv --testbench test/cdc_protocols/tb.sv --testbench-top tb
+ecc-fe run --project bridge-demo --run-id full --set testbench.strict=true \
+  --set testbench.pass_pattern=PROTOCOL_PASS \
+  --set testbench.coverage_plan=../test/cdc_protocols/coverage.json
+ecc-fe report coverage --project bridge-demo --run-id full
+```
+
+报告中 `met=3 required=3` 表示满时写、空时读和握手等待三个目标都已达到。
+在自己的 RTL 工程中，可以将计划保存为 `goals.json`，运行
+`ecc-fe param set testbench.coverage_plan goals.json`，然后新建一次运行。
+
+```json
+[
+  {"point": "tb.fifo_full", "min_hits": 4, "risk": "high"},
+  {"point": "tb.fifo_empty"},
+  {"point": "tb.low_power", "waiver": {"reason": "此配置关闭低功耗模式", "reviewer": "验证负责人"}}
+]
+```
+
+- 路径相对工程目录。每个 `point` 使用 Verilator 输出的完整层级名，区分大小写和实例。
+  `min_hits` 是正整数，默认 1。`risk` 用于标记风险，目标次数由项目设定。
+  豁免必须记录理由和审核人。豁免项单列，至少保留一个参与判定的目标。
+- 配置计划会启用 Verilator 的 `--assert --coverage-user --coverage-per-instance`。
+  逐实例计数会增加开销。可独立开启 `testbench.coverage` 同时收集代码覆盖率。
+  `cases.json` 中的 `assertions_requested` 记录编译请求，`functional_hits` 记录各次仿真的原始计数。
+- 完整回归按通过的仿真用例汇总，`by_case` 列出各用例和种子的贡献。
+  `below_target` 表示有计数但次数不足，`missing` 表示在通过的仿真数据中找不到该点。
+  任一必需目标未满足都会使 `sim` 失败，可用 `ecc-fe report failure` 查看原因。
+  JUnit 会增加一个 `[functional coverage]` 失败项。修改计划后需重跑仿真。
+- 单例重跑显示 `partial`，完整交接需要重新运行全部用例。
+  `report coverage --limit N` 优先列出未达标项，文件和场景各显示最多 N 条。
+  `--ownership` 只筛选代码覆盖率。
 
 ### 导出给 CI：SARIF 和 JUnit
 
