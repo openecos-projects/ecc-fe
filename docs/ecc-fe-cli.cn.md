@@ -316,15 +316,18 @@ Review 会把报告中识别出的各个时钟源分别成组，用同一份网�
 修改约束文件内容后，可用 `ecc-fe status --run-id constrained` 查看过期步骤。
 `review.sdc` 用于预检，`design.sdc` 用于交接。
 
-如需第二套检查，可把 `rtl-buddy-cdc` 加入 `PATH`，或用 `ECOS_RTL_BUDDY_CDC`
-指定可执行文件。已验证版本为 0.8.2。在工程目录执行
+Review 默认启用第二套检查。注册表提供该资源后，Linux x86_64 用户可运行
+`ecc-fe resource install rtl-buddy-cdc` 安装，资源管理器会同时解析 Yosys 依赖。
+也可以把 `rtl-buddy-cdc` 加入 `PATH`，或用 `ECOS_RTL_BUDDY_CDC` 指定可执行文件。
+已验证版本为 0.8.2。在工程目录执行
 
 ```bash
 ecc-fe doctor --step review
-ecc-fe run --run-id dual --to review --set review.sdc=clocks.sdc --set review.rtl_buddy_cdc=true
+ecc-fe run --run-id dual --to review --set review.sdc=clocks.sdc
 ```
 
-该选项默认关闭。启用后，工具读取同一份展平网表和用户原始 SDC，可独立于 Clockcross 运行。
+工具可用且提供了 `review.sdc` 时自动运行，读取同一份展平网表和用户原始 SDC，
+可独立于 Clockcross 运行。要临时关闭这项检查，可追加 `--set review.rtl_buddy_cdc=false`。
 请按实际设计声明异步时钟组和输入时序。查看 `rtl_review.json` 中的
 `rtl_buddy_cdc.status` 和 `summary.async_crossings`（位于 `rtl_buddy_cdc` 下）。
 未提供 SDC 时显示 `skipped`，找不到工具时显示 `unavailable`，时钟域无法解析或

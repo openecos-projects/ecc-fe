@@ -131,11 +131,13 @@ def test_review_tracks_changes_in_the_clock_constraints(tmp_path) -> None:
 def test_disabled_advisory_does_not_affect_tool_identity() -> None:
     identity = provenance._tool_identity("review", "fe", {})
     assert "rtl-buddy-cdc" not in identity["executables"]
+    settings = {"review_sdc": "clocks.sdc", "review_rtl_buddy_cdc": False}
+    assert "rtl-buddy-cdc" not in provenance._tool_identity("review", "fe", settings)["executables"]
 
 
 def test_tool_identity_follows_the_registry() -> None:
     for definition in step_definitions():
-        identity = provenance._tool_identity(definition.name, definition.tool, {"review_rtl_buddy_cdc": True})
+        identity = provenance._tool_identity(definition.name, definition.tool, {"review_sdc": "clocks.sdc"})
         assert set(identity["executables"]) == set(definition.executables)
         assert set(identity["runner_sources"]) == {
             f"fecompiler/{relative}"
@@ -257,7 +259,7 @@ def test_every_step_has_a_qor_module_and_the_package_has_no_other() -> None:
 def test_no_source_named_in_a_signature_is_missing() -> None:
     root = Path(provenance.__file__).parents[1]
     for definition in step_definitions():
-        identity = provenance._tool_identity(definition.name, definition.tool, {"review_rtl_buddy_cdc": True})
+        identity = provenance._tool_identity(definition.name, definition.tool, {"review_sdc": "clocks.sdc"})
         missing = [name for name, digest in identity["runner_sources"].items() if not digest]
         assert missing == [], f"{definition.name}: {missing}"
         assert all((root.parent / name).is_file() for name in identity["runner_sources"])

@@ -1,4 +1,4 @@
-"""Review's opt-in checker must distinguish missing coverage from a clean run."""
+"""Review's supplemental checker must distinguish missing coverage from a clean run."""
 
 import json
 from pathlib import Path
@@ -16,7 +16,7 @@ def review(tmp_path, monkeypatch):
     step = SimpleNamespace(report={"dir": str(tmp_path)}, script={"dir": str(tmp_path)})
     sdc = tmp_path / "input timing.sdc"
     sdc.write_text("create_clock -name A -period 10 [get_ports clk]\n")
-    workspace = {"review_rtl_buddy_cdc": True, "review_sdc": str(sdc)}
+    workspace = {"review_sdc": str(sdc)}
     tools = {"rtl-buddy-cdc": "/opt/bin/rtl-buddy-cdc"}
     monkeypatch.setattr(crossings, "tool_executable", tools.get)
 

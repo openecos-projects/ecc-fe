@@ -193,7 +193,8 @@ def test_param_list_types_validation_and_dash_prefixed_value(
     )
     assert exit_code == 0
     assert len(payload["records"]) == 28
-    assert any(item["param"] == "review.rtl_buddy_cdc" for item in payload["records"])
+    buddy = next(item for item in payload["records"] if item["param"] == "review.rtl_buddy_cdc")
+    assert buddy["default"] is True and buddy["value"] is True
     assert any(item["param"] == "review.sdc" for item in payload["records"])
     assert any(item["param"] == "review.sync_groups" for item in payload["records"])
 
@@ -238,6 +239,24 @@ def test_param_list_types_validation_and_dash_prefixed_value(
     )
     assert exit_code == 2
     assert payload["records"][0]["error"] == "unknown_step"
+
+
+def test_buddy_uses_current_default_and_honors_explicit_disable(monkeypatch, tmp_path, capsys):
+    workspace = _init_workspace(monkeypatch, tmp_path, capsys)
+    path = workspace / "ecc-fe.toml"
+    key = "review.rtl_buddy_cdc"
+    text = path.read_text().replace(f'"{key}" = true', f'"{key}" = false')
+    path.write_text(text)
+    args = ("--workspace", str(workspace))
+    for operation, expected in (("show", True), ("set", False), ("unset", True)):
+        if operation != "show":
+            value = ["false"] if operation == "set" else []
+            code, _ = _json_call(capsys, "param", operation, key, *value, *args)
+            assert code == 0
+        code, payload = _json_call(capsys, "param", "show", key, *args)
+        assert code == 0
+        assert payload["records"][0]["value"] is expected
+        assert payload["records"][0]["default"] is True
 
 
 def test_param_set_lazily_adds_config_to_legacy_workspace(

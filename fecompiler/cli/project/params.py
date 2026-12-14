@@ -24,6 +24,8 @@ class ParameterSchema:
         return self.param.partition(".")[0]
 
 
+DEFAULT_RTL_BUDDY_CDC = True
+
 PARAMETERS = (
     ParameterSchema(
         "design.frequency_mhz",
@@ -65,9 +67,9 @@ PARAMETERS = (
         "review.rtl_buddy_cdc",
         "review_rtl_buddy_cdc",
         "boolean",
-        False,
+        DEFAULT_RTL_BUDDY_CDC,
         "review",
-        "Run supplemental rtl-buddy-cdc checks with review.sdc. Findings are advisory.",
+        "Automatically run rtl-buddy-cdc when available with review.sdc. Findings are advisory.",
         advanced=True,
     ),
     ParameterSchema(

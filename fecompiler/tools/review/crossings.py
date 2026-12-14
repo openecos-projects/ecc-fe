@@ -39,10 +39,10 @@ def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict,
     executable = tool_executable("clockcross")
     overrides = tuple(config_list(workspace, "design_parameters"))
     supported = all(_PARAMETER.fullmatch(value) for value in overrides)
-    requested = config_text(workspace, "review_rtl_buddy_cdc").lower() == "true"
-    buddy = tool_executable("rtl-buddy-cdc") if requested else None
     sdc = config_text(workspace, "review_sdc")
-    enabled = supported and bool(executable or (buddy and sdc))
+    requested = config_text(workspace, "review_rtl_buddy_cdc", "true").lower() == "true"
+    buddy = tool_executable("rtl-buddy-cdc") if requested and sdc else None
+    enabled = supported and bool(executable or buddy)
     probe = run_structural_probe(
         workspace, step, flat_netlist=flat if enabled else None,
         parameters=overrides if enabled else (),

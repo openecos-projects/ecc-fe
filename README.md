@@ -503,16 +503,19 @@ parameter overrides are supported. Other values
 skip crossing analysis. Inspect `clockcross.status` in `rtl_review.json`
 to distinguish a completed analysis from skipped or unavailable checks.
 
-For a supplemental check, put `rtl-buddy-cdc` on PATH or set
-`ECOS_RTL_BUDDY_CDC` to its executable (tested with 0.8.2). Run
-`ecc-fe run --to review --set review.rtl_buddy_cdc=true --set review.sdc=clocks.sdc`.
+Review automatically runs rtl-buddy-cdc when available with `review.sdc`.
+When the registry offers it, run `ecc-fe resource install rtl-buddy-cdc`
+(Linux x86_64, 0.8.2). Alternatively, put it on PATH or set
+`ECOS_RTL_BUDDY_CDC` to its executable. Run
+`ecc-fe run --to review --set review.sdc=clocks.sdc`.
 It uses the same flattened netlist and the original SDC, independently of
 Clockcross. Declare asynchronous groups and input timing explicitly. Check
 the asynchronous crossing count and `rtl_buddy_cdc.status` in `rtl_review.json`.
 Missing constraints or tools yield `skipped` or `unavailable`. Unresolved
 domains or truncated paths can yield `partial`. Findings are advisory and
 listed separately in `rtl_buddy_cdc.json`. Execution errors, inconsistent
-reports and timeouts fail Review. The checker is off by default.
+reports and timeouts fail Review. To disable the supplemental check, add
+`--set review.rtl_buddy_cdc=false`.
 
 With both checkers, Yosys and the checkout's ecc-fe on PATH, run
 `python test/cdc_regression.py` to compare the expected rules, statuses and
@@ -523,6 +526,11 @@ To build the standalone Clockcross Linux x86_64 asset, run
 The script verifies the upstream 0.1.0 source archive and packages the JSON
 checker, its runtime and license. Publish the versioned archive and SHA256
 sidecar together and lock the actual archive size and digest in the registry.
+
+Build rtl-buddy-cdc with uv-managed Python 3.11 (Tcl/Tk 9.0.3) and
+`uv run --frozen --group packaging --python 3.11 bash .github/scripts/package-rtl-buddy-cdc.sh dist`.
+The script verifies the upstream source, bundles the SDC worker, tests Tcl
+expression evaluation and produces a Linux x86_64 archive and SHA256 sidecar.
 
 ## Resource Manager Integration
 

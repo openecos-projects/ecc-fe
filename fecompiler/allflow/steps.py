@@ -58,8 +58,11 @@ class StepDefinition:
         return Path(workspace_dir) / self.directory_name
 
     def executables_for(self, settings: dict[str, Any]) -> tuple[str, ...]:
-        """Omit the opt-in checker from signatures and handoffs when disabled."""
-        if self.name == "review" and not settings.get("review_rtl_buddy_cdc"):
+        """Only track the supplemental checker when Review can use it."""
+        if self.name == "review" and (
+            not settings.get("review_sdc")
+            or str(settings.get("review_rtl_buddy_cdc", True)).lower() != "true"
+        ):
             return tuple(name for name in self.executables if name != "rtl-buddy-cdc")
         return self.executables
 

@@ -147,8 +147,7 @@ def review(base: Path, name: str, rtl: str, sdc: str | None) -> tuple[int, dict]
         cwd=base, check=True, stdout=subprocess.PIPE, text=True,
     )
     project = base / name
-    command = ["ecc-fe", "run", "--to", "review", "--run-id", "check", "--plain",
-               "--set", "review.rtl_buddy_cdc=true"]
+    command = ["ecc-fe", "run", "--to", "review", "--run-id", "check", "--plain"]
     if sdc is not None:
         (project / "design.sdc").write_text(sdc, encoding="utf-8")
         command.extend(["--set", "review.sdc=design.sdc"])
