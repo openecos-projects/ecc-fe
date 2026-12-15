@@ -1008,7 +1008,7 @@ def build_app() -> typer.Typer:
         )
 
     @report_app.command(
-        "compare", help="Compare the QoR of two runs of a project."
+        "compare", help="Compare quality metrics and RTL cases across two runs of a project."
     )
     def report_compare_command(
         base: Annotated[str, typer.Argument(help="Run id to compare against")],

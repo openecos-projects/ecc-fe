@@ -277,7 +277,7 @@ ecc-fe report export --format junit --run-id regression --output regression.xml
   普通 `[files]` 输入会自动跟踪，脚本动态读取的其他依赖在该条目补充
   `"inputs": ["formal/data.hex"]`。退出码为 0 且任务状态为 `PASS` 才通过。
   有界检查只覆盖指定深度，`cover` 通过表示目标可达。
-- 合法清单会依次运行，失败后继续。上例有四次仿真和一个形式任务，全通过时汇总显示
+- 合法清单默认依次运行，失败后继续。上例有四次仿真和一个形式任务，全通过时汇总显示
   `5/5 passed`。任一项失败，`sim` 失败。每项沿用 `ECOS_FE_TIMEOUT_SIM_CASE` 超时设置。
   打开 `testbench.coverage` 可以合并各次仿真的设计覆盖率。
 - 查看 `runs/regression/sim_verilator/report/cases.json` 中的 `summary` 和 `cases`。
@@ -325,6 +325,34 @@ ecc-fe run --project fifo-demo --run-id full --set testbench.strict=true
 - 进程正常退出，XML 中恰有一项匹配文件和测试名、实际执行且通过，指定种子也匹配，才算通过。
   报告的 `random_seed` 记录实际种子。严格模式还要求仿真时间大于零。
   测试中应自行断言预期结果，ECC-FE 无法判断断言是否覆盖了所有功能。
+
+### 并行回归、结果对比和故障复现
+
+在上面的 `fifo-demo` 工程中，可以并行运行两个种子，再故意让 FIFO 读错位置。
+`fault` 应当失败。工程目录请使用无空格的路径，Verilator 的 Make 构建和部分
+SymbiYosys 命令对含空格的输出路径有限制。
+
+```bash
+ecc-fe run --project fifo-demo --run-id parallel --set testbench.case_jobs=2 --set testbench.strict=true
+ecc-fe run --project fifo-demo --run-id fault --set testbench.case_jobs=2 --set testbench.strict=true \
+  --set 'design.parameters=["FAULT=6"]'
+ecc-fe runs list --project fifo-demo
+ecc-fe report compare parallel fault --project fifo-demo
+ecc-fe report failure --project fifo-demo --run-id fault --limit 1
+```
+
+- `testbench.case_jobs` 取 1 到 256，默认 1。编译完成后，SystemVerilog、Python 和形式任务
+  共用这个并发上限。各任务应能独立运行，避免向同一外部文件写数据。形式工具自身也可能启动
+  多个进程。结果按清单顺序列出，先仿真后形式，每项的超时从它开始执行时算起。
+- `runs list` 显示每轮用例通过数、并发上限、执行阶段耗时和单例诊断标记。用例通过数之外，
+  还要检查本轮状态和功能覆盖目标。`cases.json` 的 `verification.status_counts` 按状态汇总，
+  `elapsed_s` 表示实际经过的秒数，整轮统计从编译完成到全部任务结束。
+- 对比以展开后的用例名为准。上例的 `new_failures` 应列出种子 17 和 19。
+  还会列出持续失败、恢复通过、新增和移除的用例。请结合输入及参数变化判断原因。
+  单例诊断不参加逐例对比。`--fail-on-regression` 能发现通过总数相同但失败用例发生替换的情况。
+- `report failure` 的 `failure_counts` 汇总全部用例的失败原因，`--limit` 只限制展示条数。
+  复制 `case_cmd` 可在新运行中单独重跑指定用例，保留可还原的参数，包括本例的 `FAULT=6`。
+  重跑使用当前源文件、清单和环境。要复现随机输入，请在清单中明确指定种子。
 
 ### 严格验证、必跑用例和单例重跑
 

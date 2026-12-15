@@ -76,6 +76,12 @@ def _run_line(record: dict[str, object]) -> str:
     ]
     if record.get("failed_step"):
         parts.append(f"failed in {record['failed_step']}")
+    verification = record.get("verification")
+    if isinstance(verification, dict):
+        parts.append(f"{verification['passed']}/{verification['total']} cases passed")
+        parts.append(f"{verification.get('elapsed_s')}s with {verification.get('case_jobs')} slots")
+        if verification.get("partial"):
+            parts.append("(partial)")
     if record.get("modified"):
         parts.append(str(record["modified"]))
     overrides = record.get("overrides")
@@ -142,7 +148,7 @@ def _failure_line(record: dict[str, object]) -> str:
         parts.append(str(record["failure"]))
     parts.append(str(record.get("message")))
     line = "  ".join(parts)
-    for key in ("detail", "evidence", "advice", "log"):
+    for key in ("detail", "evidence", "advice", "log", "wave", "case_cmd"):
         if record.get(key):
             line += f"\n      {key}: {record[key]}"
     return line

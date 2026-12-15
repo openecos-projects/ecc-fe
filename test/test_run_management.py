@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -364,3 +366,69 @@ def test_compact_text_output(project, capsys) -> None:
     assert "design.frequency_mhz=200.0" in listing
     assert "  sim:  success  quality pass  score 80 -> 85.5  (inputs or settings differ)" in comparison
     assert "  sim.total_cycles: 1000 -> 900 (-100)  improved" in comparison
+
+
+def _rtl_results(run, outcomes, *, partial=False):
+    _set_states(run, sim=StateEnum.Incomplete)
+    params = run / "home" / "parameters.json"
+    values = json.loads(params.read_text())
+    values.update(frontend_design_kind="generic_rtl", testbench_suite="checks here.json")
+    params.write_text(json.dumps(values))
+    report = step_directory(run, "sim") / "report"
+    report.mkdir(parents=True, exist_ok=True)
+    cases = [{"name": name, "ok": ok, "failure": None if ok else {"kind": "timeout"}}
+             for name, ok in outcomes.items()]
+    plan = {"partial": partial, "scheduled": list(outcomes)}
+    payload = {"kind": "testbench", "cases": cases, "verification": plan}
+    data = json.dumps(payload).encode()
+    (report / "cases.json").write_bytes(data)
+    (report / "sim.rpt").write_text(json.dumps({
+        "cases_sha256": hashlib.sha256(data).hexdigest(),
+        "verification": {"total": len(cases), "passed": sum(outcomes.values()), "partial": partial,
+                         "case_jobs": 2, "elapsed_s": 0.5},
+    }))
+    (report / "frontend_detail.json").write_text(json.dumps({
+        "cases": cases, "sim": {"suite": "testbench", "verification": plan},
+    }))
+    return report
+
+
+def test_compare_rtl_detects_swapped_failures_and_excludes_diagnostics(project, capsys):
+    base = _create_run(capsys, project, "base")
+    candidate = _create_run(capsys, project, "candidate")
+    _rtl_results(base, {"fifo[seed=3]": True, "fifo[seed=4]": False, "reset": False})
+    outcomes = {"fifo[seed=3]": False, "fifo[seed=4]": True, "reset": False}
+    _rtl_results(candidate, outcomes)
+    args = ("report", "compare", "base", "candidate", "--project", str(project), "--fail-on-regression")
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[0]["status"] == "regressed"
+    assert records[0]["verification"] == {
+        "comparable": True, "new_failures": ["fifo[seed=3]"], "fixed": ["fifo[seed=4]"],
+        "persistent_failures": ["reset"], "added": [], "removed": [],
+    }
+    report = _rtl_results(candidate, {"reset": False}, partial=True)
+    code, records = _call(capsys, *args)
+    assert code == 0 and records[0]["verification"]["comparable"] is False
+    _, listing = _call(capsys, "runs", "list", "--project", str(project))
+    assert listing[1]["verification"]["passed"] == 1
+    assert listing[2]["verification"]["partial"]
+    (report / "cases.json").write_text(json.dumps({"kind": "testbench", "verification": {}}))
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[-1]["error"] == "invalid_verification_report"
+
+
+def test_failure_reports_all_counts_and_quotes_case_command(project, capsys):
+    run = _create_run(capsys, project, "bad")
+    _rtl_results(run, {"fifo[seed=3]": False, "fifo[seed=4]": False})
+    (run / "home" / "cli-param-overrides.json").write_text(json.dumps({
+        "testbench.suite": "checks here.json", "design.parameters": ["WIDTH=4"],
+    }))
+    (project / "runs" / "bad-debug-1").mkdir()
+    code, (summary, item) = _call(capsys, "report", "failure", "--run-id", "bad",
+                                  "--project", str(project), "--limit", "1")
+    assert code == 0 and summary["failure_counts"] == {"timeout": 2}
+    args = shlex.split(item["case_cmd"])
+    assert args[args.index("--run-id") + 1] == "bad-debug-1-2"
+    assert "testbench.suite=checks here.json" in args
+    assert 'design.parameters=["WIDTH=4"]' in args
+    assert "testbench.case=fifo[seed=3]" in args
