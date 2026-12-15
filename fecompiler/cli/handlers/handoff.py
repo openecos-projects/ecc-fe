@@ -16,14 +16,14 @@ import shlex
 import shutil
 import subprocess
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from fecompiler.allflow.profile import GENERIC_RTL, user_top_module
 from fecompiler.allflow.steps import step_definitions, step_directory
-from fecompiler.cli.core.inputs import CommandInput, HandoffInput
+from fecompiler.cli.core.inputs import CommandInput, HandoffInput, ReportCoverageInput
 from fecompiler.cli.core.records import (
     FAILED_STATES,
     disclosure_cmd,
@@ -34,7 +34,9 @@ from fecompiler.cli.core.records import (
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.core.version_info import ecc_fe_version
-from fecompiler.cli.project.config import run_setting_differences
+from fecompiler.cli.handlers.coverage_history import check_verification, coverage_history
+from fecompiler.cli.project.config import load_project_config, run_setting_differences
+from fecompiler.cli.project.layout import enclosing_project
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.filelist import Filelist, parse_filelist
@@ -44,6 +46,7 @@ from fecompiler.tools.common.sv_module import (
     strip_sv_comments,
 )
 from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path
+from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.program import invoked
 
 HANDOFF_SCHEMA_VERSION = 1
@@ -84,6 +87,13 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             [failure_record("workspace_unreadable", error, workspace=context.workspace_dir)]
         )
 
+    parent = enclosing_project(context.workspace_dir) if context.workspace_mode else None
+    try:
+        config = load_project_config(parent or context.config_dir)
+    except (OSError, ValueError, TypeError) as error:
+        return CommandResult.err([failure_record("invalid_project_config", error)])
+    policy = config.handoff if config else {}
+    destination = _destination(command_input, context)
     steps = _flow_records(workspace, flow)
     blockers = [
         {"step": step["step"], "reason": reason}
@@ -109,7 +119,20 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
     partial = None if blockers else _partial_suite_blocker(parameters, steps)
     if partial is not None:
         blockers.append(partial)
+    evidence = {}
+    if policy and not blockers:
+        policy_context = replace(context, workspace_mode=False, project_dir=parent) if parent else context
+        evidence = _check_policy(policy, policy_context, workspace, flow.get("steps", []))
+        blockers.extend({"step": "sim", "reason": reason} for reason in evidence["failures"])
+    skipped_required = policy.get("require_standalone") and not command_input.check
+    if skipped_required:
+        blockers.append({"step": "handoff", "reason": "standalone elaboration required: --no-check"})
     if blockers and not command_input.allow_incomplete:
+        if policy:
+            try:
+                _retire_previous_manifest(destination, context.workspace_dir)
+            except (OSError, TypeError, ValueError) as error:
+                return CommandResult.err([failure_record("handoff_write_failed", error, path=str(destination))])
         advice = (
             {
                 "reason": "the CPU passed a selection of its test suite, not all of it",
@@ -134,7 +157,13 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
                 "remediation_cmd": invoked("ecc-fe run --resume"),
             }
         )
-        if selected:
+        if evidence or skipped_required:
+            advice = {
+                "reason": "project handoff requirements unmet",
+                "policy": policy,
+                "evidence": evidence,
+            }
+        elif selected:
             advice = {
                 "reason": "a diagnostic case selection cannot establish full verification",
                 "remediation_cmd": invoked("ecc-fe param unset testbench.case"),
@@ -181,7 +210,6 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             ]
         )
 
-    destination = _destination(command_input, context)
     try:
         destination.mkdir(parents=True, exist_ok=True)
         # A manifest from an earlier call must not outlive a failed one.
@@ -204,6 +232,11 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             if not command_input.check
             else _standalone_check(rtl, design, destination)
         )
+        if policy.get("require_standalone") and command_input.check and check["status"] == "skipped":
+            reason = f"standalone elaboration required: {check['reason']}"
+            if not command_input.allow_incomplete:
+                return CommandResult.err([error_record("handoff_not_ready", reason=reason)])
+            blockers.append({"step": "handoff", "reason": reason})
         if check["status"] == "fail" and not command_input.allow_incomplete:
             return CommandResult.err(
                 [
@@ -251,10 +284,10 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
                 "default_timescale": FRONTEND_TIMESCALE,
             },
         }
+        if policy:
+            manifest["flow"]["handoff_policy"] = {"requirements": policy, "evidence": evidence}
         path = destination / MANIFEST_NAME
-        path.write_text(
-            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        atomic_write_json(path, manifest)
     except OSError as error:
         return CommandResult.err(
             [failure_record("handoff_write_failed", error, path=str(destination))]
@@ -284,6 +317,45 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
 
 
 # ── readiness ─────────────────────────────────────────────────────────────────
+
+
+def _retire_previous_manifest(destination: Path, workspace: str) -> None:
+    """A stricter project policy can invalidate an earlier export of this run."""
+    path = destination / MANIFEST_NAME
+    if not path.is_file() or path.is_symlink():
+        return
+    previous = read_json_object(path)
+    source = previous.get("source")
+    if (
+        previous.get("kind") == HANDOFF_KIND
+        and isinstance(source, dict) and source.get("workspace") == workspace
+    ):
+        path.unlink(missing_ok=True)
+
+
+def _check_policy(policy: dict, context: CommandContext, workspace: dict, steps: list[dict]) -> dict:
+    if "min_line" in policy or "min_toggle" in policy or policy.get("merge_runs"):
+        options = ReportCoverageInput(
+            workspace=context.workspace_dir, output_mode=context.output_mode,
+            min_line=policy.get("min_line"), min_toggle=policy.get("min_toggle"),
+            merge_runs=tuple(policy.get("merge_runs", [])),
+            fail_on_regression=policy.get("fail_on_regression", False),
+        )
+        result = coverage_history(options, context, policy=policy)
+        summary = result.records[0]
+        if summary["kind"] == "error":
+            reason = summary.get("message") or summary.get("reason") or summary["error"]
+            return {"failures": [f"coverage for {summary.get('run', 'project')}: {reason}"]}
+        return {**summary, "trend": list(result.records[1:])}
+    if (
+        policy.get("required_cases") or policy.get("require_strict")
+        or policy.get("require_plan") or not policy.get("allow_waivers", True)
+    ):
+        try:
+            check_verification(workspace, steps, policy)
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            return {"failures": [f"verification: {error}"]}
+    return {"failures": []}
 
 
 def _flow_records(workspace: dict[str, Any], flow: dict[str, Any]) -> list[dict[str, Any]]:

@@ -279,7 +279,7 @@ class EngineFlow:
             self._write_step_qor(ws_step, success)
             if success:
                 provenance["finished_at"] = _utc_now()
-                provenance["output_fingerprint"] = output_fingerprint(_step_result_paths(ws_step))
+                provenance["output_fingerprint"] = step_output_fingerprint(ws_step)
                 flow_step["provenance"] = provenance
                 self._finish_step(ws_step, StateEnum.Success, runtime)
                 self._flow_logger.info("[SUCCESS] %-20s  elapsed=%s", step_name, runtime)
@@ -467,6 +467,10 @@ def stale_steps(
             stale_from = name
             found.append((step, _provenance_change_reason(provenance, expected), stale_from))
             continue
+        if "coverage_sources" in provenance and provenance["coverage_sources"] != expected.get("coverage_sources"):
+            stale_from = name
+            found.append((step, "RTL or header version differs from simulation", stale_from))
+            continue
         upstream = provenance
     return found
 
@@ -482,8 +486,8 @@ def _new_flow_step(name: str, tool: str) -> dict[str, Any]:
     }
 
 
-def _step_result_paths(step: WorkspaceStep) -> list[str]:
-    return [
+def step_output_fingerprint(step: WorkspaceStep) -> str:
+    paths = [
         step.output.get("json", ""),
         step.report.get("step", ""),
         step.analysis.get("metrics", ""),
@@ -492,6 +496,10 @@ def _step_result_paths(step: WorkspaceStep) -> list[str]:
         step.analysis.get("qor_hotspots", ""),
         step.subflow.get("path", ""),
     ]
+    if step.name == "sim":
+        report = Path(step.report["dir"])
+        paths.extend(str(report / name) for name in ("cases.json", "coverage.json"))
+    return output_fingerprint(paths)
 
 
 def _provenance_change_reason(previous: dict[str, Any], current: dict[str, Any]) -> str:

@@ -9,7 +9,7 @@ from typing import Any
 
 from fecompiler.allflow.steps import find_step_definition
 from fecompiler.resources import frontend_repo_root, tool_executable
-from fecompiler.tools.common.rtl_inputs import incdirs, workspace_input_fingerprint
+from fecompiler.tools.common.rtl_inputs import incdirs, rtl_files, workspace_input_fingerprint
 from fecompiler.tools.common.sv_includes import included_files
 from fecompiler.tools.common.tool_config import config_paths, resolve_config_path
 from fecompiler.tools.common.verification_suite import read_suite, suite_sources, suite_tools
@@ -81,6 +81,10 @@ def build_step_provenance(
         "config_fingerprint": record["config_fingerprint"],
         "tool_fingerprint": record["tool_fingerprint"],
     })
+    # Optional evidence for handoff and annotation. Keep the original step
+    # signature comparable with runs recorded before coverage source tracking.
+    if step_name == "sim" and (configuration.get("testbench_coverage") or configuration.get("sim_coverage")):
+        record["coverage_sources"] = coverage_sources(workspace)
     return record
 
 
@@ -177,6 +181,13 @@ def _step_configuration(
             # Keep status readable. Execution reports the invalid manifest as a failed case.
             configuration["testbench_suite:error"] = str(error)
     return configuration
+
+
+def coverage_sources(workspace: dict[str, Any]) -> dict[str, str]:
+    """Bind source annotations to design inputs before simulation starts."""
+    sources = [Path(path).resolve() for path in rtl_files(workspace)]
+    headers = included_files(sources, incdirs(workspace))
+    return {str(path): _file_sha256(path) for path in [*sources, *headers]}
 
 
 def _resource_versions(parameters: dict[str, Any]) -> Any:
