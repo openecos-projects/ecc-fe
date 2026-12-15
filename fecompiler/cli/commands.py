@@ -1207,7 +1207,24 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         )
 
     records: list[dict[str, object]] = []
-    rtl = _rtl_settings(context)
+    settings = _doctor_settings(context)
+    rtl = settings if settings.get("frontend_design_kind") == "generic_rtl" else {}
+    library = settings.get("review_liberty") if command_input.step in (None, "", "review") else None
+    if library:
+        try:
+            path = resolve_config_path(settings, str(library))
+            if not path.is_file() or not path.stat().st_size:
+                raise ValueError(f"missing or empty Liberty file: {path}")
+        except (OSError, RuntimeError, ValueError) as error:
+            records.append({
+                "kind": "doctor_check", "check": "review.liberty", "required": True,
+                "status": "fail", "label": "Standard-cell library", "error": str(error),
+            })
+        else:
+            records.append({
+                "kind": "doctor_check", "check": "review.liberty", "required": True,
+                "status": "pass", "label": "Standard-cell library", "path": str(path),
+            })
     steps = _flow_step_names(context)
     plan = rtl.get("testbench_coverage_plan")
     if plan and command_input.step in (None, "", "sim"):
@@ -1261,6 +1278,11 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                     ("sby", "SymbiYosys", ("sby",), True),
                 )
     for check_id, label, candidates, required in relevant:
+        if library and check_id == "yosys":
+            from fecompiler.tools.review.yosys_env import _resolve_yosys
+
+            required = True
+            candidates = (_resolve_yosys(),)
         path = _find_executable(candidates)
         version = _tool_version(path, check_id) if path else None
         remediation_cmd, remediation = _doctor_remediation(check_id, path)
@@ -2131,7 +2153,7 @@ def _flow_step_names(context: CommandContext) -> tuple[str, ...]:
     return tuple(_FLOW_STEPS)
 
 
-def _rtl_settings(context: CommandContext) -> dict[str, object]:
+def _doctor_settings(context: CommandContext) -> dict[str, object]:
     for directory in (context.workspace_dir, context.template_dir):
         if not directory:
             continue
@@ -2139,8 +2161,6 @@ def _rtl_settings(context: CommandContext) -> dict[str, object]:
             parameters = read_json_object(Path(directory) / "home" / "parameters.json")
         except (OSError, TypeError, ValueError):
             continue
-        if str(parameters.get("frontend_design_kind", "")).strip() != "generic_rtl":
-            return {}
         if directory == context.template_dir:
             try:
                 parameters = next_run_parameters(parameters, load_project_config(context.config_dir))

@@ -55,6 +55,15 @@ PARAMETERS = (
         "Timing constraints (SDC) of the design; handed off with it, not read by the flow.",
     ),
     ParameterSchema(
+        "review.liberty",
+        "review_liberty",
+        "string",
+        "",
+        "review",
+        "Liberty standard-cell library for optional Yosys and ABC mapping and early area estimates.",
+        advanced=True,
+    ),
+    ParameterSchema(
         "review.sdc",
         "review_sdc",
         "string",

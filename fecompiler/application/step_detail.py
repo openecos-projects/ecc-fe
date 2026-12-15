@@ -473,6 +473,7 @@ def _build_frontend_review_payload(step: Any) -> dict[str, Any]:
         "yosys_precheck": data.get("yosys_precheck", data.get("structural_probe", {})),
         "clockcross": data.get("clockcross", {}),
         "rtl_buddy_cdc": data.get("rtl_buddy_cdc", {}),
+        **({"mapping": data["mapping"]} if "mapping" in data else {}),
         "profiles": data.get("profiles", []),
         "next_analyzers": data.get("next_analyzers", []),
         "delta": data.get("delta", {}),
@@ -905,6 +906,11 @@ def _build_review_source_artifacts(step: Any) -> list[dict[str, str]]:
         return []
 
     artifacts: list[dict[str, str]] = []
+    mapping = data.get("mapping")
+    if isinstance(mapping, dict):
+        for key, label in (("report", "Technology mapping"), ("netlist", "Mapped netlist"), ("log", "Mapping log")):
+            if item := _existing_path_item(mapping.get(key, ""), label):
+                artifacts.append(item)
     for source in raw_sources:
         if not isinstance(source, dict):
             continue

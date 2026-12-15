@@ -146,7 +146,7 @@ def _step_configuration(
     }
     # A setting that names files also depends on what is in them.
     for field in definition.config_files if definition is not None else ():
-        if field in {"testbench_suite", "testbench_coverage_plan"}:
+        if field in {"testbench_suite", "testbench_coverage_plan", "review_liberty"}:
             # A single path may itself start with a bracket.
             name = str(configuration.get(field) or "").strip()
             try:
@@ -237,7 +237,10 @@ def _path_identity(raw_path: str) -> dict[str, Any]:
 
 def _file_sha256(path: Path) -> str:
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        if not path.is_file():
+            return ""
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
     except OSError:
         return ""
 

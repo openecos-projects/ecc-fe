@@ -14,6 +14,8 @@ from fecompiler.allflow.profile import GENERIC_RTL
 from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, load_workspace
 from fecompiler.engine.flow import EngineFlow
+from fecompiler.engine.provenance import _step_configuration
+from fecompiler.tools.review.mapping import summarize
 from fecompiler.tools.review.structural_probe import run_structural_probe
 
 
@@ -140,8 +142,117 @@ def test_rtl_review_uses_design_scope_for_generic_rtl(tmp_path: Path, monkeypatc
     assert report["structural_probe"]["scope"] == "design"
     assert report["structural_probe"]["mode"] == "design_yosys_precheck"
     assert report["clockcross"]["status"] == "unavailable"
+    assert "mapping" not in report
     assert all(issue["ownership"] == "design" for issue in report["issues"])
     assert report["summary"]["actionable_issues"] == len(report["issues"])
+
+
+def _hierarchical_stats(kind="LAT", area=2):
+    # Top instantiates two branches, each with three leaves and one local gate.
+    return {
+        "creator": "Yosys",
+        "modules": {
+            "\\leaf": {
+                "num_cells": {"local_count": "1", "local_area": area},
+                "num_cells_by_type": {kind: {"local_count": "1", "local_area": area}},
+                "num_submodules_by_type": {},
+            },
+            "\\branch": {
+                "num_cells": {"local_count": "1", "local_area": "1.0"},
+                "num_cells_by_type": {"AND": {"local_count": "1", "local_area": "1.0"}},
+                "num_submodules_by_type": {"leaf": {"count": "3"}},
+            },
+            "\\demo": {
+                "num_cells": {"local_count": "0", "local_area": "0"},
+                "num_cells_by_type": {},
+                "num_submodules_by_type": {"branch": {"count": "2"}},
+            },
+        },
+        "design": {
+            "num_cells": {"count": "8", "area": 2 + 6 * area},
+            "sequential_area": {"area": "0"},
+            "num_cells_by_type": {
+                kind: {"count": "6", "area": 6 * area},
+                "AND": {"count": "2", "area": "2"},
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize("kind,reason", [
+    ("opaque", "blackbox"), ("$_TBUF_", "unmapped"), ("empty", "missing_area"),
+])
+def test_incomplete_mapping_withholds_totals(kind, reason):
+    result = summarize(_hierarchical_stats(kind, 0), "demo", {"opaque"}, {"AND"}, set())
+    assert result["status"] == "partial"
+    assert result["gaps"] == [{"module": "leaf", "type": kind, "count": 6, "reason": reason}]
+    assert result["known_area"] == 2
+    assert result["area"] is result["sequential_area"] is result["combinational_area"] is None
+    assert all(row["area_percent"] is None for row in result["modules"])
+
+
+def test_mapping_rejects_inconsistent_counts():
+    stats = _hierarchical_stats()
+    stats["design"]["num_cells"]["count"] = "7"
+    with pytest.raises(ValueError, match="inconsistent"):
+        summarize(stats, "demo", set(), {"AND", "LAT"}, {"LAT"})
+
+
+def test_review_maps_hierarchy_tracks_library_and_clears_failed_retry(tmp_path, monkeypatch):
+    rtl = tmp_path / "demo.v"
+    rtl.write_text("module demo #(parameter W=1)(input a, output y); assign y=a; endmodule\n")
+    library = tmp_path / "[typical] cells.lib"
+    library.write_text("library snapshot")
+    directory = tmp_path / "project"
+    create_workspace(CreateWorkspaceData(
+        directory=str(directory), frontend_design_kind=GENERIC_RTL,
+        parameters={"Design": "demo", "Top module": "demo", "review_liberty": str(library),
+                    "design_parameters": ["W=6"]},
+        rtl_list=[str(rtl)],
+    ))
+    workspace = load_workspace(str(directory))
+    engine = EngineFlow(workspace=workspace)
+    engine.create_step_workspaces()
+    _mock_successful_yosys_precheck(monkeypatch)
+
+    def fake_map(cmd, cwd):
+        assert (cwd / "cells.lib").read_text() == "library snapshot"
+        script = (cwd / "mapping.ys").read_text()
+        assert "-chparam W 6" in script
+        assert "tribuf\nsynth -noabc" in script
+        assert "abc -liberty cells.lib" in script
+        (cwd / "stats.json").write_text(json.dumps(_hierarchical_stats()))
+        (cwd / "blackboxes.txt").write_text("")
+        (cwd / "models.txt").write_text("AND\nLAT\n")
+        (cwd / "sequential.txt").write_text("LAT\n")
+        (cwd / "mapped.v").write_text("module demo(); endmodule\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="mapped", stderr="")
+
+    monkeypatch.setattr("fecompiler.tools.review.mapping.run_tool", as_run_tool(fake_map))
+    assert engine.run_step("prepare", rerun=True) == StateEnum.Success
+    assert engine.run_step("review", rerun=True) == StateEnum.Success
+    review = directory / "review_fe"
+    report = review / "report" / "mapping.json"
+    result = json.loads(report.read_text())
+    assert result["status"] == "complete"
+    assert result["area"] == 14 and result["sequential_area"] == 12 and result["combinational_area"] == 2
+    assert result["cells_by_type"] == {"LAT": 6, "AND": 2}
+    assert [(row["module"], row["instances"]) for row in result["modules"]] == [
+        ("leaf", 6), ("branch", 2), ("demo", 1),
+    ]
+    assert Path(result["netlist"]).exists()
+    metrics = json.loads((review / "analysis" / "qor_metrics.json").read_text())["metrics"]
+    assert any(item["id"] == "mapped_area" and item["value"] == 14 for item in metrics)
+    config = {"review_liberty": str(library)}
+    original = _step_configuration(workspace, config, "review")
+    assert original["review_liberty:content"][str(library)] == result["liberty_sha256"]
+    library.write_text("changed")
+    assert _step_configuration(workspace, config, "review") != original
+    library.unlink()
+    assert engine.run_step("review", rerun=True) == StateEnum.Incomplete
+    assert "file not found" in json.loads(report.read_text())["reason"]
+    assert not Path(result["netlist"]).exists()
+    assert not Path(result["log"]).exists()
 
 
 def test_rtl_review_continues_when_yosys_is_unavailable(tmp_path: Path, monkeypatch):

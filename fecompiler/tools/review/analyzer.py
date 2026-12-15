@@ -229,8 +229,14 @@ def finalize_review_report(
             "status": buddy_status, "reason": buddy.get("reason", ""),
             "advisories": len(buddy.get("violations", [])),
         }
+    mapping = report.get("mapping")
+    if mapping:
+        summary["mapping"] = {
+            key: mapping.get(key) for key in ("status", "reason", "cells", "area")
+        }
     if (
         actionable_counts["error"] or actionable_counts["warning"] or buddy.get("violations")
+        or (mapping and mapping["status"] != "complete")
         or constraints.get("status") == "needs_review"
     ):
         summary["status"] = "needs_attention"
