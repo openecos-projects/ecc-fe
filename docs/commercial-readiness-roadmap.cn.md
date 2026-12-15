@@ -195,6 +195,7 @@ P3.6 与 P8 分别验收。Icarus Verilog 14.0 开发版实测能观察到未初
 
 | 日期 | 编号与依据 | 本次结果 | 下一步 |
 | --- | --- | --- | --- |
+| 2026-12-15 | P3.5，[#143](https://github.com/openecos-projects/ecc-fe/pull/143)，`4805448` | 1,447 项测试通过。源码和 Linux 打包版均验证双时钟 FIFO 的 90% 放行、100% 阻止、历史合并、豁免、源码变更及原始数据损坏。浏览器确认源码标注。 | P3.6 验证四态仿真的漏复位与悬空输入。 |
 | 2026-12-15 | P3.4，[#142](https://github.com/openecos-projects/ecc-fe/pull/142)，`eb3631a` | 1,428 项测试通过。源码和 Linux 打包版各验收 5 个场景。种子 17、19 合计命中 3/3，漏测、失败用例命中、单例重跑和实例歧义均阻止正式交接。 | P3.5 用双时钟 FIFO 验收项目级覆盖率策略。 |
 | 2026-12-15 | P3.4、P3.6、P4.1、P4.2 独立实验及 [#140](https://github.com/openecos-projects/ecc-fe/pull/140) 基线复核 | 确认分箱漏采、报告门槛与交接的边界。四态仿真、工艺映射和等价性验证仅完成样例实验。 | 从 P3.4 双分箱用例开始。 |
 | 2026-12-15 盘点 | [#138](https://github.com/openecos-projects/ecc-fe/pull/138)、[#139](https://github.com/openecos-projects/ecc-fe/pull/139)、[#140](https://github.com/openecos-projects/ecc-fe/pull/140) | cocotb、并行回归、单项复现、多轮代码覆盖率与报告门槛已合入。 | 补充项目级覆盖率策略。 |
