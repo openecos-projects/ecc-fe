@@ -551,7 +551,7 @@ refuses them (`init_option_conflict`). A project created without a testbench
 gains the step when `testbench.top` is set later; like every parameter of a
 project, that applies to runs created afterwards.
 
-The step builds the design and the testbench into one program with
+By default the step builds the design and the testbench into one program with
 `verilator --binary --timing --trace`, with the testbench top as the top
 module, and runs it once in the step's `output/` directory. The run passes
 when all of these hold:
@@ -613,7 +613,18 @@ Names are unique across both arrays.
   `pass_pattern` and `fail_pattern`. Its `parameters` array overrides
   matching design settings for this testbench build only. Undeclared case
   parameters fail. Optional distinct `seeds` (1 through 2147483647) share a
-  build and get separate directories, `+verilator+seed+N` and `+seed=N`.
+  build and get separate directories. Verilator receives `+verilator+seed+N` and `+seed=N`.
+- An SV case with `"four_state":{"clock":"clk","signals":["dut.q"],"start_cycle":2,"cycles":2}`
+  uses `iverilog -g2012` and `vvp -N` on PATH. Seeds supply `+seed=N` to the
+  testbench. Use simple dotted names relative to the testbench top, a one-bit
+  clock and unique scalar or vector signals. Both cycle counts are positive
+  integers up to 2147483647. The first rising edge is cycle 1. Sampling starts
+  at `start_cycle` (default 1) on the subsequent falling edge of each cycle.
+  Keep signals stable at that edge. A separate monitor requests a VCD and
+  records the first X or Z in signal-list order with its cycle and vector
+  value. A pass requires the entire window to complete and the usual
+  exit and output checks to pass. Only Verilator cases use `testbench.extra_args`
+  and collect coverage. Full runs requesting coverage need a Verilator case.
 - A Python case such as
   `{"name":"fifo","cocotb":{"file":"checks.py","test":"order","waves":true},"seeds":[17,19]}`
   uses the external interpreter from `cocotb-config --python-bin` (cocotb 2.x
@@ -634,8 +645,8 @@ Names are unique across both arrays.
   `PASS` passes, including for tasks with an explicit `expect` setting.
 - All results contribute to the step verdict. The report adds `summary`
   counts and failed names. Each case records its log and available waves,
-  with the seed or formal status where applicable. Coverage combines the
-  simulations. Both simulations and formal jobs use `ECOS_FE_TIMEOUT_SIM_CASE`.
+  with the seed or formal status where applicable. Both simulations and
+  formal jobs use `ECOS_FE_TIMEOUT_SIM_CASE`.
 
 Suite simulations, individual seeds and formal jobs share one concurrency
 limit. Builds run serially. Each job has a private tool session and output
@@ -653,8 +664,9 @@ Default handoff rejects partial runs. Strict runs and runs with a required
 list also need the passing verdict and matching case report hash in `sim.rpt`.
 
 Strict SystemVerilog simulation requires a nonblank pass-pattern match in test output.
-Two Verilator JSON elaborations per build compare the design top with each
-instantiated DUT variant, including defaults. Unavailable evidence blocks
+Separate elaborations of the design and testbench compare the design top
+with each instantiated DUT variant, including defaults. Verilator supplies
+JSON and Icarus supplies VVP scope and parameter records. Unavailable evidence blocks
 success. Formal evidence comes from the resolved SBY options and prepared
 RTLIL model. Strict BMC and prove jobs require an assertion, cover jobs a
 cover goal. The SBY config controls the model and its assumptions.

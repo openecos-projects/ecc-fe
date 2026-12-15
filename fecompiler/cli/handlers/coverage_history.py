@@ -63,7 +63,7 @@ def _read_run(
         _check_cases(cases, policy, workspace)
     identity = _design_identity(sim, Path(workspace["parameters_path"]))
     saved = read_json_object(report / coverage.REPORT_NAME)
-    simulations = sum(case.get("kind") != "formal" for case in cases["cases"])
+    simulations = sum(case.get("kind") not in {"formal", "four_state"} for case in cases["cases"])
     if (
         not simulations or saved["status"] != "ok"
         or saved["cases_with_data"] != simulations or saved["cases"] != simulations

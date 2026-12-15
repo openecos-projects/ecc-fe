@@ -278,7 +278,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
                 "steps": steps,
                 "lint": _lint_conclusion(Path(context.workspace_dir)),
             },
-            "tools": _tools(steps, parameters),
+            "tools": _tools(steps, parameters, flow),
             "conventions": {
                 "frontend_defines": list(FRONTEND_DEFINES),
                 "default_timescale": FRONTEND_TIMESCALE,
@@ -444,10 +444,19 @@ def _lint_conclusion(workspace: Path) -> dict[str, Any] | None:
     }
 
 
-def _tools(steps: list[dict[str, Any]], parameters: dict[str, Any]) -> dict[str, Any]:
+def _tools(steps: list[dict[str, Any]], parameters: dict[str, Any], flow: dict) -> dict[str, Any]:
     from fecompiler.cli.commands import _tool_version
 
     used = {step["step"] for step in steps}
+    raw_steps = flow.get("steps")
+    for step in raw_steps if isinstance(raw_steps, list) else []:
+        if isinstance(step, dict) and step.get("name") == "sim":
+            provenance = step.get("provenance")
+            config = provenance.get("configuration") if isinstance(provenance, dict) else None
+            programs = config.get("testbench_suite:tools") if isinstance(config, dict) else None
+            allowed = ("verilator", "iverilog", "vvp", "cocotb-config", "yosys", "sby")
+            if isinstance(programs, list) and programs and all(name in allowed for name in programs):
+                parameters = {**parameters, "testbench_suite:tools": programs}
     names = dict.fromkeys(
         executable
         for definition in step_definitions()
