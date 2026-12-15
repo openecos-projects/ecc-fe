@@ -180,7 +180,7 @@ PARAMETERS = (
         "string",
         "",
         "sim",
-        "JSON file listing SystemVerilog, cocotb and SymbiYosys jobs.",
+        "JSON file listing SystemVerilog (Verilator or four_state Icarus), cocotb and SymbiYosys jobs.",
     ),
     ParameterSchema(
         "testbench.top",

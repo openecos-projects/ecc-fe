@@ -1,7 +1,7 @@
 """Simulate an RTL design with the user's own testbench.
 
-The testbench is SystemVerilog: Verilator builds it together with the design
-into one program (``--binary``) per configuration. Each simulation passes
+Verilator builds the default SystemVerilog cases. Four-state cases use
+Icarus Verilog and a clocked monitor. Each simulation passes
 when it exits with status 0, prints nothing that matches ``testbench.fail_pattern``
 and, when ``testbench.pass_pattern`` is set, prints something that matches it.
 """
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from fecompiler.data.workspace import WorkspaceStep
+from fecompiler.resources import tool_executable
 from fecompiler.tools.common.process import run_tool, stop_session, tool_timeout
 from fecompiler.tools.common.filelist import RTL_HEADER_SUFFIXES
 from fecompiler.tools.common.rtl_inputs import (
@@ -46,7 +47,7 @@ from fecompiler.tools.common.rtl_ownership import rtl_ownership_map, rtl_source_
 from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.fe.subflow import update_substep_ok
-from fecompiler.tools.verilator import cocotb_sim, coverage, functional, verification
+from fecompiler.tools.verilator import cocotb_sim, coverage, four_state, functional, verification
 from fecompiler.tools.verilator.command import verilator_cmd
 from fecompiler.tools.verilator.formal import run_formal
 from fecompiler.tools.verilator.parallel import _map_in_order
@@ -69,7 +70,7 @@ def _coverage_enabled(workspace: dict) -> bool:
     return config_text(workspace, "testbench_coverage").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def testbench_settings(workspace: dict[str, Any]) -> dict[str, Any]:
+def testbench_settings(workspace: dict[str, Any], *, icarus: bool = False) -> dict[str, Any]:
     """Return the validated ``testbench.*`` settings of *workspace*."""
     top = config_text(workspace, "testbench_top")
     if not _MODULE_NAME.fullmatch(top):
@@ -112,7 +113,7 @@ def testbench_settings(workspace: dict[str, Any]) -> dict[str, Any]:
             "testbench.files names only headers; name the file that defines the testbench"
         )
     applied, not_applied = split_parameter_overrides(
-        overrides, testbench_parameters(sources, top, defines(workspace))
+        overrides, testbench_parameters(sources, top, defines(workspace), icarus=icarus)
     )
     return {
         "top": top,
@@ -121,7 +122,7 @@ def testbench_settings(workspace: dict[str, Any]) -> dict[str, Any]:
         "sources": sources,
         "parameters": applied,
         "parameters_not_applied": not_applied,
-        "coverage": _coverage_enabled(workspace),
+        "coverage": not icarus and _coverage_enabled(workspace),
         "fail_pattern_is_default": fail_pattern_is_default,
         "plusargs": config_list(workspace, "testbench_plusargs"),
         "extra_args": config_list(workspace, "testbench_extra_args"),
@@ -130,11 +131,10 @@ def testbench_settings(workspace: dict[str, Any]) -> dict[str, Any]:
 
 
 def testbench_parameters(
-    sources: list[str], top: str, defines: list[str] | None = None
+    sources: list[str], top: str, defines: list[str] | None = None, *, icarus: bool = False,
 ) -> list[str]:
     """Return the parameters the testbench module *top* declares."""
-    # Verilator defines this one itself.
-    macros = macro_names(defines) | {"VERILATOR"}
+    macros = macro_names(defines) | ({"__ICARUS__"} if icarus else {"VERILATOR"})
     for path in module_definitions(sources, top, defined_macros=macros):
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")
@@ -220,7 +220,9 @@ def _sv_case_settings(workspace: dict[str, Any], entry: dict[str, Any]) -> dict[
     for item in entry.get("parameters", []):
         overrides[item.split("=", 1)[0]] = item
     params["design_parameters"] = list(overrides.values())
-    settings = testbench_settings(params)
+    settings = testbench_settings(params, icarus="four_state" in entry)
+    if "four_state" in entry:
+        settings["four_state"] = entry["four_state"]
     unused = [item for item in entry.get("parameters", []) if item not in settings["parameters"]]
     if unused:
         raise TestbenchSettingsError("unknown testbench parameter: " + ", ".join(unused))
@@ -315,6 +317,10 @@ class TestbenchSimStep(BaseStep):
                 goals = read_coverage_plan(resolve_config_path(workspace, plan_path))
             setting = "testbench.case"
             scheduled = verification.select_jobs(suite, selected)
+            if (not selected and (goals or _coverage_enabled(workspace))
+                    and suite["cases"] and all("four_state" in entry for entry in suite["cases"])):
+                setting = "testbench.suite"
+                raise ValueError("coverage collection needs at least one Verilator case")
         except (OSError, ValueError, RuntimeError) as error:
             cases.append(_settings_failure(setting, root / "selection.log", error))
             suite = {"cases": [], "formal": []}
@@ -354,7 +360,7 @@ class TestbenchSimStep(BaseStep):
                 if suite_path:
                     build.update(kind="simulation", top=settings["top"], compile_log=str(build_log))
                 settings["strict"] = strict
-                settings["goals"] = goals
+                settings["goals"] = [] if "four_state" in settings else goals
                 program = self._compile(step, workspace, settings, build, directory)
             builds.append((entry, directory, build, program, settings))
         errors = [case["failure"] for case in cases]
@@ -379,7 +385,9 @@ class TestbenchSimStep(BaseStep):
                     cwd = root / f"case-{len(cases)}"
                     cwd.mkdir()
                     if seed is not None:
-                        args = [*args, f"+verilator+seed+{seed}", f"+seed={seed}"]
+                        if "four_state" not in settings:
+                            args = [*args, f"+verilator+seed+{seed}"]
+                        args = [*args, f"+seed={seed}"]
                     case.update(log=str(cwd / "log.txt"), plusargs=args)
                 pending.append(_Job(
                     cwd, sessions / str(len(cases)), case, program, {**settings, "plusargs": args},
@@ -548,6 +556,12 @@ class TestbenchSimStep(BaseStep):
         case: dict[str, Any],
         output_dir: Path,
     ) -> Path | None:
+        case["design_parameters"] = {
+            "applied": settings["parameters"],
+            "not_applied": settings["parameters_not_applied"],
+        }
+        if "four_state" in settings:
+            return four_state.build(workspace, settings, case, output_dir, Path(step.log["dir"]))
         single = output_dir == Path(step.output["dir"])
         build_dir = (Path(step.directory) if single else output_dir) / "obj_dir"
         if build_dir.exists():
@@ -556,10 +570,6 @@ class TestbenchSimStep(BaseStep):
         program.unlink(missing_ok=True)
         # A testbench includes its own headers relative to where it is.
         testbench_dirs = list(dict.fromkeys(str(Path(path).parent) for path in settings["files"]))
-        case["design_parameters"] = {
-            "applied": settings["parameters"],
-            "not_applied": settings["parameters_not_applied"],
-        }
         base = [
             verilator_cmd(), "--timing", "--trace", "-Wno-fatal",
             *verilator_incdir_args(workspace),
@@ -644,9 +654,12 @@ class TestbenchSimStep(BaseStep):
         if settings["goals"]:
             case["assertions_requested"] = True
         launch_error = None
+        command = [str(program), *settings["plusargs"], *coverage_args]
+        if "four_state" in settings:
+            command = [tool_executable("vvp") or "vvp", "-N", *command]
         try:
             result = run_tool(
-                [str(program), *settings["plusargs"], *coverage_args],
+                command,
                 log_path=Path(case["log"]),
                 timeout=timeout,
                 session_dir=session_dir,
@@ -656,22 +669,33 @@ class TestbenchSimStep(BaseStep):
         except OSError as error:
             launch_error = f"%Error: failed to run {program}: {error}"
             returncode, output, timed_out = 127, launch_error, False
+        verdict_text = output
+        if "four_state" in settings:
+            verdict_text = "\n".join(
+                line for line in output.splitlines()
+                if not line.startswith("VCD info: dumpfile ")
+                and not re.fullmatch(r".+:\d+: \$finish called at \d+ \(.+\)", line)
+            )
         failure = judge_run(
             returncode,
-            output,
+            verdict_text,
             timed_out=timed_out,
             pass_pattern=settings["pass_pattern"],
             fail_pattern=settings["fail_pattern"],
             fail_pattern_is_default=settings["fail_pattern_is_default"],
         )
+        if "four_state" in settings and not timed_out and not launch_error:
+            sample_error = four_state.evidence(cwd, case)
+            if sample_error and (failure is None or sample_error["kind"] == "four_state"):
+                failure = sample_error
         if failure is None and settings["strict"]:
-            failure = verification.positive_evidence(output, settings["pass_pattern"])
+            failure = verification.positive_evidence(verdict_text, settings["pass_pattern"])
         if launch_error:
             failure = {"kind": "tool_error", "message": launch_error}
         # Say how the run was judged where the run output and `log` show it.
         if failure is not None:
             verdict = f"simulation failed: {failure['message']}"
-        elif settings["pass_pattern"] is None and settings["fail_pattern"] is None:
+        elif "four_state" not in settings and settings["pass_pattern"] is None and settings["fail_pattern"] is None:
             verdict = (
                 "simulation passed on its exit status alone; set testbench.pass_pattern "
                 "or testbench.fail_pattern to judge what the testbench prints"
@@ -698,6 +722,7 @@ class TestbenchSimStep(BaseStep):
         )
         case["judged_by"] = [
             "exit_status",
+            *(["four_state"] if "four_state" in settings else []),
             *(name for name in ("pass_pattern", "fail_pattern") if settings[name] is not None),
         ]
         if settings["fail_pattern"] is not None:

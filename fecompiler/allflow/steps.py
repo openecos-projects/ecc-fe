@@ -195,6 +195,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/verilator/testbench.py",
             "tools/common/verification_suite.py",
             "tools/verilator/formal.py",
+            "tools/verilator/four_state.py",
             "tools/verilator/verification.py",
             "tools/verilator/coverage.py",
             "tools/verilator/functional.py",

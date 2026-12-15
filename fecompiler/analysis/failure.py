@@ -276,6 +276,9 @@ def _sim_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str
                 random_seed=case.get("random_seed"),
                 results_xml=case.get("results_xml"),
                 evidence=_clip(failure.get("first_error")),
+                signal=failure.get("signal"),
+                cycle=failure.get("cycle"),
+                value=failure.get("value"),
                 log=str(case.get("log") or ""),
                 wave=str(failure.get("wave") or case.get("wave") or ""),
                 # It passed in the previous run of the same suite.
@@ -306,6 +309,8 @@ def _sim_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str
         advice.append("a case that needs more cycles or time has limits to raise (sim.* / ECOS_FE_TIMEOUT_SIM_CASE)")
     if kinds & {"difftest_mismatch", "bad_trap"}:
         advice.append("open the case log and its waveform at the first reported error")
+    if "four_state" in kinds:
+        advice.append("inspect the signal at the reported falling edge and trace its reset and drivers")
     if kinds & {"fail_pattern", "pass_pattern_missing"}:
         advice.append("the verdict comes from testbench.pass_pattern / testbench.fail_pattern; read the case log for what was printed")
 

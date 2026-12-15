@@ -1239,6 +1239,11 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                 if command_input.step == "sim":
                     skip.add("verilator")
                 relevant = tuple(item for item in relevant if item[0] not in skip)
+            if "iverilog" in programs:
+                relevant += (
+                    ("iverilog", "Icarus Verilog compiler", ("iverilog",), True),
+                    ("vvp", "Icarus Verilog runtime", ("vvp",), True),
+                )
             if "cocotb-config" in programs:
                 relevant += (("cocotb-config", "cocotb", ("cocotb-config",), True),)
                 for entry in suite["cases"]:
@@ -2294,6 +2299,8 @@ def _doctor_remediation(
         "rtl-buddy-cdc": "Set ECOS_RTL_BUDDY_CDC or add rtl-buddy-cdc to PATH.",
         "cocotb-config": "Add the bin directory of a cocotb 2.x environment to PATH.",
         "sby": "Add SymbiYosys and the solvers named in the .sby file to PATH.",
+        "iverilog": "Add the Icarus Verilog bin directory to PATH.",
+        "vvp": "Add the Icarus Verilog bin directory to PATH.",
         "cxx": "Install a host C++ compiler and ensure c++ is on PATH.",
         "make": "Install GNU Make and ensure make is on PATH.",
     }
@@ -2303,7 +2310,7 @@ def _doctor_remediation(
 def _tool_version(executable: str, name: str) -> str | None:
     try:
         result = subprocess.run(
-            [executable, "version" if name == "rtl-buddy-cdc" else "--version"],
+            [executable, {"rtl-buddy-cdc": "version", "iverilog": "-V", "vvp": "-V"}.get(name, "--version")],
             check=False,
             capture_output=True,
             text=True,

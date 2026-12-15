@@ -268,7 +268,7 @@ ecc-fe report export --format junit --run-id regression --output regression.xml
   和 `fail_pattern`，省略时沿用工程的对应设置。每组 `parameters` 只覆盖本组测试顶层的同名参数。
   不认识的测试参数会报错。设计的静态检查、交接和形式任务各自使用原有配置。
 - 每条 SystemVerilog 仿真配置编译一次，省略 `seeds` 就运行一次。种子范围是 1 到 2147483647，
-  同组内不能重复。比如 17 会传入 `+verilator+seed+17` 和 `+seed=17`，
+  同组内不能重复。比如 Verilator 用例的种子 17 会传入 `+verilator+seed+17` 和 `+seed=17`，
   前者控制仿真器的随机序列，后者可用 `$value$plusargs("seed=%d", seed)` 读取。
   使用 `seeds` 时请从 `plusargs` 移除已有的种子选项。
 - 形式验证通过 SymbiYosys（`sby`）运行。把它、Yosys 和配置中使用的求解器加入
@@ -286,6 +286,48 @@ ecc-fe report export --format junit --run-id regression --output regression.xml
   `wave` 指向其中第一份。重新执行会在 `output/` 生成新的独立目录，保留上次的文件。
 
 `sim.*` 用于 CPU 工程中的测试程序，`testbench.*` 用于 RTL 工程。
+
+### 用 Icarus 检查复位后的 X 和 Z
+
+把 Icarus Verilog 的 `iverilog` 和 `vvp` 加入 `PATH`。在 `verify.json` 里给需要四态检查的
+SystemVerilog 用例加上 `four_state`。例如，`tb.sv` 中的 `tb` 用 `clk` 驱动实例 `dut`，
+预期它的 `q` 在复位后每一位都为 0 或 1。测试台自行产生时钟、复位、激励，检查功能并输出 `PASS`。
+
+```json
+{
+  "cases": [{
+    "name": "reset",
+    "top": "tb",
+    "files": ["tb.sv"],
+    "pass_pattern": "^PASS$",
+    "four_state": {"clock": "clk", "signals": ["dut.q"], "start_cycle": 2, "cycles": 2}
+  }]
+}
+```
+
+在 RTL 工程根目录运行以下命令。
+
+```bash
+ecc-fe param set testbench.suite verify.json
+ecc-fe doctor --step sim
+ecc-fe run --run-id xcheck --set testbench.strict=true
+ecc-fe report failure --run-id xcheck
+```
+
+- `clock` 是一位时钟。`signals` 填相对测试顶层的信号名或点分层次路径，支持整根线和完整向量，
+  路径中只用普通标识符。用测试台中的别名观察位选、表达式或数组元素。
+- 从第 1 个上升沿开始计数，在对应的下降沿读取信号。`start_cycle` 默认为 1，`cycles` 必填，
+  两者均为 1 到 2147483647 的整数。上例检查第 2、3 个下降沿。让测试台在采样沿保持信号稳定，
+  等最后一次采样结束再调用 `$finish`。检查只覆盖指定采样点，脉冲和周期内的瞬态需另设断言。
+- 任一位出现未知值 X 或高阻态 Z 即失败，即使测试台打印 `PASS`。
+  第一次异常会记录在 `cases.json` 的 `failure.signal`、`cycle`、`value`。例如 `tb.dut.q = xxxx`
+  时检查复位是否生效，`z` 时检查驱动和端口连接。`report failure --json` 提供 `wave` 波形路径
+  和 `case_cmd` 重跑命令。提前结束且没有其他失败证据时标记 `unverified`。
+- 使用 `iverilog -g2012` 和 `vvp -N`。已验证参数化模块、时钟事件、非阻塞赋值、层次信号和
+  `$test$plusargs`。请使用 Icarus 支持的 SystemVerilog 子集。监测器会请求生成 `four-state.vcd`，
+  测试台自行调用 `$dumpfile` 时请核对实际波形文件和信号范围。种子以 `+seed=N` 传入，测试台负责读取并使用。
+- 普通 SystemVerilog 用例继续使用 Verilator。混跑时两类都参与结果判定，`testbench.extra_args`、
+  代码覆盖率和功能覆盖率采集只用于 Verilator。要求覆盖率时，完整回归至少要有一个 Verilator 用例。
 
 ### 用 cocotb 运行 Python 测试
 
@@ -373,8 +415,8 @@ ecc-fe report export --format junit --run-id debug19 --output debug19.xml
   删除清单中的种子 19 后，完整回归会列出 `NOT_RUN protocol[seed=19]` 并失败。
   清单里的其他用例也参与判定。
 - `testbench.strict` 默认关闭。打开后，SystemVerilog 测试平台还需要匹配非空成功文本，仅执行 `$finish` 会被拒绝。
-  每组编译前，Verilator 通过两次 `--json-only` 展开设计和测试平台，比较设计顶层与仿真中
-  各个被测模块变体的参数值，包括默认值和写死的覆盖值。结果在 `parameter_check`。
+  Verilator 通过两次 `--json-only` 展开设计和测试平台，Icarus 则读取分别编译生成的 VVP 文件。
+  两种方式都比较设计顶层与仿真中各个被测模块变体的参数值，包括默认值和写死的覆盖值。结果在 `parameter_check`。
   无法检查、未实例化设计或参数不符都会阻止通过。上例的 FIFO 若实际有两种位宽，
   请按位宽分开运行，各自配置对应的 `design.parameters` 和清单。
 - 形式任务的 `formal_evidence` 记录所选任务的模式和配置深度（未指定时为 `null`），

@@ -10,10 +10,11 @@ from typing import Any
 from fecompiler.tools.common.tool_config import design_parameter_overrides
 
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_SIGNAL = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*")
 BIN_PREFIX = "covergroup:"
 _FIELDS = {
     "cases": {"name", "top", "files", "parameters", "seeds", "plusargs", "cocotb",
-              "pass_pattern", "fail_pattern"},
+              "pass_pattern", "fail_pattern", "four_state"},
     "formal": {"name", "config", "task", "inputs"},
 }
 
@@ -35,7 +36,26 @@ def _strings(value: object, field: str) -> list[str]:
     return [item.strip() for item in value]
 
 
+def _validate_four_state(check: object) -> None:
+    if not isinstance(check, dict) or check.keys() - {"clock", "signals", "start_cycle", "cycles"}:
+        raise ValueError("four_state expects clock, signals, cycles and optional start_cycle")
+    clock = check.get("clock")
+    signals = _strings(check.get("signals"), "four_state.signals")
+    if not isinstance(clock, str) or not _SIGNAL.fullmatch(clock):
+        raise ValueError("four_state.clock must be a signal relative to the testbench top")
+    if not signals or not all(_SIGNAL.fullmatch(name) for name in signals) or len(signals) != len(set(signals)):
+        raise ValueError("four_state.signals must list unique signal paths relative to the testbench top")
+    check["signals"] = signals
+    check.setdefault("start_cycle", 1)
+    for key in ("start_cycle", "cycles"):
+        value = check.get(key)
+        if type(value) is not int or not 1 <= value <= 2147483647:
+            raise ValueError(f"four_state.{key} must be an integer from 1 to 2147483647")
+
+
 def _validate_case(case: dict[str, Any]) -> None:
+    if "four_state" in case:
+        _validate_four_state(case["four_state"])
     for key in ("top", "pass_pattern", "fail_pattern"):
         if key in case and not isinstance(case[key], str):
             raise ValueError(f"{key} must be a string")
@@ -146,7 +166,9 @@ def read_suite(path: Path) -> dict[str, list[dict[str, Any]]]:
 
 
 def suite_tools(suite: dict[str, list[dict[str, Any]]]) -> tuple[str, ...]:
-    tools = ("verilator",) if suite["cases"] else ()
+    tools = ("verilator",) if any("four_state" not in case for case in suite["cases"]) else ()
+    if any("four_state" in case for case in suite["cases"]):
+        tools = (*tools, "iverilog", "vvp")
     if any("cocotb" in case for case in suite["cases"]):
         tools = (*tools, "cocotb-config")
     return (*tools, "yosys", "sby") if suite["formal"] else tools

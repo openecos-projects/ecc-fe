@@ -16,7 +16,7 @@ from fecompiler.analysis.qor import write_step_qor
 from fecompiler.cli import main as cli_main
 from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.fe.builder import build_step, build_step_space
-from fecompiler.tools.verilator import cocotb_sim, formal, testbench, verification
+from fecompiler.tools.verilator import cocotb_sim, formal, four_state, testbench, verification
 from fecompiler.tools.verilator.sim import SimStep
 from fecompiler.tools.verilator.testbench import judge_run
 
@@ -649,6 +649,102 @@ def _suite(tmp_path, sources, manifest, **parameters):
     path = tmp_path / "verify.json"
     path.write_text(json.dumps(manifest), encoding="utf-8")
     return _workspace(tmp_path, sources, testbench_suite="../verify.json", **parameters)
+
+
+def test_four_state_simulation_tools(project, capsys):
+    case = {"name": "reset", "four_state": {"clock": "clk", "signals": ["dut.q"], "cycles": 3}}
+    manifest = project / "verify.json"
+    manifest.write_text(json.dumps({"cases": [case]}))
+    assert _call(capsys, "param", "set", "testbench.suite", "verify.json",
+                 "--project", str(project))[0] == 0
+    _, records = _call(capsys, "doctor", "--step", "sim", "--project", str(project))
+    checks = {record.get("check") for record in records if record.get("required")}
+    assert {"iverilog", "vvp"} <= checks
+    assert not {"cxx", "make", "verilator"} & checks
+    manifest.write_text(json.dumps({"cases": [case, {"name": "fast"}]}))
+    _, (sim,) = _call(capsys, "flow", "show", "sim", "--project", str(project))
+    assert set(sim["programs"]) == {"iverilog", "vvp", "verilator"}
+
+
+@pytest.mark.parametrize("invalid", [
+    {"clock": "clk)"}, {"signals": ["dut.q", "dut.q"]}, {"signals": []},
+    {"signals": ["q[0]"]}, {"cycles": True}, {"start_cycle": 0}, {"cycle": 2},
+])
+def test_four_state_invalid_window_rejected_before_build(tmp_path, sources, invalid):
+    settings = {"clock": "clk", "signals": ["dut.q"], "cycles": 2, **invalid}
+    workspace = _suite(tmp_path, sources, {"cases": [{"name": "reset", "four_state": settings}]})
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    case, = _report(step)["cases"]
+    assert case["failure"]["kind"] == "settings" and "four_state" in case["failure"]["message"]
+
+
+@pytest.mark.parametrize("result,status", [
+    ("complete", "passed"), ("2 0 0x11", "failed"), ("3 1 z", "failed"),
+    ("", "unverified"), ("2 0 01", "unverified"), ("1 0 x", "unverified"),
+    ("3 2 z", "unverified"), ("4 0 x", "unverified"),
+])
+def test_four_state_verdict_requires_sampling_even_when_tb_passes(
+    tmp_path, sources, monkeypatch, result, status,
+):
+    check = {"clock": "clk", "signals": ["dut.q", "floating"], "start_cycle": 2, "cycles": 2}
+    workspace = _suite(tmp_path, sources, {"cases": [
+        {"name": "reset", "four_state": check, "pass_pattern": "PASS", "seeds": [17, 19]},
+    ]}, testbench_strict=True)
+    workspace["top_module"] = "counter"
+    builds = []
+
+    def compile_case(command, **kwargs):
+        builds.append(command)
+        program = Path(command[command.index("-o") + 1])
+        program.write_text('S_1 .scope module, "dut" "counter" 1 1;\n')
+        return ToolResult(0, "")
+
+    def simulate(command, *, cwd, **kwargs):
+        assert command[1] == "-N" and command[3:] in (["+seed=17"], ["+seed=19"])
+        (cwd / "four-state.txt").write_text(result)
+        (cwd / "four-state.vcd").touch()
+        return ToolResult(0, "PASS\n")
+
+    monkeypatch.setattr(four_state, "run_tool", compile_case)
+    monkeypatch.setattr(testbench, "run_tool", simulate)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    first, second = _report(step)["cases"]
+    assert len(builds) == 2 and "tb_counter" in builds[0] and "counter" in builds[1]
+    assert first["wave"] != second["wave"]
+    assert first["status"] == second["status"] == status
+    assert first["kind"] == "four_state" and first["parameter_check"]["status"] == "matched"
+    assert SimStep().check_result(step) == (status == "passed")
+    if status == "failed":
+        cycle, index, value = result.split()
+        assert first["failure"]["signal"] == "tb_counter." + check["signals"][int(index)]
+        assert first["failure"]["value"] == value
+        assert first["failure"]["cycle"] == int(cycle)
+
+
+def test_four_state_strict_checks_all_dut_variants(tmp_path):
+    program = tmp_path / "test.vvp"
+    program.write_text(
+        'S_1 .scope module, "u1" "counter" 1 1;\n'
+        'P_1 .param/l "W" 0 3 1, +C4<01>;\n'
+        'P_2 .param/l "LOCAL" 1 3 2, +C4<00>;\n'
+        'S_2 .scope module, "u2" "counter" 1 2;\n'
+        'P_3 .param/l "W" 0 3 1, +C4<10>;\n'
+    )
+    assert four_state._variants(program, "counter") == [{"W": "+C4<01>"}, {"W": "+C4<10>"}]
+    with pytest.raises(ValueError, match="no elaborated"):
+        four_state._variants(program, "other")
+
+
+def test_four_state_only_cannot_supply_verilator_coverage(tmp_path, sources):
+    check = {"clock": "clk", "signals": ["q"], "cycles": 1}
+    workspace = _suite(tmp_path, sources, {"cases": [
+        {"name": "reset", "four_state": check},
+    ]}, testbench_coverage=True)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    assert "at least one Verilator" in _report(step)["cases"][0]["failure"]["message"]
 
 
 def test_suite_reuses_each_build_and_gates_every_seed(tmp_path, sources, monkeypatch):
