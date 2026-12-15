@@ -190,6 +190,7 @@ class ReportCoverageInput(CommandInput):
     limit: int = 20
     ownership: str | None = None
     merge_runs: tuple[str, ...] = ()
+    annotate: str | None = None
     gaps: bool = False
     min_line: float | None = None
     min_toggle: float | None = None

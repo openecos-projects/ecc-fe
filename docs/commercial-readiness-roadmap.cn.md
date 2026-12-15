@@ -2,7 +2,7 @@
 
 更新于 2026-12-15，历史能力基线为 [#140](https://github.com/openecos-projects/ecc-fe/pull/140) 合并后的 `550c947`。后续进展见更新记录。
 
-**下一项是 P3.5，把覆盖率要求接入项目交接策略，提供带源码版本校验的标注。** 随后做 P3.6 四态仿真，再进入 P4 工艺映射。每一批都用一个正常设计和一个已知错误验证工具的判断。
+**P3.5 已接入项目交接策略和源码标注。下一项是 P3.6 四态仿真。** 随后进入 P4 工艺映射。每一批都用一个正常设计和一个已知错误验证工具的判断。
 
 ## 总目标
 
@@ -42,7 +42,7 @@
 | 协议与形式验证 | 双时钟样例完成 7 次协议仿真和 8 个有界形式任务，6 类注入故障命中预期检查。 | 有界检查只覆盖给定深度。关键协议仍需审查假设、证明范围及场景可达性。 |
 | 严格回归与功能计划 | 必跑项、参数检查、失败复现、命名 `cover` 目标、Covergroup 基础分箱、最低命中次数和豁免记录。完整回归缺必需目标会使仿真失败。 | 扩大交叉覆盖和逐实例实测范围，补可审计的审批。 |
 | 并行回归与对比 | SystemVerilog、cocotb、形式任务可同跑。支持按种子重跑、用例差异、Lint 基线和 JUnit、SARIF 导出。 | 补跨提交趋势、稳定的用例身份与外部证据导入。 |
-| 代码覆盖率 | 同版设计按完整覆盖点合并，保留分支、实例和翻转方向。支持缺口定位、比例门槛及首轮与本轮退化检查。 | 代码覆盖率门槛由报告命令执行。P3.5 将项目策略接入交接。 |
+| 代码覆盖率 | 同版设计按完整覆盖点合并，保留分支、实例和翻转方向。支持源码着色、项目交接门槛及首轮与本轮退化检查。 | 复核不同工具版本的点位稳定性，区分配置分支与测试缺口。 |
 
 复查入口见 [CLI 指南](ecc-fe-cli.cn.md)、[交接格式](specification/handoff-manifest.md)、[静态回归](../test/cdc_regression.py)、[协议回归](../test/cdc_protocol_regression.py) 和 [覆盖率测试](../test/test_coverage.py)。
 
@@ -50,7 +50,7 @@
 
 - **#140** 的全量测试为 1,416 项通过。2→4 译码器两次仿真分别命中 4/5 和 3/5，合并为 5/5。本轮下降 20 个百分点，退化检查仍触发。源码、Linux 打包版和公开运行包均已验证这个案例。
 - **PicoRV32** 用能写出覆盖数据的 SoC 仿真外壳运行。快速用例与全部 35 个用例的行与分支覆盖率分别为 48.67% 和 63.96%，翻转覆盖率分别为 53.55% 和 74.92%。完整用例集全部通过，仍有 2,020 个覆盖点未命中。下一步先区分测试缺口、不可达逻辑和配置差异，再决定补测或豁免。
-- **双时钟 FIFO** 的三个功能目标均命中，行与分支为 34/37，翻转为 240/240。当前临时设置 `--min-line 100` 会使报告返回 1，同一运行仍可正常交接。下文以此验收 P3.5。100% 仅用来触发反向用例。
+- **双时钟 FIFO** 的三个功能目标均命中，行与分支为 34/37，翻转为 240/240。项目要求 90% 时通过，100% 时阻止正式交接。三个缺口位于 `bridge.sv` 第 22、31、74 行，均受故障注入参数 `FAULT` 控制。100% 仅用来触发反向用例。
 
 ### 历史前后端联调
 
@@ -79,7 +79,7 @@
 | 编号 | 状态 | 交付范围 | 验收条件 |
 | --- | --- | --- | --- |
 | P3.4 | 基础分箱已验收 | 将 SystemVerilog Covergroup 的分箱（按取值或场景分别计数）映射到现有功能计划。先做基础分箱，再核对交叉、忽略、非法、转换及逐实例覆盖。 | 同一测试同时采集命名 `cover` 与分箱。漏掉一个必需分箱应指出名称、实例和种子。未支持的语法或缺失的数据有明确诊断。 |
-| P3.5 | 已试验，下一项 | 输出带版本校验的源码标注，按设计范围展示未命中位置。把项目指定的覆盖率、必跑检查、退化和豁免规则接入 `handoff`。 | 下面的 FIFO 在项目门槛为 90% 时允许交接，100% 时阻止。过期、缺失、损坏、调试单例和未授权历史合并均无法满足严格策略。 |
+| P3.5 | 覆盖率与交接策略已验收 | 输出带版本校验的源码标注，按设计范围展示未命中位置。把项目指定的覆盖率、必跑检查、退化和豁免规则接入 `handoff`。 | 下面的 FIFO 在项目门槛为 90% 时允许交接，100% 时阻止。过期、缺失、损坏、调试单例和未授权历史合并均无法满足严格策略。 |
 | P3.6 | 已试验 | 保留 Verilator 快速回归，增加 Icarus Verilog 四态仿真，观察 0、1、未知值 X 和高阻态 Z。 | 正常复位后输出确定，漏复位和悬空输入能在预定周期检出。保留失败信号、波形和复现命令，列明支持的语言特性。 |
 
 #### P3.4 第一批任务
@@ -104,14 +104,31 @@ ecc-fe init "$demo_dir/bridge-demo" --kind rtl --top bridge --clock src_clk \
 ecc-fe run --project "$demo_dir/bridge-demo" --run-id full --set testbench.strict=true \
   --set testbench.pass_pattern=PROTOCOL_PASS --set testbench.coverage=true \
   --set "testbench.coverage_plan=$PWD/test/cdc_protocols/coverage.json"
-ecc-fe report coverage --project "$demo_dir/bridge-demo" --run-id full
+ecc-fe report coverage --project "$demo_dir/bridge-demo" --run-id full --annotate "$demo_dir/full.html"
 ecc-fe report coverage --project "$demo_dir/bridge-demo" --run-id full --gaps --min-line 100
 ecc-fe handoff --project "$demo_dir/bridge-demo" --run-id full
 ```
 
-`--min-line 100` 这一条预期返回 1。普通报告分别列出行 7/7 和分支 27/30，门槛按二者合计的 34/37 判定。最后一条检查正式交接。实现时由项目显式选择策略，临时报告参数只影响当次命令。多轮合并需声明可用的运行及兼容条件，单轮退化始终用独立结果判断。
+`--min-line 100` 这一条预期返回 1。行 7/7 和分支 27/30 合计 34/37，临时报告门槛只影响当次命令。最后一条按默认规则交接。接着在刚创建的示例工程中运行以下命令。
 
-原生 `verilator_coverage --annotate` 实验同时标注了设计和测试平台，并读取磁盘上的新源码。展示前要校验仿真时的文件内容和归属，历史源码无法确认时提示版本不匹配。参见 [覆盖率报告](../fecompiler/cli/handlers/coverage_history.py) 和 [交接检查](../fecompiler/cli/handlers/handoff.py)。
+```bash
+cat >> "$demo_dir/bridge-demo/ecc-fe.toml" <<'TOML'
+
+[handoff]
+min_line = 90
+min_toggle = 100
+require_strict = true
+required_cases = ["tb"]
+require_plan = true
+allow_waivers = false
+require_standalone = true
+TOML
+ecc-fe handoff --project "$demo_dir/bridge-demo" --run-id full
+```
+
+确认 `handoff/full/handoff.json` 的 `flow.status` 为 `complete`，在 `flow.handoff_policy` 查看要求和实测比例。把示例中的 `min_line` 改为 100，再执行最后一条命令，预期返回 1 并撤下这次运行的旧清单。加 `--allow-incomplete` 可导出标有 `incomplete` 的诊断清单。
+
+用浏览器打开 `full.html`，黄色行应为部分命中。标注先校验仿真时的源码和报告摘要，再显示设计范围内的计数。需要合并历史时，在项目中显式设置 `merge_runs`，首轮与本轮单独比较退化。把运行目录放在头文件搜索路径之外，避免生成的头文件改变比较指纹。参见 [覆盖率报告](../fecompiler/cli/handlers/coverage_history.py) 和 [交接检查](../fecompiler/cli/handlers/handoff.py)。
 
 ### P4　提前反馈功耗、性能与面积（PPA）
 
@@ -155,7 +172,8 @@ P3.6 与 P8 分别验收。Icarus Verilog 14.0 开发版实测能观察到未初
 
 - [ ] 为译码器、计数器和一款已适配 CPU 记录可复现的 RTL、测试、参数、工具版本与运行命令。三个样例各保留至少一个预期失败的输入。
 - [ ] 让 PR 自动运行快检，包括前端功能、交接格式和导入契约。耗时的 CPU 全量与 RTL 到 GDS 回归安排在夜间或发布前。现有 [ECC-FE 发布工作流](../.github/workflows/release-latest.yml) 可作为工具环境配置的参考。
-- [ ] P3.5 验证独立展开、必跑项、时钟或无时钟声明、设计与仿真参数、头文件及约束指纹。严格策略下主动跳过、无法确认、内容变动和参数冲突应逐项报告。旧工程沿用已记录的默认交接规则。
+- [x] P3.5 验证独立展开、必跑项、严格模式、功能计划与豁免、源码及引用头文件变动。旧工程默认沿用原交接规则。
+- [ ] P3.5 后续核对时钟或无时钟声明、设计与仿真参数及约束指纹。严格策略下主动跳过、无法确认、内容变动和参数冲突应逐项报告。
 - [ ] P3.5 与 P4.3 核对交接包的顶层、宏、文件、频率、时钟端口和 SDC 约束。对照 ECC 实际导入结果，记录未识别的约束及其影响。
 - [ ] P5.1 在 Studio 导入用户的测试平台、依赖和参数，与 CLI 核对用例、种子、结果、日志和复现命令。注入编译失败、超时和结果缺失，分别验收诊断。
 - [ ] P5.2 用合法和故意损坏的双时钟设计复核严格交接。P6.2 验证外部检查报告与 RTL、配置、工具版本、适用范围和审核记录的绑定。
@@ -177,6 +195,7 @@ P3.6 与 P8 分别验收。Icarus Verilog 14.0 开发版实测能观察到未初
 
 | 日期 | 编号与依据 | 本次结果 | 下一步 |
 | --- | --- | --- | --- |
+| 2026-12-15 | P3.5，[#143](https://github.com/openecos-projects/ecc-fe/pull/143)，`4805448` | 1,447 项测试通过。源码和 Linux 打包版均验证双时钟 FIFO 的 90% 放行、100% 阻止、历史合并、豁免、源码变更及原始数据损坏。浏览器确认源码标注。 | P3.6 验证四态仿真的漏复位与悬空输入。 |
 | 2026-12-15 | P3.4，[#142](https://github.com/openecos-projects/ecc-fe/pull/142)，`eb3631a` | 1,428 项测试通过。源码和 Linux 打包版各验收 5 个场景。种子 17、19 合计命中 3/3，漏测、失败用例命中、单例重跑和实例歧义均阻止正式交接。 | P3.5 用双时钟 FIFO 验收项目级覆盖率策略。 |
 | 2026-12-15 | P3.4、P3.6、P4.1、P4.2 独立实验及 [#140](https://github.com/openecos-projects/ecc-fe/pull/140) 基线复核 | 确认分箱漏采、报告门槛与交接的边界。四态仿真、工艺映射和等价性验证仅完成样例实验。 | 从 P3.4 双分箱用例开始。 |
 | 2026-12-15 盘点 | [#138](https://github.com/openecos-projects/ecc-fe/pull/138)、[#139](https://github.com/openecos-projects/ecc-fe/pull/139)、[#140](https://github.com/openecos-projects/ecc-fe/pull/140) | cocotb、并行回归、单项复现、多轮代码覆盖率与报告门槛已合入。 | 补充项目级覆盖率策略。 |

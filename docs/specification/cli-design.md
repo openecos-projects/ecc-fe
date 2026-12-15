@@ -987,6 +987,18 @@ gate or an explicitly required metric with no points. Exit 2 for invalid
 options, including duplicate runs or a regression check without a baseline.
 These checks apply to the report command. Functional goals are per simulation.
 
+`--annotate <new.html>` writes a standalone source listing for the selected
+design owners (`design`, `cpu`, `third_party`). The summary includes the
+`annotation` path even when a percentage gate fails. Each line shows hit and
+total counts for line plus branch points and for toggles. Colors describe
+all, some or none hit. An existing file is never replaced.
+
+Annotation and project coverage gates require recorded source and data hashes,
+current simulation provenance and matching report fingerprints for every run.
+Rerun older simulations to collect this evidence. Keep generated run directories
+outside RTL and include directories, since the comparison fingerprint includes
+potential headers under them. See [project handoff requirements](handoff-manifest.md#project-requirements).
+
 ### RTL Functional Coverage
 
 `testbench.coverage_plan` enables a simulation gate independent of code

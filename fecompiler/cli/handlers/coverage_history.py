@@ -8,17 +8,40 @@ import json
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from fecompiler.allflow.steps import step_directory
 from fecompiler.cli.core.inputs import ReportCoverageInput
 from fecompiler.cli.core.records import error_record, failure_record, normalize_state
 from fecompiler.cli.core.types import CommandContext, CommandResult
+from fecompiler.cli.handlers.coverage_html import write_annotation
 from fecompiler.cli.project.layout import is_valid_run_id, resolve_run_dir
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
+from fecompiler.data.step import StateEnum
+from fecompiler.engine.flow import stale_steps, step_output_fingerprint
+from fecompiler.tools.fe.builder import build_step
 from fecompiler.tools.verilator import coverage
 
 
-def _read_run(directory: str, owners: tuple[str, ...]) -> tuple[tuple, dict, dict]:
+def _verified_simulation(workspace: dict, steps: list[dict]) -> dict:
+    if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+        raise ValueError("invalid flow steps")
+    sim = next((step for step in steps if step.get("name") == "sim"), {})
+    provenance = sim.get("provenance")
+    if sim.get("state") != StateEnum.Success.value or not isinstance(provenance, dict):
+        raise ValueError("missing successful simulation evidence, rerun simulation")
+    stale = stale_steps(workspace, steps)
+    if stale:
+        raise ValueError(f"stale simulation: {stale[0][1]}")
+    step = build_step(workspace=workspace, step_name="sim", tool="verilator")
+    if step_output_fingerprint(step) != provenance.get("output_fingerprint"):
+        raise ValueError("simulation reports changed or lack hashes, rerun simulation")
+    return provenance
+
+
+def _read_run(
+    directory: str, owners: tuple[str, ...], *, verify: bool, policy: dict | None,
+) -> tuple[tuple, dict, dict, dict]:
     workspace = load_existing_workspace(directory)
     if workspace is None:
         raise ValueError("run not found")
@@ -31,6 +54,13 @@ def _read_run(directory: str, owners: tuple[str, ...]) -> tuple[tuple, dict, dic
     sim = step_directory(directory, "sim")
     report = sim / "report"
     cases = _passing_cases(report)
+    digests = {}
+    if verify:
+        digests = _verified_simulation(workspace, flow["steps"]).get("coverage_sources")
+        if not isinstance(digests, dict) or not digests or not all(digests.values()):
+            raise ValueError("missing coverage source hashes, rerun simulation")
+    if policy is not None:
+        _check_cases(cases, policy, workspace)
     identity = _design_identity(sim, Path(workspace["parameters_path"]))
     saved = read_json_object(report / coverage.REPORT_NAME)
     simulations = sum(case.get("kind") != "formal" for case in cases["cases"])
@@ -40,13 +70,45 @@ def _read_run(directory: str, owners: tuple[str, ...]) -> tuple[tuple, dict, dic
     ):
         raise ValueError("incomplete coverage data")
     brief = cases["coverage"]
+    if verify and not saved.get("data_sha256"):
+        raise ValueError("missing coverage data hash, rerun simulation")
     if (
         not isinstance(brief, dict) or brief["kinds"] != saved["kinds"]
         or brief.get("data_sha256") != saved.get("data_sha256")
     ):
         raise ValueError("coverage differs from the simulation results")
     sources, points = _read_points(sim, saved, owners)
-    return identity, sources, points
+    if verify and any(source not in digests for source in sources):
+        raise ValueError("coverage source outside the recorded RTL inputs")
+    return identity, sources, points, digests
+
+
+def _check_cases(cases: dict, policy: dict, workspace: dict) -> None:
+    if cases.get("kind") != "testbench" and not (
+        workspace.get("sim_build_all_programs") or workspace.get("sim_all_tests")
+    ):
+        raise ValueError("project requires the full CPU test suite")
+    names = {case["name"] for case in cases["cases"]}
+    missing = sorted(set(policy.get("required_cases", [])) - names)
+    if missing:
+        raise ValueError("required cases missing: " + ", ".join(missing))
+    if policy.get("require_strict") and cases.get("verification", {}).get("strict") is not True:
+        raise ValueError("project requires testbench.strict")
+    functional = cases.get("functional")
+    if policy.get("require_plan") and functional is None:
+        raise ValueError("project requires testbench.coverage_plan")
+    if functional is not None:
+        if functional["status"] != "passed":
+            raise ValueError("functional coverage plan incomplete")
+        if not policy.get("allow_waivers", True) and functional["waived"]:
+            raise ValueError("project disallows functional coverage waivers")
+
+
+def check_verification(workspace: dict, steps: list[dict], policy: dict) -> None:
+    """Check project verification requirements even without code coverage."""
+    _verified_simulation(workspace, steps)
+    cases = _passing_cases(step_directory(workspace["directory"], "sim") / "report")
+    _check_cases(cases, policy, workspace)
 
 
 def _passing_cases(report: Path) -> dict:
@@ -54,7 +116,9 @@ def _passing_cases(report: Path) -> dict:
     cases = json.loads(data)
     if not isinstance(cases, dict) or not isinstance(cases.get("cases"), list):
         raise ValueError("invalid simulation report")
-    if not all(isinstance(case, dict) and case.get("ok") is True for case in cases["cases"]):
+    if not cases["cases"] or not all(
+        isinstance(case, dict) and case.get("ok") is True for case in cases["cases"]
+    ):
         raise ValueError("simulation cases failed or incomplete")
     if cases.get("kind") == "testbench":
         verdict = read_json_object(report / "sim.rpt")
@@ -134,7 +198,9 @@ def _gate(options: ReportCoverageInput, combined: dict, trend: list[dict]) -> li
     return failures
 
 
-def coverage_history(options: ReportCoverageInput, context: CommandContext) -> CommandResult:
+def coverage_history(
+    options: ReportCoverageInput, context: CommandContext, *, policy: dict[str, Any] | None = None,
+) -> CommandResult:
     current = Path(context.workspace_dir).name
     names = (*options.merge_runs, current)
     if options.merge_runs and context.workspace_mode:
@@ -150,6 +216,9 @@ def coverage_history(options: ReportCoverageInput, context: CommandContext) -> C
         if threshold is not None and not 0 <= threshold <= 100:
             return CommandResult.err([error_record("invalid_coverage_threshold", reason="expected 0..100")], exit_code=2)
 
+    annotate = options.annotate is not None
+    if annotate and options.ownership is not None and options.ownership not in coverage.DESIGN_OWNERSHIPS:
+        return CommandResult.err([error_record("invalid_annotation_owner", ownership=options.ownership)], exit_code=2)
     owners = (options.ownership,) if options.ownership is not None else coverage.DESIGN_OWNERSHIPS
     merged: Counter[str] = Counter()
     trend: list[dict] = []
@@ -158,10 +227,12 @@ def coverage_history(options: ReportCoverageInput, context: CommandContext) -> C
             directory = context.workspace_dir
             if name != current:
                 directory, _ = resolve_run_dir(context.project_dir, name)
-            identity, sources, points = _read_run(directory, owners)
+            identity, sources, points, digests = _read_run(
+                directory, owners, verify=annotate or policy is not None, policy=policy,
+            )
             if not trend:
-                baseline = identity, sources
-            elif (identity, sources) != baseline or points.keys() != merged.keys():
+                baseline = identity, sources, digests
+            elif (identity, sources, digests) != baseline or points.keys() != merged.keys():
                 raise ValueError("incompatible RTL inputs, parameters, ownership or coverage points")
             metrics = _metrics(points, sources, owners)
             delta = {}
@@ -189,5 +260,12 @@ def coverage_history(options: ReportCoverageInput, context: CommandContext) -> C
         "combined": combined, "uncovered": sum(count == 0 for count in merged.values()),
         "shown": len(gaps), "failures": failures,
     }
+    if options.annotate is not None:
+        try:
+            summary["annotation"] = write_annotation(
+                Path(options.annotate).expanduser(), merged, digests, names, combined,
+            )
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            return CommandResult.err([failure_record("coverage_annotation_failed", error)])
     records = [summary, *trend, *gaps]
     return CommandResult.err(records) if failures else CommandResult.ok(records)

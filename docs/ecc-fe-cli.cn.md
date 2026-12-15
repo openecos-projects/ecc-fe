@@ -879,6 +879,48 @@ ecc-fe report coverage --merge-run first --run-id second --fail-on-regression
   编译附加参数、文件归属和覆盖点集合。源码版本变化、只重跑部分用例或数据缺失时，
   请用同一版设计重新运行完整仿真。合并结果只通过命令输出，各轮功能覆盖目标仍由原仿真判定。
 
+### 从覆盖报告定位到源码
+
+```bash
+ecc-fe report coverage --run-id full --gaps --annotate reports/full.html
+```
+
+用浏览器打开新生成的 HTML 文件。两列数字分别统计行与分支、翻转的命中点数和总点数。
+绿色表示该行全部命中，黄色表示只命中一部分，红色表示全部漏测，短横线表示没有对应的覆盖点。
+例如，同一行的两个分支只走到一个，即使翻转为 4/4，这一行仍标黄。报告只显示所选的设计源码，
+可以加 `--merge-run` 或用 `--ownership` 选择 `design`、`cpu`、`third_party`。
+
+输出路径必须是尚未使用的 `.html` 文件。仿真时记录 RTL 和可解析的引用头文件的内容摘要。
+标注前核对这些摘要、仿真结果和原始计数。旧运行缺少凭据时需要重跑仿真。合并多轮时把工程
+输出目录放在 RTL 和头文件搜索目录之外，避免生成的头文件改变输入指纹。
+
+### 项目级交接要求
+
+在项目 `ecc-fe.toml` 添加可选的 `[handoff]`。下面的数值用于双时钟 FIFO 示例。
+
+```toml
+[handoff]
+min_line = 90
+min_toggle = 100
+require_strict = true
+required_cases = ["tb"]
+require_plan = true
+allow_waivers = false
+require_standalone = true
+```
+
+- `ecc-fe handoff --run-id full` 每次读取当前规则，直接指定项目中的 `--workspace` 也会检查。
+  设置比例门槛前要先在仿真中采集代码覆盖率。临时报告选项只影响当次报告。
+- `require_strict` 要求 RTL 仿真启用 `testbench.strict`。必跑项写完整用例名，含种子时如
+  `fifo[seed=17]`。`require_plan` 要求功能覆盖计划通过，`allow_waivers=false` 拒绝带豁免的计划。
+  `require_standalone` 要求 Slang 成功独立展开交接设计，缺工具和 `--no-check` 都会阻止完整交接。
+- 默认只采用本轮。需要计入历史时在同一表里写 `merge_runs = ["base"]`，可按从早到晚列出多轮。
+  各轮都要满足用例和功能要求。加上 `fail_on_regression = true` 后，独立比较本轮与首轮的
+  行与分支、翻转覆盖率。任一指标下降都会阻止完整交接，即使合并比例达标。
+- `handoff.json` 的 `flow.handoff_policy` 记录要求和判定依据。检查失败时查看 `blockers`。
+  使用 `--allow-incomplete` 导出的诊断清单会标为 `incomplete`。使用清单前应检查本次命令成功
+  且 `flow.status` 为 `complete`。
+
 ### RTL 功能覆盖计划
 
 假设要验证 FIFO 满时再次写入。测试平台用参考队列记录已写入、尚未读出的数据。

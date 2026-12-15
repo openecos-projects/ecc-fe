@@ -580,6 +580,7 @@ def coverage(command_input: CommandInput, context: CommandContext) -> CommandRes
         return loaded
     if (
         command_input.merge_runs or command_input.gaps or command_input.fail_on_regression
+        or command_input.annotate is not None
         or command_input.min_line is not None or command_input.min_toggle is not None
     ):
         return coverage_history(command_input, context)

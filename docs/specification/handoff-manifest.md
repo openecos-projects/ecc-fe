@@ -69,6 +69,27 @@ own top. Inside the flow a CPU is only ever elaborated together with its
 harness; this is what shows that it also stands alone. It is `skipped` when
 slang is not installed or with `--no-check`.
 
+### Project requirements
+
+The optional `[handoff]` table in `ecc-fe.toml` is read at export time,
+including for a direct `--workspace` inside a project. Each setting is optional.
+
+| Setting | Meaning |
+| --- | --- |
+| `min_line`, `min_toggle` | Minimum percentage from 0 to 100 of measured design points. Line includes branches. A required metric with no points fails. |
+| `merge_runs` | Unique earlier run names, oldest first. By default only the current run contributes. All runs must pass the verification requirements and agree on design inputs, ownership and points. |
+| `fail_on_regression` | Require a baseline in `merge_runs` and reject any decrease in either metric from the first run to the current run alone. |
+| `required_cases` | Exact passing case names, including expanded seeds. |
+| `require_strict` | Require RTL verification with `testbench.strict`. |
+| `require_plan` | Require a passing functional coverage plan. |
+| `allow_waivers` | Set to false to reject waived functional goals. Defaults to true. |
+| `require_standalone` | Require successful standalone elaboration, including when the tool is missing or the caller requests `--no-check`. |
+
+A failed verification gate returns `handoff_not_ready` and retires an earlier
+manifest for this workspace at the selected destination. With
+`--allow-incomplete` the export records the blockers instead. Check the
+command result and `flow.status` before consuming the manifest.
+
 ## Schema (version 1)
 
 Top-level fields:
@@ -156,6 +177,7 @@ relative includes keep working.
 | `status` | `complete` or `incomplete`. |
 | `state` | The flow state as `ecc-fe status` reports it. |
 | `blockers` | Why it is incomplete: `step`, `reason`. |
+| `handoff_policy` | Optional project `requirements` and evaluated `evidence`. Coverage gates include the contributing runs, combined counts, individual trend and failures. Earlier blockers can leave evidence empty. |
 | `steps` | Per step: `step`, `tool`, `state`, `stale`, `stale_reason`, `quality`, `score`, `signature`, `input_fingerprint`, `finished_at`. |
 | `lint` | `status`, `errors`, `warnings`, `actionable_diagnostics`, `baseline_gate`, `new_warnings`; `null` without a lint result. |
 

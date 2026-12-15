@@ -1062,6 +1062,9 @@ def build_app() -> typer.Typer:
             typer.Option("--merge-run", help="Earlier project run, repeat oldest first. Current run comes last."),
         ] = None,
         gaps: Annotated[bool, typer.Option("--gaps", help="Locate uncovered design points")] = False,
+        annotate: Annotated[
+            str | None, typer.Option("--annotate", help="Write an annotated HTML source report to a new file")
+        ] = None,
         min_line: Annotated[
             float | None, typer.Option("--min-line", help="Minimum combined line and branch percent")
         ] = None,
@@ -1090,6 +1093,7 @@ def build_app() -> typer.Typer:
                 limit=limit,
                 ownership=ownership,
                 merge_runs=tuple(merge_run or ()),
+                annotate=annotate,
                 gaps=gaps,
                 min_line=min_line,
                 min_toggle=min_toggle,

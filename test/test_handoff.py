@@ -318,6 +318,41 @@ def test_no_check_skips_the_elaboration(project, tmp_path, monkeypatch, capsys) 
     assert not arguments.exists()
 
 
+@pytest.mark.parametrize("setting", [
+    "min_line=101", "min_toggle=nan", "min_line=true", "required_cases=['tb','tb']",
+    "require_standalone=1", "merge_runs=['../other']", "fail_on_regression=true", "min_lines=95",
+])
+def test_invalid_policy_cannot_silently_disable_handoff_checks(project, capsys, setting):
+    with (project / "ecc-fe.toml").open("a") as stream:
+        stream.write(f"\n[handoff]\n{setting}\n")
+    code, records = _call(capsys, "handoff", "--project", str(project), "--allow-incomplete")
+    assert code == 1 and records[0]["error"] == "invalid_project_config"
+
+
+@pytest.mark.parametrize("options", [[], ["--no-check"]])
+def test_project_requires_standalone_check_even_when_skipped(project, capsys, options):
+    with (project / "ecc-fe.toml").open("a") as stream:
+        stream.write("\n[handoff]\nrequire_standalone=true\n")
+    args = ["handoff", "--project", str(project), *options]
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[0]["error"] == "handoff_not_ready"
+    code, records = _call(capsys, *args, "--allow-incomplete")
+    assert code == 0 and records[0]["status"] == "incomplete"
+    flow = _manifest(project, "handoff", "default")["flow"]
+    assert "standalone elaboration required" in flow["blockers"][0]["reason"]
+
+
+def test_blocked_policy_preserves_other_runs_export(project, tmp_path, capsys):
+    other = tmp_path / "other"
+    previous = {"kind": HANDOFF_KIND, "source": {"workspace": str(tmp_path / "elsewhere")}}
+    path = _write(other / "handoff.json", json.dumps(previous))
+    with (project / "ecc-fe.toml").open("a") as stream:
+        stream.write("\n[handoff]\nmin_line=90\n")
+    code, records = _call(capsys, "handoff", "--project", str(project), "--output", str(other))
+    assert code == 1 and records[0]["error"] == "handoff_not_ready"
+    assert json.loads(path.read_text()) == previous
+
+
 # --- what is handed off -----------------------------------------------------
 
 

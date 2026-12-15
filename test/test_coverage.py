@@ -9,6 +9,9 @@ from pathlib import Path
 import pytest
 
 from fecompiler.cli import main as cli_main
+from fecompiler.cli.workspace_access import load_existing_workspace
+from fecompiler.engine.flow import step_output_fingerprint
+from fecompiler.engine.provenance import build_step_provenance
 from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.fe.builder import build_step, build_step_space
 from fecompiler.tools.verilator import coverage, functional, testbench
@@ -654,13 +657,24 @@ def history(tmp_path, capsys):
     assert cli_main.run(["init", str(project), "--json"]) == 0
     capsys.readouterr()
 
-    def save(name, hits, *, fingerprint="same", partial=False, legacy=False, instance="top.m"):
+    def save(
+        name, hits, *, fingerprint="same", partial=False, legacy=False, instance="top.m",
+        source=None, functional_report=None,
+    ):
         root = project / "runs" / name
-        assert cli_main.run(["init", "--workspace", str(root), "--json"]) == 0
-        capsys.readouterr()
+        if not root.exists():
+            assert cli_main.run(["init", "--workspace", str(root), "--json"]) == 0
+            capsys.readouterr()
         flow = root / "home/flow.json"
         flow.write_text(json.dumps({"steps": [{"name": "sim", "state": "Success"}]}))
-        (root / "home/parameters.json").write_text(json.dumps({"Top module": "m"}))
+        parameters = {"Top module": "m"}
+        if source:
+            filelist = root / "origin/input.f"
+            filelist.write_text(f"{source}\n")
+            parameters.update(
+                frontend_design_kind="generic_rtl", testbench_coverage=True, input_filelist=str(filelist),
+            )
+        (root / "home/parameters.json").write_text(json.dumps(parameters))
         sim = root / "sim_verilator"
         inputs = {"input_fingerprint": fingerprint}
         (sim / "analysis").mkdir(parents=True, exist_ok=True)
@@ -673,6 +687,8 @@ def history(tmp_path, capsys):
             _key("m.sv", "branch", "else", 8).replace("top.m", instance),
             _key("m.sv", "toggle", "q:0->1", 3),
         ]
+        if source:
+            keys = [key.replace("m.sv", str(source)) for key in keys]
         raw = {key: int(i in hits) for i, key in enumerate(keys)}
         raw[_key("tb.sv", "line", "test")] = 0
         raw[_key("soc.sv", "line", "fixture")] = 0
@@ -686,13 +702,24 @@ def history(tmp_path, capsys):
             del saved["data_sha256"]
             (report / "coverage.json").write_text(json.dumps(saved))
         cases = report / "cases.json"
-        cases.write_text(json.dumps({
+        results = {
             "kind": "testbench", "verification": {"partial": partial},
-            "cases": [{"ok": True}], "coverage": coverage.brief(saved, report),
-        }))
+            "cases": [{"ok": True, "name": "tb"}], "coverage": coverage.brief(saved, report),
+        }
+        if functional_report:
+            results["functional"] = functional_report
+        cases.write_text(json.dumps(results))
         (report / "sim.rpt").write_text(json.dumps({
             "sim": "pass", "cases_sha256": hashlib.sha256(cases.read_bytes()).hexdigest(),
         }))
+        if source:
+            workspace = load_existing_workspace(str(root))
+            step = build_step(workspace=workspace, step_name="sim", tool="verilator")
+            provenance = build_step_provenance(workspace, "sim", "verilator", None)
+            provenance["output_fingerprint"] = step_output_fingerprint(step)
+            flow.write_text(json.dumps({"steps": [{
+                "name": "sim", "tool": "verilator", "state": "Success", "provenance": provenance,
+            }]}))
         return sim
 
     def check(*args, code=0):
@@ -766,3 +793,103 @@ def test_history_rejects_missing_or_modified_points(history, legacy):
 def test_history_usage_errors(history, options):
     _, check = history
     assert check(*options, code=2)[0]["kind"] == "error"
+
+
+@pytest.fixture
+def annotated(history, tmp_path):
+    save, check = history
+    source = tmp_path / "m.sv"
+    source.write_text('module m;\n// <script>&\n`include "m.svh"\n' + "\n" * 4 + "endmodule\n")
+    (tmp_path / "m.svh").write_text("// header\n")
+    save("now", {0, 2}, source=source)
+    return source, save, check
+
+
+def test_annotate_counts_partial_branches_and_keeps_design_scope(annotated, tmp_path):
+    source, save, check = annotated
+    path = tmp_path / "out/index.html"
+    summary = check("--annotate", str(path), "--min-line", "100", code=1)[0]
+    assert summary["annotation"] == str(path)
+    html = path.read_text()
+    assert "tb.sv" not in html and "soc.sv" not in html
+    assert "&lt;script&gt;&amp;" in html
+    assert '<tr class="hit"><th>2</th>' in html
+    assert '<tr class="miss"><th>3</th>' in html
+    assert '<tr class="partial"><th>8</th><td>1/2</td>' in html
+    save("base", {1, 3}, source=source)
+    assert check("--merge-run", "base", "--annotate", str(path), code=1)[0]["error"] == "coverage_annotation_failed"
+    assert path.read_text() == html
+    merged = tmp_path / "all.html"
+    check("--merge-run", "base", "--annotate", str(merged))
+    assert '<tr class="hit"><th>8</th><td>2/2</td>' in merged.read_text()
+
+
+@pytest.mark.parametrize("file", [
+    "m.sv", "m.svh", "dut/runs/now/sim_verilator/report/coverage.json",
+    "dut/runs/now/sim_verilator/output/coverage.dat",
+])
+def test_annotation_rejects_changed_inputs_and_outputs(annotated, tmp_path, file):
+    _, _, check = annotated
+    data = tmp_path / file
+    data.write_bytes(data.read_bytes() + b"\n")
+    path = tmp_path / "changed.html"
+    assert check("--annotate", str(path), code=1)[0]["error"] == "invalid_coverage_run"
+    assert not path.exists()
+
+
+def test_annotation_requires_source_evidence_and_design_owner(history, tmp_path):
+    _, check = history
+    args = ["--annotate", str(tmp_path / "old.html")]
+    assert "rerun simulation" in check(*args, code=1)[0]["message"]
+    assert check(*args, "--ownership", "soc", code=2)[0]["error"] == "invalid_annotation_owner"
+
+
+def test_project_coverage_gates_current_and_explicit_history(annotated, tmp_path, capsys):
+    source, save, _ = annotated
+    save("base", {0, 1, 2, 3}, source=source)
+    project = tmp_path / "dut"
+    config = project / "ecc-fe.toml"
+    original = config.read_text()
+
+    def handoff(policy, code, *options, direct=False):
+        config.write_text(original + "\n[handoff]\n" + policy + "\n")
+        args = ["--workspace", str(project / "runs/now")] if direct else ["--project", str(project), "--run-id", "now"]
+        actual = cli_main.run(["handoff", *args, "--no-check", *options, "--json"])
+        records = json.loads(capsys.readouterr().out)["records"]
+        assert actual == code, records
+        return records[0]
+
+    limits = 'min_line=100\nmin_toggle=100\nrequired_cases=["tb"]'
+    for direct in (False, True):
+        error = handoff(limits, 1, direct=direct)
+        assert len(error["evidence"]["failures"]) == 2
+    history = limits + '\nmerge_runs=["base"]'
+    manifest = project / "handoff/now/handoff.json"
+    handoff(history, 0)
+    flow = json.loads(manifest.read_text())["flow"]
+    assert flow["status"] == "complete"
+    assert flow["handoff_policy"]["evidence"]["runs"] == ["base", "now"]
+    error = handoff(history + "\nfail_on_regression=true", 1)
+    assert "line regressed" in error["blockers"][0]["reason"]
+    assert not manifest.exists()
+    handoff(limits, 0, "--allow-incomplete")
+    assert json.loads(manifest.read_text())["flow"]["status"] == "incomplete"
+    for requirement, reason in [
+        ('required_cases=["forgotten"]', "forgotten"),
+        ("require_strict=true", "testbench.strict"),
+        ("require_plan=true", "testbench.coverage_plan"),
+    ]:
+        assert reason in handoff(requirement, 1)["blockers"][0]["reason"]
+    save("base", {0, 1, 2, 3}, source=source, partial=True)
+    assert "full passing" in handoff(history, 1)["blockers"][0]["reason"]
+
+
+def test_waiver_policy_applies_even_without_a_code_threshold(annotated, tmp_path, capsys):
+    source, save, _ = annotated
+    save("now", {0}, source=source, functional_report={"status": "passed", "waived": 1})
+    project = tmp_path / "dut"
+    with (project / "ecc-fe.toml").open("a") as stream:
+        stream.write("\n[handoff]\nrequire_plan=true\nallow_waivers=false\n")
+    assert cli_main.run(["handoff", "--project", str(project), "--run-id", "now", "--json"]) == 1
+    error = json.loads(capsys.readouterr().out)["records"][0]
+    assert "disallows functional coverage waivers" in error["blockers"][0]["reason"]

@@ -4,7 +4,7 @@ import json
 import math
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,7 @@ _CONFIG_KEYS = {
     "flow",
     "defaults",
     "params",
+    "handoff",
 }
 
 
@@ -56,6 +57,7 @@ class ProjectConfig:
     flow: dict[str, object]
     defaults: dict[str, object]
     overrides: dict[str, object]
+    handoff: dict[str, Any] = field(default_factory=dict)
 
     @property
     def run_id(self) -> str:
@@ -99,10 +101,35 @@ def load_project_config(directory: str) -> ProjectConfig | None:
     # Use the schema default for this switch and retain explicit [params] values.
     defaults["review.rtl_buddy_cdc"] = DEFAULT_RTL_BUDDY_CDC
     overrides = _validated_parameter_table(raw, "params", path)
-    config = ProjectConfig(path, design, frontend, flow, defaults, overrides)
+    handoff = _table(raw, "handoff", path)
+    _validate_handoff(handoff)
+    config = ProjectConfig(path, design, frontend, flow, defaults, overrides, handoff)
     if flow:
         config.run_id
     return config
+
+
+def _validate_handoff(policy: dict[str, Any]) -> None:
+    for key, value in policy.items():
+        if key in {"min_line", "min_toggle"}:
+            if type(value) not in (int, float) or not 0 <= value <= 100:
+                raise ProjectConfigError(f"handoff.{key} must be a percentage from 0 to 100")
+        elif key in {"require_strict", "require_plan", "allow_waivers", "require_standalone", "fail_on_regression"}:
+            if not isinstance(value, bool):
+                raise ProjectConfigError(f"handoff.{key} must be boolean")
+        elif key in {"merge_runs", "required_cases"}:
+            if (
+                not isinstance(value, list)
+                or not all(isinstance(item, str) and item and item.strip() == item for item in value)
+                or len(value) != len(set(value))
+            ):
+                raise ProjectConfigError(f"handoff.{key} must list unique non-empty names")
+            if key == "merge_runs" and not all(is_valid_run_id(item) for item in value):
+                raise ProjectConfigError("invalid handoff.merge_runs run name")
+        else:
+            raise ProjectConfigError(f"unknown handoff setting: {key}")
+    if policy.get("fail_on_regression") and not policy.get("merge_runs"):
+        raise ProjectConfigError("handoff.fail_on_regression requires handoff.merge_runs")
 
 
 def _validated_parameter_table(
