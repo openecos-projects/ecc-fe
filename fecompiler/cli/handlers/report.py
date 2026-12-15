@@ -10,6 +10,7 @@ from pathlib import Path
 from fecompiler.allflow.steps import step_directory, step_names
 from fecompiler.analysis.ci_export import exported_diagnostics, junit_xml, sarif_log
 from fecompiler.analysis.failure import FAILED_STATES, diagnose
+from fecompiler.cli.handlers.coverage_history import coverage_history
 from fecompiler.cli.core.inputs import (
     CommandInput,
     ReportCompareInput,
@@ -577,6 +578,11 @@ def coverage(command_input: CommandInput, context: CommandContext) -> CommandRes
     loaded = _load_workspace(context.workspace_dir)
     if isinstance(loaded, CommandResult):
         return loaded
+    if (
+        command_input.merge_runs or command_input.gaps or command_input.fail_on_regression
+        or command_input.min_line is not None or command_input.min_toggle is not None
+    ):
+        return coverage_history(command_input, context)
     path = _report_directory(Path(context.workspace_dir), "sim") / COVERAGE_REPORT
     try:
         goals = []

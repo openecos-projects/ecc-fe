@@ -15,6 +15,7 @@ count is above zero. The merged file is written in the same format, so
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -34,28 +35,41 @@ _POINT = re.compile(r"^C '(.*)' (\d+)\s*$")
 Points = dict[str, int]
 
 
-def read_points(path: str | Path) -> Points:
+def read_points(path: str | Path, *, expected_sha256: str | None = None) -> Points:
     """Return the points of one coverage data file; a missing file has none."""
     points: Points = {}
+    digest = hashlib.sha256()
     try:
-        with open(path, encoding="utf-8", errors="replace") as stream:
+        with open(path, "rb") as stream:
             for line in stream:
-                match = _POINT.match(line)
+                if expected_sha256 is not None:
+                    digest.update(line)
+                match = _POINT.match(line.decode("utf-8", errors="replace"))
                 if match is not None:
                     key = match.group(1)
                     points[key] = points.get(key, 0) + int(match.group(2))
     except OSError:
         return {}
+    if expected_sha256 is not None and digest.hexdigest() != expected_sha256:
+        raise ValueError("coverage data changed since simulation")
     return points
 
 
 def merge_points(files: Iterable[str | Path]) -> Points:
     """Add up the counts of the points of several coverage data files."""
+    return _merge_cases(files)[0]
+
+
+def _merge_cases(files: Iterable[str | Path]) -> tuple[Points, int]:
     merged: Points = {}
+    cases_with_data = 0
     for path in files:
-        for key, count in read_points(path).items():
+        points = read_points(path)
+        if points:
+            cases_with_data += 1
+        for key, count in points.items():
             merged[key] = merged.get(key, 0) + count
-    return merged
+    return merged, cases_with_data
 
 
 def write_points(path: str | Path, points: Mapping[str, int]) -> None:
@@ -139,7 +153,9 @@ def summarise(
 DESIGN_OWNERSHIPS = ("cpu", "design", "third_party")
 
 
-def design_coverage(report: Mapping[str, Any]) -> dict[str, dict[str, Any]] | None:
+def design_coverage(
+    report: Mapping[str, Any], *, ownerships: Iterable[str] = DESIGN_OWNERSHIPS,
+) -> dict[str, dict[str, Any]] | None:
     """Return line and toggle coverage of the design under test, or ``None``.
 
     ``line`` adds up Verilator's line and branch points, which are both its
@@ -152,7 +168,7 @@ def design_coverage(report: Mapping[str, Any]) -> dict[str, dict[str, Any]] | No
     if not isinstance(owners, Mapping):
         return None
     totals = {"line": [0, 0], "toggle": [0, 0]}
-    for owner in DESIGN_OWNERSHIPS:
+    for owner in ownerships:
         kinds = owners.get(owner)
         if not isinstance(kinds, Mapping):
             continue
@@ -195,7 +211,7 @@ def write_report(
     some size writes megabytes per case, and the merged file holds the sum.
     """
     present = [str(path) for path in data_files if Path(path).is_file()]
-    points = merge_points(present)
+    points, cases_with_data = _merge_cases(present)
     for path in present:
         if Path(path) != merged_path:
             Path(path).unlink(missing_ok=True)
@@ -203,13 +219,15 @@ def write_report(
         "schema_version": REPORT_SCHEMA_VERSION,
         "status": "ok" if points else "empty",
         "cases": cases,
-        "cases_with_data": len(present),
+        "cases_with_data": cases_with_data,
         "data": str(merged_path) if points else "",
         **summarise(points, ownership_of=ownership_of, exclude=exclude),
     }
     if points:
         merged_path.parent.mkdir(parents=True, exist_ok=True)
         write_points(merged_path, points)
+        with merged_path.open("rb") as stream:
+            report["data_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
     else:
         report["reason"] = "the simulation wrote no coverage data"
     _write_json(report_dir / REPORT_NAME, report)
@@ -241,6 +259,8 @@ def brief(report: Mapping[str, Any], report_dir: Path) -> dict[str, Any]:
         summary["reason"] = report["reason"]
     if report.get("data"):
         summary["data"] = report["data"]
+    if report.get("data_sha256"):
+        summary["data_sha256"] = report["data_sha256"]
     return summary
 
 

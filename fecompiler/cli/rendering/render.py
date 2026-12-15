@@ -155,6 +155,19 @@ def _failure_line(record: dict[str, object]) -> str:
 
 
 def _coverage_line(record: dict[str, object]) -> str:
+    if record.get("kind") == "coverage_gap":
+        return (
+            f"{record['file']}:{record['line']}:{record['column']}  {record['type']}"
+            f"  {record['instance']}  {record['point']}"
+        )
+    if record.get("kind") == "coverage_run":
+        values = []
+        for name in ("line", "toggle"):
+            percent = record[name]["percent"]
+            delta = record["delta_pp"][name]
+            change = f" ({delta:+.2f} pp)" if delta is not None else ""
+            values.append(f"{name} {percent}%{change}" if percent is not None else f"{name} -")
+        return f"{record['run']}  " + "  ".join(values)
     if record.get("kind") == "functional_coverage":
         return (
             f"Functional coverage {record['status']}  {record['met']}/{record['required']} goals met"

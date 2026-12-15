@@ -189,6 +189,11 @@ class HandoffInput(CommandInput):
 class ReportCoverageInput(CommandInput):
     limit: int = 20
     ownership: str | None = None
+    merge_runs: tuple[str, ...] = ()
+    gaps: bool = False
+    min_line: float | None = None
+    min_toggle: float | None = None
+    fail_on_regression: bool = False
 
 
 @dataclass(frozen=True, slots=True)

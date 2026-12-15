@@ -1057,8 +1057,22 @@ def build_app() -> typer.Typer:
                 "--ownership", help="Only the files of one owner, e.g. cpu or design"
             ),
         ] = None,
+        merge_run: Annotated[
+            list[str] | None,
+            typer.Option("--merge-run", help="Earlier project run, repeat oldest first. Current run comes last."),
+        ] = None,
+        gaps: Annotated[bool, typer.Option("--gaps", help="Locate uncovered design points")] = False,
+        min_line: Annotated[
+            float | None, typer.Option("--min-line", help="Minimum combined line and branch percent")
+        ] = None,
+        min_toggle: Annotated[
+            float | None, typer.Option("--min-toggle", help="Minimum combined toggle percent")
+        ] = None,
+        fail_on_regression: Annotated[
+            bool, typer.Option("--fail-on-regression", help="Fail if current coverage falls below the first run")
+        ] = False,
         limit: Annotated[
-            int, typer.Option("--limit", help="How many files and goals to list per section, gaps first")
+            int, typer.Option("--limit", help="Maximum files, goals or uncovered points per section")
         ] = 20,
         json_output: JsonOption = False,
         jsonl: JsonlOption = False,
@@ -1075,6 +1089,11 @@ def build_app() -> typer.Typer:
                 run_id=run_id,
                 limit=limit,
                 ownership=ownership,
+                merge_runs=tuple(merge_run or ()),
+                gaps=gaps,
+                min_line=min_line,
+                min_toggle=min_toggle,
+                fail_on_regression=fail_on_regression,
             ),
             report_handlers.coverage,
         )

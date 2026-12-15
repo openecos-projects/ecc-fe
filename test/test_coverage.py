@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -146,7 +147,17 @@ def test_report_merges_the_cases_and_keeps_the_merged_data(tmp_path) -> None:
         "report": str(tmp_path / "report" / "coverage.json"),
         "kinds": report["kinds"],
         "data": str(tmp_path / "out" / "coverage.dat"),
+        "data_sha256": hashlib.sha256(Path(report["data"]).read_bytes()).hexdigest(),
     }
+
+
+def test_empty_case_data_does_not_count_towards_complete_coverage(tmp_path):
+    good = _data(tmp_path / "good.dat", {_key("m.sv", "line", "if"): 1})
+    empty = _data(tmp_path / "empty.dat", {})
+    report = coverage.write_report(
+        [good, empty], cases=2, report_dir=tmp_path, merged_path=tmp_path / "merged.dat",
+    )
+    assert report["cases_with_data"] == 1
 
 
 def test_a_run_that_wrote_no_data_is_reported_as_empty(tmp_path) -> None:
@@ -533,3 +544,126 @@ def test_report_coverage_text_is_one_line_per_file(workspace, capsys) -> None:
     assert capsys.readouterr().out.splitlines()[-1] == (
         "  line 25.0% (5/20)  toggle 3.3% (1/30)  /soc/uart.v  [soc]"
     )
+
+
+# --- coverage across project runs ------------------------------------------
+
+
+@pytest.fixture
+def history(tmp_path, capsys):
+    project = tmp_path / "dut"
+    assert cli_main.run(["init", str(project), "--json"]) == 0
+    capsys.readouterr()
+
+    def save(name, hits, *, fingerprint="same", partial=False, legacy=False, instance="top.m"):
+        root = project / "runs" / name
+        assert cli_main.run(["init", "--workspace", str(root), "--json"]) == 0
+        capsys.readouterr()
+        flow = root / "home/flow.json"
+        flow.write_text(json.dumps({"steps": [{"name": "sim", "state": "Success"}]}))
+        (root / "home/parameters.json").write_text(json.dumps({"Top module": "m"}))
+        sim = root / "sim_verilator"
+        inputs = {"input_fingerprint": fingerprint}
+        (sim / "analysis").mkdir(parents=True, exist_ok=True)
+        (sim / "analysis/qor_summary.json").write_text(json.dumps({
+            "context": {"comparison": {"inputs": inputs}},
+        }))
+        keys = [
+            _key("m.sv", "line", "block", 2),
+            _key("m.sv", "branch", "then", 8),
+            _key("m.sv", "branch", "else", 8).replace("top.m", instance),
+            _key("m.sv", "toggle", "q:0->1", 3),
+        ]
+        raw = {key: int(i in hits) for i, key in enumerate(keys)}
+        raw[_key("tb.sv", "line", "test")] = 0
+        raw[_key("soc.sv", "line", "fixture")] = 0
+        report = sim / "report"
+        saved = coverage.write_report(
+            [_data(sim / "one.dat", raw)], cases=1, report_dir=report,
+            merged_path=sim / "output/coverage.dat", exclude=["tb.sv"],
+            ownership_of=lambda path: "soc" if path == "soc.sv" else "design",
+        )
+        if legacy:
+            del saved["data_sha256"]
+            (report / "coverage.json").write_text(json.dumps(saved))
+        cases = report / "cases.json"
+        cases.write_text(json.dumps({
+            "kind": "testbench", "verification": {"partial": partial},
+            "cases": [{"ok": True}], "coverage": coverage.brief(saved, report),
+        }))
+        (report / "sim.rpt").write_text(json.dumps({
+            "sim": "pass", "cases_sha256": hashlib.sha256(cases.read_bytes()).hexdigest(),
+        }))
+        return sim
+
+    def check(*args, code=0):
+        actual = cli_main.run([
+            "report", "coverage", "--project", str(project), "--run-id", "now", *args, "--json",
+        ])
+        result = json.loads(capsys.readouterr().out)["records"]
+        assert actual == code, result
+        return result
+
+    save("now", {0, 2})
+    return save, check
+
+
+def test_history_keeps_single_run_deltas_and_combines_unique_points(history):
+    save, check = history
+    first = save("base", {0, 1, 3}, legacy=True)
+    save("middle", {0, 1, 2})
+    path = first / "output/coverage.dat"
+    before = path.read_bytes()
+    args = ["--merge-run", "base", "--merge-run", "middle", "--gaps"]
+    summary, base, middle, now = check(*args, "--min-line", "100", "--min-toggle", "100")
+    assert summary["combined"] == {"line": _numbers(3, 3), "toggle": _numbers(1, 1)}
+    assert summary["uncovered"] == 0
+    assert base["delta_pp"]["line"] is None
+    assert middle["delta_pp"] == {"line": 33.33, "toggle": -100.0}
+    assert now["delta_pp"]["line"] == -33.33
+    failed = check(*args, "--fail-on-regression", code=1)[0]
+    assert failed["failures"] == ["toggle regressed from base to now"]
+    assert path.read_bytes() == before
+
+
+def test_history_threshold_uses_exact_fraction_and_gaps_keep_point_identity(history):
+    _, check = history
+    summary, now, gap = check("--gaps", "--min-line", "66.67", "--limit", "1", code=1)
+    assert summary["uncovered"] == 2 and summary["shown"] == 1
+    assert now["line"] == _numbers(2, 3)
+    assert gap == {
+        "kind": "coverage_gap", "file": "m.sv", "line": 8, "column": 1,
+        "type": "branch", "instance": "top.m", "point": "then",
+    }
+    assert check("--min-line", "66.66", "--gaps", "--limit", "0")[0]["shown"] == 0
+    assert check("--ownership", "soc", "--gaps")[-1]["file"] == "soc.sv"
+    assert check("--ownership", "soc", "--min-toggle", "0", code=1)[0]["failures"]
+
+
+@pytest.mark.parametrize("change", [
+    {"fingerprint": "old"}, {"instance": "other"}, {"partial": True},
+])
+def test_history_rejects_incompatible_or_partial_runs(history, change):
+    save, check = history
+    save("base", {0, 2}, **change)
+    error, = check("--merge-run", "base", code=1)
+    assert error["error"] == "invalid_coverage_run"
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_history_rejects_missing_or_modified_points(history, legacy):
+    save, check = history
+    root = save("base", {1}, legacy=legacy)
+    path = root / "output/coverage.dat"
+    path.write_bytes(b"" if legacy else path.read_bytes().replace(b"then", b"elsewhere"))
+    error, = check("--merge-run", "base", code=1)
+    assert error["error"] == "invalid_coverage_run" and error["run"] == "base"
+
+
+@pytest.mark.parametrize("options", [
+    ["--merge-run", "now"], ["--merge-run", "../secret"], ["--fail-on-regression"],
+    ["--min-line", "nan"], ["--min-toggle", "101"], ["--min-line", "-1"],
+])
+def test_history_usage_errors(history, options):
+    _, check = history
+    assert check(*options, code=2)[0]["kind"] == "error"
