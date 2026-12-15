@@ -83,6 +83,7 @@ def _plural(count: int, noun: str) -> str:
 _COUNT_PHRASE = {
     "input": lambda count: _plural(count, "input problem"),
     "review_issue": lambda count: _plural(count, "blocking review issue"),
+    "equivalence": lambda count: "RTL to netlist equivalence was not established",
     "tool": lambda count: "a tool could not finish",
     "elab_error": lambda count: _plural(count, "elaboration error"),
     "unresolved_module": lambda count: _plural(count, "unresolved module"),
@@ -152,6 +153,16 @@ def _prepare_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list
 
 def _review_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str]) -> None:
     review = _mapping(detail.get("review"))
+    proof = _mapping(review.get("equivalence"))
+    if proof and proof.get("status") != "proven":
+        causes.append(_cause(
+            "equivalence", str(proof.get("reason") or "equivalence check incomplete"),
+            tool="eqy", log=proof.get("log"), report=proof.get("report"), trace=proof.get("trace"),
+        ))
+        if proof.get("trace"):
+            advice.append(f"compare the gold and gate outputs in {proof['trace']}")
+        else:
+            advice.append("check the EQY status and proof inputs in equivalence.json")
     mapping = _mapping(review.get("mapping"))
     if mapping and mapping.get("status") != "complete":
         causes.append(_cause("tool", str(mapping.get("reason") or "technology mapping incomplete"),

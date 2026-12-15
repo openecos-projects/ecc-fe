@@ -61,11 +61,13 @@ class StepDefinition:
         """Track optional tools only for steps configured to use them."""
         if self.name == "sim" and settings.get("testbench_suite:tools"):
             return tuple(settings["testbench_suite:tools"])
-        if self.name == "review" and (
-            not settings.get("review_sdc")
-            or str(settings.get("review_rtl_buddy_cdc", True)).lower() != "true"
-        ):
-            return tuple(name for name in self.executables if name != "rtl-buddy-cdc")
+        if self.name == "review":
+            disabled = set()
+            if not settings.get("review_sdc") or str(settings.get("review_rtl_buddy_cdc", True)).lower() != "true":
+                disabled.add("rtl-buddy-cdc")
+            if str(settings.get("review_equivalence")).lower() != "true":
+                disabled.update(("eqy", "make"))
+            return tuple(name for name in self.executables if name not in disabled)
         return self.executables
 
     def create_handler(self) -> Any:
@@ -109,12 +111,13 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
         qor_report="rtl_review.json",
         config_fields=(
             "review_waivers", "review_sdc", "review_sync_groups", "review_rtl_buddy_cdc",
-            "review_liberty", "design_parameters",
+            "review_liberty", "review_equivalence", "design_parameters",
         ),
         config_files=("review_sdc", "review_liberty"),
         source_files=(
             "tools/review/runner.py",
             "tools/review/mapping.py",
+            "tools/review/equivalence.py",
             "tools/review/analyzer.py",
             "tools/review/crossings.py",
             "tools/review/clock_constraints.py",
@@ -130,7 +133,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/review/probe_diagnostics.py",
             "tools/review/probe_risks.py",
         ),
-        executables=("yosys", "clockcross", "rtl-buddy-cdc"),
+        executables=("yosys", "clockcross", "rtl-buddy-cdc", "eqy", "make"),
         doctor_checks=("yosys", "clockcross", "rtl-buddy-cdc"),
     ),
     StepDefinition(

@@ -15,6 +15,7 @@ from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, load_workspace
 from fecompiler.engine.flow import EngineFlow
 from fecompiler.engine.provenance import _step_configuration
+from fecompiler.tools.review.equivalence import _verdict
 from fecompiler.tools.review.mapping import summarize
 from fecompiler.tools.review.structural_probe import run_structural_probe
 
@@ -253,6 +254,67 @@ def test_review_maps_hierarchy_tracks_library_and_clears_failed_retry(tmp_path, 
     assert "file not found" in json.loads(report.read_text())["reason"]
     assert not Path(result["netlist"]).exists()
     assert not Path(result["log"]).exists()
+
+
+@pytest.mark.parametrize("solver,code,expected", [
+    ("PASS", 0, "proven"),
+    ("UNKNOWN", 2, "unknown"),
+    ("FAIL", 2, "counterexample"),
+])
+def test_eqy_checks_joint_output_coverage_and_solver_status(tmp_path, solver, code, expected):
+    job = tmp_path / "proof"
+    strategy = job / "strategies" / "demo.count" / "induction"
+    strategy.mkdir(parents=True)
+    (job / "partitions").mkdir()
+    (job / "partition.list").write_text("demo demo.count xbits : count[1:0] wrap[0]\n")
+    info = {"name": "demo.count", "outbits": {"count": [0, 1], "wrap": [0]}, "crossbits": {}}
+    partition = job / "partitions" / "demo.count.json"
+    partition.write_text(json.dumps({"partition": info}))
+    (job / ("PASS" if code == 0 else "FAIL")).touch()
+    (strategy / "status").write_text(solver)
+    result = {"top": "demo", "outputs": {"count": 2, "wrap": 1}}
+    trace = tmp_path / "counterexample.vcd"
+    if solver == "FAIL":
+        with pytest.raises(ValueError, match="missing EQY counterexample"):
+            _verdict(tmp_path, result, code, trace)
+        (strategy / "trace.vcd").write_text("$enddefinitions $end\n#1\n")
+    _verdict(tmp_path, result, code, trace)
+    assert result["status"] == expected and result["solver_status"] == solver
+    assert trace.is_file() == (solver == "FAIL")
+    with pytest.raises(ValueError, match="inconsistent"):
+        _verdict(tmp_path, result, 2 if code == 0 else 0, trace)
+    info["outbits"]["count"] = [0]
+    partition.write_text(json.dumps({"partition": info}))
+    with pytest.raises(ValueError, match="all top output bits"):
+        _verdict(tmp_path, result, code, trace)
+    (job / "partition.list").write_text("")
+    with pytest.raises(ValueError, match="expected one joint"):
+        _verdict(tmp_path, result, code, trace)
+
+
+def test_requested_proof_requires_mapping_and_removes_previous_witness(tmp_path, monkeypatch):
+    rtl = tmp_path / "demo.v"
+    rtl.write_text("module demo(input a, output y); assign y = a; endmodule\n")
+    directory = tmp_path / "project"
+    create_workspace(CreateWorkspaceData(
+        directory=str(directory), frontend_design_kind=GENERIC_RTL,
+        parameters={"Design": "demo", "Top module": "demo", "review_equivalence": True},
+        rtl_list=[str(rtl)],
+    ))
+    engine = EngineFlow(workspace=load_workspace(str(directory)))
+    engine.create_step_workspaces()
+    _mock_successful_yosys_precheck(monkeypatch)
+    assert engine.run_step("prepare", rerun=True) == StateEnum.Success
+    report = directory / "review_fe" / "report"
+    (report / "counterexample.vcd").write_text("old trace")
+    (report / "equivalence.json").write_text('{"status":"proven"}')
+    assert engine.run_step("review", rerun=True) == StateEnum.Incomplete
+    proof = json.loads((report / "equivalence.json").read_text())
+    assert proof["status"] == "not_run" and "review.liberty" in proof["reason"]
+    assert not (report / "counterexample.vcd").exists()
+    review = json.loads((report / "rtl_review.json").read_text())
+    assert review["equivalence"] == proof
+    assert review["summary"]["status"] == "needs_attention"
 
 
 def test_rtl_review_continues_when_yosys_is_unavailable(tmp_path: Path, monkeypatch):

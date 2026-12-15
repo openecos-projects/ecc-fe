@@ -497,6 +497,36 @@ cat runs/area/review_fe/report/mapping.json
 比较面积时核对 `liberty_sha256`、设计参数和工具版本。面积估算仅覆盖映射的标准单元，
 布局布线后的芯片面积、时序和功耗需要单独验证。
 
+### 检查综合前后逻辑等价性
+
+需要核对综合是否改变了输出行为时，在项目目录指定工艺库，同时设置高级参数
+`review.equivalence=true`。该参数默认关闭。确保 `PATH` 能找到 EQY、Yosys 和 Make。
+
+```bash
+ecc-fe run --run-id proof --to review --set review.liberty=lib/typical.lib --set review.equivalence=true
+ecc-fe doctor --run-id proof --step review
+cat runs/proof/review_fe/report/equivalence.json
+```
+
+ECC-FE 在综合前保存展开后的设计快照，EQY 使用同一次映射的网表和库模型，
+把顶层输出合在一组，用 SAT 求解器进行时序归纳证明。`depth=6` 表示最多尝试
+6 步归纳。只有归纳成立、检查覆盖全部输出位且工具成功退出，才接受 `proven`。
+例如 8 位计数器的 `outputs` 应同时包含 `count` 的 8 位与 `wrap` 的 1 位。
+
+| `status` | 怎么处理 |
+| --- | --- |
+| `proven` | 通过等价性检查。设计是否满足产品规格还需功能验证。 |
+| `counterexample` | 打开同目录 `counterexample.vcd`，比较同一输入下 `gold`（原设计）与 `gate`（映射后）的输出。 |
+| `unknown` | 当前策略未能证明，检查分组、状态和复位条件。 |
+| `timeout` | 查 `equivalence.log` 中的求解进度。默认限时 1,800 秒，`ECOS_FE_TIMEOUT_EQUIVALENCE` 可指定秒数。 |
+| `tool_error` | 检查可执行文件、库模型、端口和证明报告。 |
+| `not_run` | 先处理 `review.liberty` 配置或映射不完整的问题。 |
+
+启用后，除 `proven` 外均阻止 review 通过。用 `ecc-fe report failure --run-id proof` 查看原因。
+修复后用 `ecc-fe run --run-id proof --from review` 重跑。此流程支持由字母、数字和下划线组成、
+以字母或下划线开头的顶层名和端口名，要求至少一位输出，暂不支持双向端口。
+存储器展开后，CPU 等大型设计的联合证明可能耗时较长。
+
 ### 跨时钟域和跨复位域预检
 
 注册表提供 `tool:clockcross` 后，可执行 `ecc-fe resource install clockcross`，

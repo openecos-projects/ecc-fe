@@ -283,6 +283,7 @@ disables that limit):
 | One simulation case | 4 h | `ECOS_FE_TIMEOUT_SIM_CASE` |
 | Yosys structural precheck of review | 45 s | `ECOS_FE_TIMEOUT_REVIEW` |
 | Requested Liberty mapping in review | 30 min | `ECOS_FE_TIMEOUT_MAPPING` |
+| Requested EQY proof in review | 30 min | `ECOS_FE_TIMEOUT_EQUIVALENCE` |
 
 The precheck is a quick look before elaboration, so its limit is short. When
 it is reached the precheck is recorded as timed out. Review can continue
@@ -545,6 +546,30 @@ lists affected modules, cell types and counts in `gaps` and retains known
 area while leaving total and split areas null. Tool errors, missing inputs
 and timeouts stop review. Inspect `report failure` and `report/mapping.log`
 when available. Compare estimates under the same library and tool settings.
+
+### RTL To Mapped Netlist Equivalence
+
+Add `--set review.equivalence=true` to a run with `review.liberty` to require
+an EQY proof during review. This advanced boolean defaults to false. EQY,
+Yosys and Make must be available on `PATH`. Use `doctor --step review`
+to check the configured run.
+
+The gold design is a pre-synthesis RTLIL snapshot after hierarchy and
+parameter resolution. The gate design uses the same Liberty snapshot and
+the mapped Verilog. Both sides use `clk2fflogic` and `memory_map -formal`.
+EQY groups all top outputs for SAT induction with a maximum depth of six.
+Top and port names must match `[A-Za-z_][A-Za-z0-9_]*`. Bidirectional ports
+and designs without output bits cannot pass.
+
+`review_fe/report/equivalence.json` records the group, output widths,
+strategy, input hashes and solver evidence when available. Only `proven`
+passes the gate. Review checks the partition against every expected output
+bit and checks the strategy status against the overall EQY result.
+`counterexample` includes a `counterexample.vcd` trace. `unknown` means
+inconclusive induction. `timeout` records an interrupted proof, `tool_error`
+covers execution and evidence errors, and `not_run` indicates a missing or
+incomplete mapping. Failed runs retain diagnostics in `equivalence.log`
+when available. Retrying replaces previous evidence.
 
 ### Simulating An RTL Design
 
@@ -1092,6 +1117,7 @@ record per cause, in order of importance:
 | --- | --- | --- |
 | `input` | a prepare input contract that is not usable | `detail` |
 | `tool` | what Yosys reported when the review precheck failed | `tool` |
+| `equivalence` | a requested RTL to netlist proof did not pass | `tool`, `report`, optional `log` and `trace` |
 | `review_issue` | an unwaived review issue of severity `error` | `rule`, `source`, `line`, `column`, `advice`, `ownership` |
 | `elab_error` | a slang error, or a top module that was not found | `source`, `line`, `column` |
 | `unresolved_module` | a module instantiated but not defined | `module` |
