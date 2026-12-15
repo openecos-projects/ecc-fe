@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fecompiler.allflow.steps import step_directory
 from fecompiler.cli.core.inputs import CommandInput, RunsDeleteInput
 from fecompiler.cli.core.records import (
     FAILED_STATES,
@@ -140,6 +141,20 @@ def _run_record(path: Path, context: CommandContext, selected: str) -> dict[str,
         ),
         None,
     )
+    if owner is None and any(
+        step.get("name") == "sim" and state in {"success", *FAILED_STATES}
+        for step, state in zip(steps, states)
+    ):
+        # Only open the compact verdict when listing many large suites.
+        try:
+            verdict = read_json_object(step_directory(path, "sim") / "report" / "sim.rpt")
+            summary = verdict.get("verification")
+            if isinstance(summary, dict) and {"passed", "total"} <= summary.keys():
+                record["verification"] = summary
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError) as error:
+            record["message"] = f"cannot read simulation summary: {error}"
     record["steps_done"] = sum(state == "success" for state in states)
     record["steps_total"] = len(states)
     record["modified"] = _modified(Path(workspace["flow_path"]))

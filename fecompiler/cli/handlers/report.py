@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -22,6 +23,8 @@ from fecompiler.cli.core.inputs import (
 from fecompiler.tools.verilator.coverage import REPORT_NAME as COVERAGE_REPORT
 from fecompiler.tools.verilator.functional import failure_message
 from fecompiler.tools.verilator.lint import BASELINE_SCHEMA_VERSION, lint_baseline_entries
+from fecompiler.tools.verilator.regression import _simulation_regression
+from fecompiler.cli.project.config import load_run_parameter_overrides, run_setting_differences
 from fecompiler.cli.project.layout import RUN_ID_RULE, is_valid_run_id, resolve_run_dir
 from fecompiler.cli.core.records import (
     disclosure_cmd,
@@ -177,7 +180,7 @@ def files(command_input: CommandInput, context: CommandContext) -> CommandResult
 
 
 def compare(command_input: CommandInput, context: CommandContext) -> CommandResult:
-    """Compare the QoR of two runs of one project, step by step."""
+    """Compare quality metrics and RTL case outcomes across two project runs."""
     assert isinstance(command_input, ReportCompareInput)
     if context.workspace_mode:
         return CommandResult.err(
@@ -246,6 +249,10 @@ def compare(command_input: CommandInput, context: CommandContext) -> CommandResu
     )
     improved = verdicts.count("improved")
     changed = sum(verdict != "same" for verdict in verdicts)
+    comparison = _compare_verification(base, candidate)
+    if comparison and comparison.get("comparable"):
+        regressed += len(comparison["new_failures"])
+        improved += len(comparison["fixed"])
     summary: dict[str, object] = {
         "kind": "qor_compare",
         "project": context.project_dir,
@@ -257,6 +264,10 @@ def compare(command_input: CommandInput, context: CommandContext) -> CommandResu
         "changed_metrics": changed,
         "parameter_changes": _parameter_changes(base.parameters, candidate.parameters),
     }
+    if comparison:
+        summary["verification"] = comparison
+        if summary["status"] == "same" and (comparison.get("added") or comparison.get("removed")):
+            summary["status"] = "changed"
     records = [summary, *step_records, *metric_records, *base.errors, *candidate.errors]
     failed = bool(base.errors or candidate.errors) or (
         command_input.fail_on_regression and regressed > 0
@@ -271,6 +282,49 @@ class _RunQor:
     qor: dict[str, dict[str, object]]
     parameters: dict[str, object]
     errors: list[dict[str, object]]
+    verification: dict | None
+
+
+def _compare_verification(base: _RunQor, candidate: _RunQor) -> dict | None:
+    before, after = base.verification, candidate.verification
+    if not before and not after:
+        return None
+    if not before or not after:
+        return {"comparable": False, "reason": "both runs need an RTL suite report"}
+    if before["verification"].get("partial") or after["verification"].get("partial"):
+        return {"comparable": False, "reason": "diagnostic selection"}
+    if not before["verification"].get("scheduled") or not after["verification"].get("scheduled"):
+        return {"comparable": False, "reason": "suite scheduling failed"}
+    delta = _simulation_regression(before, after["cases"])
+    return {
+        "comparable": True,
+        **{key: delta[key] for key in ("new_failures", "persistent_failures", "fixed", "added", "removed")},
+    }
+
+
+def _suite_results(directory: Path) -> dict | None:
+    report = _report_directory(directory, "sim")
+    data = (report / "cases.json").read_bytes()
+    payload = json.loads(data)
+    if not isinstance(payload, dict) or payload.get("kind") != "testbench":
+        raise ValueError("expected RTL testbench results")
+    if "verification" not in payload:
+        return None  # Legacy suites predate selection and integrity metadata.
+    verdict = read_json_object(report / "sim.rpt")
+    if verdict.get("cases_sha256") != hashlib.sha256(data).hexdigest():
+        raise ValueError("verification results changed or incomplete")
+    cases = payload.get("cases")
+    if not isinstance(payload["verification"], dict) or not isinstance(cases, list) or not cases:
+        raise ValueError("invalid verification report")
+    names = set()
+    for case in cases:
+        if not isinstance(case, dict) or not isinstance(case.get("ok"), bool):
+            raise ValueError("invalid case result")
+        name = case.get("name")
+        if not isinstance(name, str) or not name or name in names:
+            raise ValueError("missing or duplicate case name")
+        names.add(name)
+    return payload
 
 
 def _load_run_qor(project_dir: str, name: str) -> _RunQor | CommandResult:
@@ -300,7 +354,13 @@ def _load_run_qor(project_dir: str, name: str) -> _RunQor | CommandResult:
             errors.append({**error, "run": name})
         elif artifacts is not None:
             qor[step] = artifacts
-    return _RunQor(name, states, qor, parameters, errors)
+    verification = None
+    if parameters.get("testbench_suite") and states.get("sim") in {"success", *FAILED_STATES}:
+        try:
+            verification = _suite_results(Path(directory))
+        except (OSError, ValueError, TypeError) as error:
+            errors.append(failure_record("invalid_verification_report", error, run=name))
+    return _RunQor(name, states, qor, parameters, errors, verification)
 
 
 def _summary(qor: dict[str, object] | None) -> dict[str, object]:
@@ -585,6 +645,43 @@ def _percent(item: dict[str, object], kind: str) -> float:
     return float(value) if isinstance(value, (int, float)) else 101.0
 
 
+def _case_commands(context: CommandContext, detail: dict, shown: list[dict]) -> None:
+    sim = detail.get("sim")
+    if context.workspace_mode or not isinstance(sim, dict) or sim.get("suite") != "testbench":
+        return
+    plan = sim.get("verification")
+    if not isinstance(plan, dict) or not isinstance(plan.get("scheduled"), list):
+        return
+    try:
+        overrides = load_run_parameter_overrides(context.workspace_dir)
+        differences = run_setting_differences(context.workspace_dir, config_directory=context.config_dir)
+    except (OSError, ValueError, TypeError):
+        return
+    for difference in differences:
+        overrides[str(difference["param"])] = difference["run"]
+    overrides.pop("testbench.case", None)
+    flags = []
+    for key, value in overrides.items():
+        if value is None or value == "":
+            # Empty strings cannot be restored through --set.
+            return
+        raw = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        flags.extend(["--set", f"{key}={raw}"])
+    scheduled = {name for name in plan["scheduled"] if isinstance(name, str)}
+    prefix = (context.run_id or "default")[:42]
+    for index, cause in enumerate(shown, 1):
+        name = cause.get("case")
+        if not isinstance(name, str) or name not in scheduled:
+            continue
+        run_id = f"{prefix}-debug-{index}"
+        suffix = 1
+        while (Path(context.project_dir) / "runs" / run_id).exists():
+            suffix += 1
+            run_id = f"{prefix}-debug-{index}-{suffix}"
+        command = disclosure_cmd("ecc-fe run", project=context.project, run_id=run_id)
+        cause["case_cmd"] = command + " " + shlex.join([*flags, "--set", f"testbench.case={name}"])
+
+
 def failure(command_input: CommandInput, context: CommandContext) -> CommandResult:
     """Say why a step failed: the first failed step, or the one named."""
     assert isinstance(command_input, ReportFailureInput)
@@ -655,6 +752,15 @@ def failure(command_input: CommandInput, context: CommandContext) -> CommandResu
         "detail": str(detail_path) if detail else None,
         "log_cmd": disclosure_cmd(f"ecc-fe log --step {step}", **target),
     }
+    if step == "sim" and causes:
+        _case_commands(context, detail, shown)
+        counts: dict[str, int] = {}
+        for cause in causes:
+            if cause.get("case"):
+                key = str(cause.get("failure") or "unknown")
+                counts[key] = counts.get(key, 0) + 1
+        if counts:
+            record["failure_counts"] = counts
     if state in FAILED_STATES:
         record["rerun_cmd"] = disclosure_cmd(f"ecc-fe run --from {step}", **target)
     if len(shown) < len(causes):

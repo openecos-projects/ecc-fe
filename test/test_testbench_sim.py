@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
 import tomllib
 from pathlib import Path
 
@@ -944,3 +945,42 @@ def test_cocotb_project_requires_external_environment_and_inputs(tmp_path, sourc
     assert {"verilator", "cocotb-config", "cocotb_input"} <= checks
     _, (sim,) = _call(capsys, "flow", "show", "sim", "--project", str(project))
     assert set(sim["programs"]) == {"verilator", "cocotb-config"}
+
+
+def test_parallel_suite_isolates_sessions_and_keeps_manifest_order(tmp_path, sources, monkeypatch):
+    workspace = _suite(tmp_path, sources, {
+        "cases": [{"name": "count", "seeds": [5, 7, 9]}],
+    }, testbench_case_jobs=2)
+    _fake_tools(monkeypatch)
+    compile_or_run = testbench.run_tool
+    first_pair = threading.Barrier(2, timeout=5)
+    sessions = set()
+    seen = []
+
+    def run(command, **options):
+        if "--binary" in command:
+            return compile_or_run(command, **options)
+        seed = int(command[-1].split("=")[1])
+        sessions.add(options["session_dir"])
+        seen.append(seed)
+        if seed != 9:
+            first_pair.wait()
+        (options["cwd"] / "wave.vcd").write_text(str(seed))
+        return ToolResult(124 if seed == 5 else 0, "PASS", timed_out=seed == 5)
+
+    monkeypatch.setattr(testbench, "run_tool", run)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    report = _report(step)
+    assert sorted(seen) == [5, 7, 9] and len(sessions) == 3
+    assert [Path(case["wave"]).read_text() for case in report["cases"]] == ["5", "7", "9"]
+    assert report["verification"]["case_jobs"] == 2
+    assert report["verification"]["status_counts"] == {"timeout": 1, "passed": 2}
+    assert all(case["elapsed_s"] >= 0 for case in report["cases"])
+    assert not SimStep().check_result(step)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "257", "1.5"])
+def test_rtl_case_jobs_requires_a_bounded_integer(project, capsys, value):
+    code, records = _call(capsys, "run", "--set", f"testbench.case_jobs={value}", "--project", str(project))
+    assert code == 2 and records[0]["error"] == "invalid_parameter"

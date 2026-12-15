@@ -177,6 +177,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
         config_untracked=(
             "sim_build_jobs",
             "sim_case_jobs",
+            "testbench_case_jobs",
             "sim_history_limit",
             "sim_reuse_binary",
         ),

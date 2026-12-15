@@ -12,11 +12,14 @@ import hashlib
 import re
 import shutil
 import tempfile
+import time
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from fecompiler.data.workspace import WorkspaceStep
-from fecompiler.tools.common.process import run_tool, tool_timeout
+from fecompiler.tools.common.process import run_tool, stop_session, tool_timeout
 from fecompiler.tools.common.filelist import RTL_HEADER_SUFFIXES
 from fecompiler.tools.common.rtl_inputs import (
     defines,
@@ -46,6 +49,8 @@ from fecompiler.tools.fe.subflow import update_substep_ok
 from fecompiler.tools.verilator import cocotb_sim, coverage, functional, verification
 from fecompiler.tools.verilator.command import verilator_cmd
 from fecompiler.tools.verilator.formal import run_formal
+from fecompiler.tools.verilator.parallel import _map_in_order
+from fecompiler.tools.verilator.sim_settings import _setting_int
 from fecompiler.tools.verilator.subflow import SimSubFlowEnum, init_sim_subflow
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.json import json_read
@@ -258,6 +263,16 @@ def _settings_failure(name: str, log: Path, error: Exception) -> dict[str, Any]:
     }
 
 
+@dataclass
+class _Job:
+    directory: Path
+    session: Path
+    case: dict[str, Any]
+    program: Path | None = None
+    settings: dict[str, Any] | None = None
+    formal: dict[str, Any] | None = None
+
+
 class TestbenchSimStep(BaseStep):
     """Build each testbench once per parameter set and gate all verification cases."""
 
@@ -267,6 +282,10 @@ class TestbenchSimStep(BaseStep):
         output_dir = Path(step.output["dir"])
         report_dir.mkdir(parents=True, exist_ok=True)
         output_dir.mkdir(parents=True, exist_ok=True)
+        sessions = Path(step.log["dir"]) / "case-sessions"
+        # A killed run may have used more slots or a different selection.
+        for marker in sessions.glob("*/.tool-session"):
+            stop_session(marker.parent)
         suite_path = config_text(workspace, "testbench_suite")
         strict = config_text(workspace, "testbench_strict").lower() in {"true", "1"}
         required = config_list(workspace, "testbench_required")
@@ -345,6 +364,7 @@ class TestbenchSimStep(BaseStep):
             info={"error": errors[0]["message"]} if errors else {},
         )
 
+        pending: list[_Job] = []
         for entry, directory, build, program, settings in builds:
             for seed in entry.get("seeds", [None]):
                 case = dict(build)
@@ -361,25 +381,41 @@ class TestbenchSimStep(BaseStep):
                     if seed is not None:
                         args = [*args, f"+verilator+seed+{seed}", f"+seed={seed}"]
                     case.update(log=str(cwd / "log.txt"), plusargs=args)
-                if "cocotb" in entry:
-                    cocotb_sim.simulate(case, cwd, Path(step.log["dir"]), goals, strict=strict)
-                    if settings["coverage"]:
-                        data.append(cwd / "coverage.dat")
-                    _waves(case, cwd)
-                    continue
-                self._simulate(step, program, {**settings, "plusargs": args}, case, cwd)
-                if suite_path:
-                    _waves(case, cwd)
+                pending.append(_Job(
+                    cwd, sessions / str(len(cases)), case, program, {**settings, "plusargs": args},
+                ))
                 if settings["coverage"]:
-                    data.append(_coverage_data(cwd / program.name))
-                    sources.update(settings["sources"])
+                    if program is None:
+                        data.append(cwd / "coverage.dat")
+                    else:
+                        data.append(_coverage_data(cwd / program.name))
+                        sources.update(settings["sources"])
 
         for index, job in enumerate(suite["formal"]):
             directory = root / f"formal-{index}"
             directory.mkdir()
-            case = run_formal(job, directory, Path(step.log["dir"]), strict=strict)
-            _waves(case, directory)
+            case = {}
             cases.append(case)
+            pending.append(_Job(directory, sessions / str(len(cases)), case, formal=job))
+
+        def execute(job: _Job) -> None:
+            start = time.monotonic()
+            case = job.case
+            if job.formal is not None:
+                case.update(run_formal(job.formal, job.directory, job.session, strict=strict))
+            elif "cocotb" in case:
+                cocotb_sim.simulate(case, job.directory, job.session, goals, strict=strict)
+            else:
+                assert job.program is not None and job.settings is not None
+                self._simulate(job.session, job.program, job.settings, case, job.directory)
+            if suite_path:
+                case["elapsed_s"] = round(time.monotonic() - start, 6)
+                _waves(case, job.directory)
+
+        jobs = min(_setting_int(workspace, "testbench_case_jobs", 1, minimum=1), 256, len(pending))
+        started = time.monotonic()
+        _map_in_order(pending, execute, jobs, lambda job: job.session)
+        elapsed = time.monotonic() - started
 
         report: dict[str, Any] = {
             "schema_version": 1, "kind": REPORT_KIND, "suite": REPORT_KIND, "cases": cases,
@@ -398,6 +434,11 @@ class TestbenchSimStep(BaseStep):
                 "selected": selected, "partial": bool(selected),
                 "skipped": [name for name in scheduled if selected and name != selected],
             }
+            if suite_path:
+                report["verification"].update(
+                    case_jobs=jobs, elapsed_s=round(elapsed, 6),
+                    status_counts=dict(Counter(case["status"] for case in cases)),
+                )
         if goals:
             report["functional"] = functional.evaluate(goals, cases, partial=bool(selected))
         if data:
@@ -421,6 +462,11 @@ class TestbenchSimStep(BaseStep):
                 "failed": len(failures), "failed_cases": [case["name"] for case in failures],
             }
             lines = [f"{len(cases) - len(failures)}/{len(cases)} passed"]
+            if suite_path:
+                lines.append(
+                    f"case_jobs={plan['case_jobs']} elapsed_s={plan['elapsed_s']} "
+                    f"statuses={plan['status_counts']}"
+                )
             if plan["partial"]:
                 lines.insert(0, "PARTIAL: diagnostic selection only")
                 lines.extend(f"SKIPPED {name}" for name in plan["skipped"])
@@ -449,15 +495,20 @@ class TestbenchSimStep(BaseStep):
             Path(step.log["file"]).write_text(summary, encoding="utf-8")
         case_file = report_dir / "cases.json"
         atomic_write_json(case_file, report)
-        atomic_write_json(
-            step.report["step"],
-            {
-                "sim": "fail" if failure else "pass",
-                "cases_sha256": hashlib.sha256(case_file.read_bytes()).hexdigest(),
-                "testbench": suite_path or cases[0]["name"],
-                "failure": failure,
-            },
-        )
+        verdict = {
+            "sim": "fail" if failure else "pass",
+            "cases_sha256": hashlib.sha256(case_file.read_bytes()).hexdigest(),
+            "testbench": suite_path or cases[0]["name"],
+            "failure": failure,
+        }
+        if suite_path:
+            plan = report["verification"]
+            verdict["verification"] = {
+                "passed": report["summary"]["passed"], "total": len(cases),
+                "partial": plan["partial"], "case_jobs": plan["case_jobs"],
+                "elapsed_s": plan["elapsed_s"], "status_counts": plan["status_counts"],
+            }
+        atomic_write_json(step.report["step"], verdict)
         info = {"error": failure["message"]} if failure else {}
         if not suite_path:
             info["returncode"] = cases[0]["returncode"]
@@ -575,7 +626,7 @@ class TestbenchSimStep(BaseStep):
 
     def _simulate(
         self,
-        step: WorkspaceStep,
+        session_dir: Path,
         program: Path,
         settings: dict[str, Any],
         case: dict[str, Any],
@@ -596,7 +647,7 @@ class TestbenchSimStep(BaseStep):
                 [str(program), *settings["plusargs"], *coverage_args],
                 log_path=Path(case["log"]),
                 timeout=timeout,
-                session_dir=Path(step.log["dir"]),
+                session_dir=session_dir,
                 cwd=cwd,
             )
             returncode, output, timed_out = result.returncode, result.output, result.timed_out

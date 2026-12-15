@@ -533,6 +533,7 @@ An RTL design is simulated with a SystemVerilog testbench of its own. The
 | `testbench.files` | The testbench sources. They are compiled after the design and are not part of it: they are not reviewed, linted, or handed off. |
 | `testbench.strict` | Require positive simulation evidence, matching DUT parameters and active formal properties. Default false. |
 | `testbench.required` | Independent JSON array of required expanded case names. Default empty. |
+| `testbench.case_jobs` | Maximum concurrent RTL suite cases after compilation (1–256, default 1). |
 | `testbench.case` | Select one expanded case for a diagnostic run. Default empty. |
 | `testbench.suite` | Project-relative JSON manifest of RTL simulations and optional SymbiYosys jobs. Setting it adds `sim`. |
 | `testbench.pass_pattern` | Regular expression the output must match for the run to pass. |
@@ -635,6 +636,14 @@ Names are unique across both arrays.
   counts and failed names. Each case records its log and available waves,
   with the seed or formal status where applicable. Coverage combines the
   simulations. Both simulations and formal jobs use `ECOS_FE_TIMEOUT_SIM_CASE`.
+
+Suite simulations, individual seeds and formal jobs share one concurrency
+limit. Builds run serially. Each job has a private tool session and output
+directory. Keep external writes independent and choose a project path without
+spaces for Verilator Make and SymbiYosys. Reports retain manifest order with
+simulations first. `verification` adds the effective `case_jobs`, `status_counts`
+and post-build wall time `elapsed_s`. Each executed case records its own duration.
+Changing only the concurrency limit preserves the simulation signature.
 
 The optional required list is checked against expanded names such as
 `fifo[seed=17]`. A missing entry fails the step. Selecting a single name
@@ -891,6 +900,13 @@ record per metric whose value differs (`--all` includes the unchanged ones).
   (`higher_is_better`, `lower_is_better`); a `trend_only` metric or a
   non-numeric value is only ever `changed`.
 - A step whose state is worse than in the base run counts as a regression.
+- Two full RTL suites add `verification` to the summary. Match cases by
+  expanded name and report `new_failures`, `persistent_failures`, `fixed`,
+  `added` and `removed`. Newly failing cases (including new failing tests)
+  count as regressions and fixes as improvements even if totals are equal.
+  Diagnostic selections skip this case comparison. Other metrics and step
+  states retain their own verdicts. Check the parameter and input differences
+  before attributing a change to the design.
 - `same_inputs` on a step is `false` when the two results were produced from
   different inputs or settings, so their numbers measure different things.
 - `parameter_changes` in the summary lists every stored parameter that
@@ -1165,6 +1181,13 @@ one `run` record per directory under `runs/` whose name is a valid run id:
 --set` values the run was created with), and `selected` for the run that
 commands use when `--run-id` is omitted. A run whose state files cannot be
 read is listed with `state=unreadable`; the command does not fail.
+
+For completed RTL suite attempts, `runs list` reads a compact `verification`
+summary from `sim.rpt`. Older runs can lack this field. Simulation failure
+reports group all failed cases by reason in `failure_counts` before applying
+the display limit. Where project settings can be replayed, each scheduled
+failure has a `case_cmd` for a fresh diagnostic run using the current files
+and environment. Specify seeds in the manifest for reproducibility.
 
 `runs delete <run-id>...` removes runs. Each id yields a `run_deleted` record
 or an error record, and the command exits `1` if any id failed:

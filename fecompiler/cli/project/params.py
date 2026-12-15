@@ -149,6 +149,16 @@ PARAMETERS = (
         "Required RTL case names, including individual expanded seeds, as a JSON array.",
     ),
     ParameterSchema(
+        "testbench.case_jobs",
+        "testbench_case_jobs",
+        "integer",
+        1,
+        "sim",
+        "Maximum concurrent RTL simulations and formal tasks after compilation.",
+        minimum=1,
+        maximum=256,
+    ),
+    ParameterSchema(
         "testbench.case",
         "testbench_case",
         "string",

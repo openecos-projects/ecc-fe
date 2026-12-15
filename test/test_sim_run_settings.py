@@ -103,6 +103,7 @@ def test_how_the_step_runs_is_not_part_of_its_signature(tmp_path) -> None:
     # More jobs, a shorter history or reusing a program give the same result.
     assert _signature(tmp_path, sim_build_jobs=4) == baseline
     assert _signature(tmp_path, sim_case_jobs=8) == baseline
+    assert _signature(tmp_path, testbench_case_jobs=4) == baseline
     assert _signature(tmp_path, sim_history_limit=3) == baseline
     assert _signature(tmp_path, sim_reuse_binary=True) == baseline
     # Whether waveforms exist is part of what the step produces.
