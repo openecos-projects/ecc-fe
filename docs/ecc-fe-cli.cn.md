@@ -850,7 +850,34 @@ $ ecc-fe report coverage --ownership cpu --limit 3
 - 开了覆盖率后分数可能比不开时低：一个用例通过、不开覆盖率是 100 分，开了之后会
   如实反映这个用例没有跑到的部分。
 - `report compare` 会列出两次运行之间行覆盖率和翻转覆盖率的变化。
-- 行覆盖率和翻转覆盖率只用于统计和评分。
+
+### 合并多轮代码覆盖率
+
+在同一工程下，先开启覆盖率，用不同激励分别跑出 `first` 和 `second`。例如，
+测试平台通过 `$test$plusargs` 选择要走的分支时，可以这样运行。
+
+```bash
+ecc-fe run --run-id first --set testbench.coverage=true --set 'testbench.plusargs=["+A"]'
+ecc-fe run --run-id second --set testbench.coverage=true --set 'testbench.plusargs=["+B"]'
+ecc-fe report coverage --merge-run first --run-id second --gaps --limit 10
+ecc-fe report coverage --merge-run first --run-id second --min-line 90 --min-toggle 70
+ecc-fe report coverage --merge-run first --run-id second --fail-on-regression
+```
+
+- `--merge-run` 可按从早到晚的顺序重复指定，`--run-id` 选本轮。每轮单独统计，
+  `delta_pp` 是相对前一轮的百分点变化。合并结果 `combined` 按完整覆盖点去重，
+  同一行的不同分支和实例各自计数。行覆盖率包含分支，翻转覆盖率区分上升和下降。
+- `--gaps` 列出合并后仍未命中的文件、行、列、实例和覆盖点。单独使用时只看本轮。
+  `--limit` 控制显示数量，`uncovered` 给出全部缺口数。默认统计 `cpu`、`design`
+  和 `third_party` 的代码，也可以用 `--ownership` 指定一个归属。内置 PicoRV32 的
+  `picorv32.v` 归在 `third_party`，可在 `coverage.json` 的 `by_ownership` 查看工程实际归属。
+- `--min-line`、`--min-toggle` 检查合并结果的实际比例，阈值范围为 0 到 100。
+  `--fail-on-regression` 用本轮单独的结果与首轮比较。例如首轮命中 4/5、本轮 3/5，
+  即使合并达到 5/5，行覆盖率仍下降了 20 个百分点。门槛未达到、指定指标没有覆盖点
+  或启用退化检查后出现下降时，命令退出码为 1。自动化流程可在交接前运行这条命令。
+- 这些选项需要完整通过的仿真及其原始数据。合并时检查 RTL 内容指纹、顶层、设计参数、
+  编译附加参数、文件归属和覆盖点集合。源码版本变化、只重跑部分用例或数据缺失时，
+  请用同一版设计重新运行完整仿真。合并结果只通过命令输出，各轮功能覆盖目标仍由原仿真判定。
 
 ### RTL 功能覆盖计划
 

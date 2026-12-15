@@ -958,7 +958,34 @@ collected none; `unknown_ownership` and `invalid_limit` exit with status 2.
 
 Coverage of the design under test is part of the simulation score of a CPU
 and appears in `report compare` as the `line_coverage` and `toggle_coverage`
-metrics; see [quality-scoring.md](quality-scoring.md). It has no gate.
+metrics. See [quality-scoring.md](quality-scoring.md).
+
+### Code coverage across runs
+
+`report coverage --merge-run <older> ... --run-id <current>` reads full,
+passing simulations in the supplied order, current last. The same analysis
+works on one run with `--gaps`, `--min-line P` or `--min-toggle P`. Its output
+consists of a `coverage_history` summary, one `coverage_run` per run with
+percentage-point changes from its predecessor (`delta_pp`), and optionally
+up to `--limit` uncovered `coverage_gap` locations, line and branch first.
+The summary includes the combined line (including branch) and toggle counts,
+the total number of uncovered points and any gate failures. The default scope
+is the scored design owners. Use `--ownership` to select one owner instead.
+
+Each point retains its full Verilator key, including instance. Combine counts
+in memory only when the saved simulation input fingerprint, top, parameter
+overrides, extra testbench compiler arguments, selected file ownership and
+point keys agree. Recompute file and owner totals from the local data and
+check them against the report. New coverage and case reports also record
+`data_sha256` for the merged data. Older reports use the totals check alone.
+Missing, inconsistent or partial results produce `invalid_coverage_run`.
+
+Minimum percentages (0 through 100) apply to the unrounded combined ratios.
+`--fail-on-regression` compares the current run alone to the first named run
+and fails on a decrease in either metric. Exit 1 on invalid data, a failed
+gate or an explicitly required metric with no points. Exit 2 for invalid
+options, including duplicate runs or a regression check without a baseline.
+These checks apply to the report command. Functional goals are per simulation.
 
 ### RTL Functional Coverage
 
