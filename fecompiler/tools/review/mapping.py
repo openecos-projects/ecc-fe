@@ -14,6 +14,7 @@ from typing import Any
 
 from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path
+from fecompiler.tools.review.equivalence import run_equivalence
 from fecompiler.tools.review.probe_diagnostics import _diagnostics_from_log, _yosys_failure_reason
 from fecompiler.tools.review.probe_script import INTEGER_PARAMETER, read_design
 from fecompiler.tools.review.yosys_env import _yosys_runtime_env
@@ -108,10 +109,12 @@ def summarize(stats: dict, top: str, blackboxes: set[str], models: set[str], seq
     }
 
 
-def _script(probe: dict, parameters: tuple[str, ...]) -> str:
+def _script(probe: dict, parameters: tuple[str, ...], prove: bool) -> str:
     lines = read_design(
         probe["inputs"], probe["top_module"], probe["frontend"], parameters, keep_hierarchy=True,
     )
+    if prove:
+        lines.append("write_rtlil original.il")
     return "\n".join([
         *lines,
         "proc",
@@ -131,16 +134,30 @@ def _script(probe: dict, parameters: tuple[str, ...]) -> str:
     ])
 
 
-def run_mapping(workspace: dict, step: Any, probe: dict) -> dict:
-    """Publish only current-run artifacts, including diagnostics on a partial map."""
+def run_mapping(workspace: dict, step: Any, probe: dict) -> tuple[dict, dict]:
+    """Keep the pre-synthesis RTL and library snapshot alive through the proof."""
+    prove = config_text(workspace, "review_equivalence").lower() == "true"
+    report = Path(step.report["dir"])
     setting = config_text(workspace, "review_liberty")
+    if prove or (report / "equivalence.json").is_file():
+        for name in ("equivalence.json", "equivalence.log", "counterexample.vcd"):
+            (report / name).unlink(missing_ok=True)
+    if not setting and not (report / "mapping.json").is_file() and not prove:
+        return {}, {}
+    with TemporaryDirectory(dir=step.output["dir"]) as temporary:
+        work = Path(temporary)
+        mapping = _map(workspace, step, probe, work, setting, prove)
+        proof = run_equivalence(step, probe, mapping, work) if prove else {}
+        return mapping, proof
+
+
+def _map(workspace: dict, step: Any, probe: dict, work: Path, setting: str, prove: bool) -> dict:
+    """Publish only current-run artifacts, including diagnostics on a partial map."""
     output = Path(step.output["dir"])
     report = Path(step.report["dir"])
     netlist = output / "mapped.v"
     log = report / "mapping.log"
     path = report / "mapping.json"
-    if not setting and not path.is_file():
-        return {}
     for artifact in (netlist, log, path):
         artifact.unlink(missing_ok=True)
     if not setting:
@@ -164,34 +181,32 @@ def run_mapping(workspace: dict, step: Any, probe: dict) -> dict:
         yosys = probe["command"][0]
         # A private snapshot keeps the library path out of the script and gives
         # dfflibmap, ABC and stat identical contents even if the original changes.
-        with TemporaryDirectory(dir=output) as temporary:
-            work = Path(temporary)
-            snapshot = work / "cells.lib"
-            shutil.copyfile(library, snapshot)
-            with snapshot.open("rb") as stream:
-                result["liberty_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
-            (work / "mapping.ys").write_text(_script(probe, parameters), encoding="utf-8")
-            run = run_tool(
-                [yosys, "-s", "mapping.ys"], cwd=work, log_path=log,
-                session_dir=Path(step.script["dir"]), env=_yosys_runtime_env(yosys),
-                timeout=tool_timeout("mapping"),
+        snapshot = work / "cells.lib"
+        shutil.copyfile(library, snapshot)
+        with snapshot.open("rb") as stream:
+            result["liberty_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+        (work / "mapping.ys").write_text(_script(probe, parameters, prove), encoding="utf-8")
+        run = run_tool(
+            [yosys, "-s", "mapping.ys"], cwd=work, log_path=log,
+            session_dir=Path(step.script["dir"]), env=_yosys_runtime_env(yosys),
+            timeout=tool_timeout("mapping"),
+        )
+        if run.timed_out:
+            result.update(status="timeout", reason="Yosys technology mapping timed out")
+        elif run.returncode:
+            result["reason"] = _yosys_failure_reason(_diagnostics_from_log(run.output), run.output, run.returncode)
+        else:
+            stats = json.loads((work / "stats.json").read_text(encoding="utf-8"))
+            boxes, models, sequential = (
+                set((work / name).read_text(encoding="utf-8").splitlines())
+                for name in ("blackboxes.txt", "models.txt", "sequential.txt")
             )
-            if run.timed_out:
-                result.update(status="timeout", reason="Yosys technology mapping timed out")
-            elif run.returncode:
-                result["reason"] = _yosys_failure_reason(_diagnostics_from_log(run.output), run.output, run.returncode)
-            else:
-                stats = json.loads((work / "stats.json").read_text(encoding="utf-8"))
-                boxes, models, sequential = (
-                    set((work / name).read_text(encoding="utf-8").splitlines())
-                    for name in ("blackboxes.txt", "models.txt", "sequential.txt")
-                )
-                summary = summarize(stats, top, boxes, models, sequential)
-                mapped = work / "mapped.v"
-                if not mapped.stat().st_size:
-                    raise ValueError("Yosys produced an empty mapped netlist")
-                mapped.replace(netlist)
-                result.update(summary, netlist=str(netlist))
+            summary = summarize(stats, top, boxes, models, sequential)
+            mapped = work / "mapped.v"
+            if not mapped.stat().st_size:
+                raise ValueError("Yosys produced an empty mapped netlist")
+            mapped.replace(netlist)
+            result.update(summary, netlist=str(netlist))
     except (OSError, ValueError, RuntimeError) as error:
         result["reason"] = str(error)
     except (KeyError, TypeError, AttributeError, IndexError, OverflowError) as error:

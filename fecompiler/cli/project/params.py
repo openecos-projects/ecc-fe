@@ -64,6 +64,15 @@ PARAMETERS = (
         advanced=True,
     ),
     ParameterSchema(
+        "review.equivalence",
+        "review_equivalence",
+        "boolean",
+        False,
+        "review",
+        "Require EQY to prove RTL and mapped netlist equivalence using review.liberty.",
+        advanced=True,
+    ),
+    ParameterSchema(
         "review.sdc",
         "review_sdc",
         "string",

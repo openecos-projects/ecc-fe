@@ -234,9 +234,13 @@ def finalize_review_report(
         summary["mapping"] = {
             key: mapping.get(key) for key in ("status", "reason", "cells", "area")
         }
+    proof = report.get("equivalence")
+    if proof:
+        summary["equivalence"] = {key: proof.get(key) for key in ("status", "reason", "partition")}
     if (
         actionable_counts["error"] or actionable_counts["warning"] or buddy.get("violations")
         or (mapping and mapping["status"] != "complete")
+        or (proof and proof["status"] != "proven")
         or constraints.get("status") == "needs_review"
     ):
         summary["status"] = "needs_attention"

@@ -42,6 +42,7 @@ _DEFAULT_TIMEOUT_SECONDS = {
     # elaboration, so its limit is short.
     "review": 45,
     "mapping": 30 * 60,
+    "equivalence": 30 * 60,
 }
 
 

@@ -30,9 +30,11 @@ class RtlReviewStep(BaseStep):
         )
         probe, crossing, buddy, findings = run_review_probes(workspace, step)
         report = merge_structural_probe(report, probe)
-        mapping = run_mapping(workspace, step, probe)
+        mapping, proof = run_mapping(workspace, step, probe)
         if mapping:
             report["mapping"] = mapping
+        if proof:
+            report["equivalence"] = proof
         report["clockcross"] = crossing
         report["rtl_buddy_cdc"] = buddy
         report["issues"].extend(findings)
@@ -126,6 +128,7 @@ def _format_log(report: dict[str, Any]) -> str:
         ])
     crossing = report.get("clockcross", {})
     lines.extend(f"[rtl-review] {line}" for line in _mapping_lines(report))
+    lines.extend(f"[rtl-review] {line}" for line in _equivalence_lines(report))
     lines.append(
         f"[rtl-review] clockcross_status={crossing.get('status', 'not run')} reason={crossing.get('reason', '')}"
     )
@@ -145,6 +148,19 @@ def _format_log(report: dict[str, Any]) -> str:
             parts.append(f"({evidence})")
         lines.append(" ".join(parts))
     return "\n".join(lines) + "\n"
+
+
+def _equivalence_lines(report: dict) -> list[str]:
+    proof = report.get("equivalence")
+    if not proof:
+        return []
+    lines = [
+        f"EQY equivalence: {proof['status']} {proof['reason']}".rstrip(),
+        f"Proof report: {proof['report']}",
+    ]
+    if proof.get("trace"):
+        lines.append(f"Counterexample: {proof['trace']}")
+    return lines
 
 
 def _mapping_lines(report: dict) -> list[str]:
@@ -239,6 +255,7 @@ def _format_summary_markdown(report: dict[str, Any]) -> str:
         f"- Max fanin: {metrics.get('max_fanin', 0)}",
         f"- Max combinational depth: {metrics.get('max_comb_depth', 0)}",
         *(f"- {line}" for line in _mapping_lines(report)),
+        *(f"- {line}" for line in _equivalence_lines(report)),
         "",
         "## CDC / RDC",
         "",
@@ -307,6 +324,7 @@ def _review_passed(report: dict[str, Any]) -> bool:
     return (
         bool(report.get("source_files"))
         and ("mapping" not in report or report["mapping"].get("status") == "complete")
+        and ("equivalence" not in report or report["equivalence"].get("status") == "proven")
         and not _review_is_blocked_by_yosys_precheck(report)
         and crossing.get("status") not in {"failed", "timeout"}
         and report.get("rtl_buddy_cdc", {}).get("status") not in {"failed", "timeout"}

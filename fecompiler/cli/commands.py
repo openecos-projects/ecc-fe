@@ -1209,9 +1209,13 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
     records: list[dict[str, object]] = []
     settings = _doctor_settings(context)
     rtl = settings if settings.get("frontend_design_kind") == "generic_rtl" else {}
-    library = settings.get("review_liberty") if command_input.step in (None, "", "review") else None
-    if library:
+    check_review = command_input.step in (None, "", "review")
+    library = settings.get("review_liberty") if check_review else None
+    equivalence = check_review and str(settings.get("review_equivalence")).lower() == "true"
+    if library or equivalence:
         try:
+            if not library:
+                raise ValueError("review.equivalence requires review.liberty")
             path = resolve_config_path(settings, str(library))
             if not path.is_file() or not path.stat().st_size:
                 raise ValueError(f"missing or empty Liberty file: {path}")
@@ -1277,8 +1281,12 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                     ("yosys", "Yosys", ("yosys",), True),
                     ("sby", "SymbiYosys", ("sby",), True),
                 )
+    if equivalence:
+        relevant += (("eqy", "EQY", ("eqy",), True),)
+        if not any(check[0] == "make" for check in relevant):
+            relevant += (("make", "Make", ("make",), True),)
     for check_id, label, candidates, required in relevant:
-        if library and check_id == "yosys":
+        if (library or equivalence) and check_id == "yosys":
             from fecompiler.tools.review.yosys_env import _resolve_yosys
 
             required = True
@@ -2319,6 +2327,7 @@ def _doctor_remediation(
         "rtl-buddy-cdc": "Set ECOS_RTL_BUDDY_CDC or add rtl-buddy-cdc to PATH.",
         "cocotb-config": "Add the bin directory of a cocotb 2.x environment to PATH.",
         "sby": "Add SymbiYosys and the solvers named in the .sby file to PATH.",
+        "eqy": "Add the OSS CAD Suite bin directory containing EQY and Yosys to PATH.",
         "iverilog": "Add the Icarus Verilog bin directory to PATH.",
         "vvp": "Add the Icarus Verilog bin directory to PATH.",
         "cxx": "Install a host C++ compiler and ensure c++ is on PATH.",

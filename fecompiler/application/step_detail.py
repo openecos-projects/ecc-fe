@@ -474,6 +474,7 @@ def _build_frontend_review_payload(step: Any) -> dict[str, Any]:
         "clockcross": data.get("clockcross", {}),
         "rtl_buddy_cdc": data.get("rtl_buddy_cdc", {}),
         **({"mapping": data["mapping"]} if "mapping" in data else {}),
+        **({"equivalence": data["equivalence"]} if "equivalence" in data else {}),
         "profiles": data.get("profiles", []),
         "next_analyzers": data.get("next_analyzers", []),
         "delta": data.get("delta", {}),
@@ -906,6 +907,11 @@ def _build_review_source_artifacts(step: Any) -> list[dict[str, str]]:
         return []
 
     artifacts: list[dict[str, str]] = []
+    proof = data.get("equivalence")
+    if isinstance(proof, dict):
+        for key, label in (("report", "Equivalence"), ("log", "EQY log"), ("trace", "Counterexample")):
+            if item := _existing_path_item(proof.get(key, ""), label):
+                artifacts.append(item)
     mapping = data.get("mapping")
     if isinstance(mapping, dict):
         for key, label in (("report", "Technology mapping"), ("netlist", "Mapped netlist"), ("log", "Mapping log")):

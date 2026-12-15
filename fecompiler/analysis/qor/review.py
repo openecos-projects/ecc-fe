@@ -198,6 +198,15 @@ def _review_qor(step: Any, workspace: dict[str, Any]) -> _QorResult:
         "top_module": str(precheck.get("top_module") or ""),
         "review_waivers": workspace.get("review_waivers", []),
     }
+    proof = _record(report.get("equivalence"))
+    if proof:
+        result.gates.append(_gate(
+            "equivalence", "Proven RTL to netlist equivalence", int(proof.get("status") == "proven"),
+            "==", 1, _source(report_path, "/equivalence/status"),
+        ))
+        result.comparison["equivalence"] = {
+            key: proof.get(key) for key in ("strategy", "depth", "group")
+        }
     mapping = _record(report.get("mapping"))
     if mapping:
         complete = mapping.get("status") == "complete"
