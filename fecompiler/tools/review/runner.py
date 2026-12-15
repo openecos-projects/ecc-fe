@@ -10,6 +10,7 @@ from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.fe.subflow import update_substep_ok
 from fecompiler.tools.review.analyzer import build_rtl_review, finalize_review_report, merge_structural_probe
 from fecompiler.tools.review.crossings import run_review_probes
+from fecompiler.tools.review.mapping import run_mapping
 from fecompiler.tools.review.subflow import ReviewSubFlowEnum, init_review_subflow
 from fecompiler.utility.json import json_read, json_write
 
@@ -29,6 +30,9 @@ class RtlReviewStep(BaseStep):
         )
         probe, crossing, buddy, findings = run_review_probes(workspace, step)
         report = merge_structural_probe(report, probe)
+        mapping = run_mapping(workspace, step, probe)
+        if mapping:
+            report["mapping"] = mapping
         report["clockcross"] = crossing
         report["rtl_buddy_cdc"] = buddy
         report["issues"].extend(findings)
@@ -121,6 +125,7 @@ def _format_log(report: dict[str, Any]) -> str:
             ),
         ])
     crossing = report.get("clockcross", {})
+    lines.extend(f"[rtl-review] {line}" for line in _mapping_lines(report))
     lines.append(
         f"[rtl-review] clockcross_status={crossing.get('status', 'not run')} reason={crossing.get('reason', '')}"
     )
@@ -140,6 +145,26 @@ def _format_log(report: dict[str, Any]) -> str:
             parts.append(f"({evidence})")
         lines.append(" ".join(parts))
     return "\n".join(lines) + "\n"
+
+
+def _mapping_lines(report: dict) -> list[str]:
+    mapping = report.get("mapping")
+    if not mapping:
+        return []
+    lines = [f"Technology mapping: {mapping['status']} {mapping['reason']}".rstrip(),
+             f"Liberty: {mapping['liberty']}", f"Report: {mapping['report']}"]
+    if mapping["status"] == "complete":
+        lines.append(
+            f"Cells: {mapping['cells']}, area: {mapping['area']} Liberty units "
+            f"(combinational {mapping['combinational_area']}, sequential {mapping['sequential_area']})"
+        )
+        for row in mapping["modules"][:10]:
+            lines.append(f"{row['module']} x{row['instances']}: {row['cells']} cells, local area {row['known_area']}")
+    elif mapping["status"] == "partial":
+        lines.append(f"Known area only: {mapping['known_area']} Liberty units")
+        for gap in mapping["gaps"][:10]:
+            lines.append(f"{gap['module']}: {gap['count']} x {gap['type']} ({gap['reason']})")
+    return lines
 
 
 def _constraint_lines(crossing: dict[str, Any]) -> list[str]:
@@ -213,6 +238,7 @@ def _format_summary_markdown(report: dict[str, Any]) -> str:
         f"- Max fanout: {metrics.get('max_fanout', 0)}",
         f"- Max fanin: {metrics.get('max_fanin', 0)}",
         f"- Max combinational depth: {metrics.get('max_comb_depth', 0)}",
+        *(f"- {line}" for line in _mapping_lines(report)),
         "",
         "## CDC / RDC",
         "",
@@ -280,6 +306,7 @@ def _review_passed(report: dict[str, Any]) -> bool:
     crossing = report.get("summary", {}).get("clockcross", {})
     return (
         bool(report.get("source_files"))
+        and ("mapping" not in report or report["mapping"].get("status") == "complete")
         and not _review_is_blocked_by_yosys_precheck(report)
         and crossing.get("status") not in {"failed", "timeout"}
         and report.get("rtl_buddy_cdc", {}).get("status") not in {"failed", "timeout"}

@@ -19,11 +19,9 @@ from fecompiler.tools.review.netlist_graph import (
     _source_location_from_attrs,
     _with_absolute_sources,
 )
+from fecompiler.tools.review.probe_script import INTEGER_PARAMETER
 from fecompiler.tools.review.rtl_buddy import run_rtl_buddy
 from fecompiler.tools.review.structural_probe import run_structural_probe
-
-# Values go into a Yosys script. Accept only literal integer overrides here.
-_PARAMETER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*=(?:-?\d[\d_]*|\d*'[sS]?[bBoOdDhH][a-fA-F0-9_xXzZ]+)")
 
 
 def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict, dict, list[dict]]:
@@ -40,14 +38,14 @@ def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict,
 
     executable = tool_executable("clockcross")
     overrides = tuple(config_list(workspace, "design_parameters"))
-    supported = all(_PARAMETER.fullmatch(value) for value in overrides)
+    supported = all(INTEGER_PARAMETER.fullmatch(value) for value in overrides)
     sdc = config_text(workspace, "review_sdc")
     requested = config_text(workspace, "review_rtl_buddy_cdc", "true").lower() == "true"
     buddy = tool_executable("rtl-buddy-cdc") if requested and sdc else None
     enabled = supported and bool(executable or buddy)
     probe = run_structural_probe(
         workspace, step, flat_netlist=flat if enabled else None,
-        parameters=overrides if enabled else (),
+        parameters=overrides if supported and (enabled or config_text(workspace, "review_liberty")) else (),
     )
     skip_reason = ""
     if not supported:

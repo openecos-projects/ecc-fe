@@ -198,6 +198,26 @@ def _review_qor(step: Any, workspace: dict[str, Any]) -> _QorResult:
         "top_module": str(precheck.get("top_module") or ""),
         "review_waivers": workspace.get("review_waivers", []),
     }
+    mapping = _record(report.get("mapping"))
+    if mapping:
+        complete = mapping.get("status") == "complete"
+        result.gates.append(_gate(
+            "technology_mapping", "Complete technology mapping", int(complete),
+            "==", 1, _source(report_path, "/mapping/status"),
+        ))
+        result.comparison["mapping"] = {
+            key: mapping.get(key) for key in ("liberty_sha256", "parameters", "yosys", "frontend")
+        }
+        if complete:
+            for key, title in (
+                ("cells", "Mapped cells"), ("area", "Mapped area"),
+                ("sequential_area", "Sequential area"), ("combinational_area", "Combinational area"),
+            ):
+                _append_optional_metric(
+                    result, f"mapped_{key}", title, mapping.get(key),
+                    "count" if key == "cells" else "liberty", "area", "lower_is_better",
+                    "technology_mapping", _source(report_path, f"/mapping/{key}"),
+                )
     return result
 
 

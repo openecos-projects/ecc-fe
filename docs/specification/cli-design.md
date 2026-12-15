@@ -282,10 +282,12 @@ disables that limit):
 | One test program build | 30 min | `ECOS_FE_TIMEOUT_PROGRAM_BUILD` |
 | One simulation case | 4 h | `ECOS_FE_TIMEOUT_SIM_CASE` |
 | Yosys structural precheck of review | 45 s | `ECOS_FE_TIMEOUT_REVIEW` |
+| Requested Liberty mapping in review | 30 min | `ECOS_FE_TIMEOUT_MAPPING` |
 
 The precheck is a quick look before elaboration, so its limit is short. When
-it is reached the precheck is recorded as timed out and review does not fail;
-a large CPU can need minutes (CVA6 took about 7.5 minutes).
+it is reached the precheck is recorded as timed out. Review can continue
+unless a requested mapping requires the precheck. A large CPU can need
+minutes (CVA6 took about 7.5 minutes).
 
 ## Resource Contract
 
@@ -521,6 +523,28 @@ Commands follow the flow of the design:
   the run lacks the step only because it was created before the project's
   settings added it, `reason` says so and `new_run_cmd` creates a run that
   has it.
+
+### Early Standard-Cell Area Estimates
+
+`ecc-fe run --run-id area --to review --set review.liberty=lib/typical.lib`
+requests hierarchical Yosys and ABC mapping. This advanced setting defaults
+to empty. A relative path resolves against the project directory. The library
+content participates in review freshness checks. `doctor --step review` checks
+the configured file and requires Yosys when a library is set.
+
+Mapping needs a successful structural precheck, integer parameter overrides,
+and Yosys with ABC and hierarchical JSON statistics. It uses the precheck's
+design inputs and a private snapshot of one Liberty file. Under `review_fe/`,
+`report/mapping.json` records the library SHA-256, frontend, tool version,
+cell counts, and module contributions. Each module counts its own cells
+across all instances. Sequential area includes flip-flops and latches.
+Area uses library units. `output/mapped.v` is diagnostic and handoff uses RTL.
+
+Only `complete` publishes area trends and passes the mapping gate. `partial`
+lists affected modules, cell types and counts in `gaps` and retains known
+area while leaving total and split areas null. Tool errors, missing inputs
+and timeouts stop review. Inspect `report failure` and `report/mapping.log`
+when available. Compare estimates under the same library and tool settings.
 
 ### Simulating An RTL Design
 

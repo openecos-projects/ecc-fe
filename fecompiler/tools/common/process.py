@@ -41,6 +41,7 @@ _DEFAULT_TIMEOUT_SECONDS = {
     # The Yosys structural precheck of review: a quick look before
     # elaboration, so its limit is short.
     "review": 45,
+    "mapping": 30 * 60,
 }
 
 

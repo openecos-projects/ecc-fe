@@ -469,6 +469,34 @@ ecc-fe doctor --step sim
 前端 catalog 和资源清单。Yosys 和 clockcross 是 review 的可选工具，
 缺失时 `doctor` 提示 `attention`。
 
+### 提前估算标准单元面积
+
+在项目目录中指定一个 Liberty 标准单元库（`.lib`）。库中定义了门和触发器的功能及面积。
+`review.liberty` 是高级参数，留空时跳过映射。相对路径从项目目录解析。
+
+```bash
+ecc-fe run --run-id area --to review --set review.liberty=lib/typical.lib
+ecc-fe doctor --run-id area --step review
+cat runs/area/review_fe/report/mapping.json
+```
+
+`doctor` 检查库文件是否存在且非空，以及 Yosys 是否可用。运行时需要结构预检成功，
+并使用支持 `stat -json -hierarchy` 的 Yosys 和 ABC。映射复用预检的设计文件、顶层、
+宏和整数参数。Yosys 先综合，再将时序单元和组合逻辑映射到选定库。
+映射默认限时 30 分钟，可用 `ECOS_FE_TIMEOUT_MAPPING` 设置秒数。
+
+- `complete` 时，`cells_by_type` 按类型列出数量，`area` 是按库定义单位计算的总面积。
+  `sequential_area` 包含触发器和锁存器，`combinational_area` 是其余面积。
+  `modules` 按本层单元的面积贡献排序，同类模块已乘实例数，子模块单列。
+  `runs/area/review_fe/output/mapped.v` 保存映射网表。交接继续使用原设计 RTL。
+- `partial` 时，`gaps` 列出黑盒、未映射单元或缺少面积与模型的单元及所在模块。
+  `known_area` 仅供排查，总面积、分类面积和占比留空。此时网表只供诊断。
+- `partial`、`failed` 和 `timeout` 都会阻止 review 通过。用 `ecc-fe report failure --run-id area`
+  查看原因。库内容变化会使已有结果过期，修好库后用 `ecc-fe run --run-id area --from review` 重跑。
+
+比较面积时核对 `liberty_sha256`、设计参数和工具版本。面积估算仅覆盖映射的标准单元，
+布局布线后的芯片面积、时序和功耗需要单独验证。
+
 ### 跨时钟域和跨复位域预检
 
 注册表提供 `tool:clockcross` 后，可执行 `ecc-fe resource install clockcross`，

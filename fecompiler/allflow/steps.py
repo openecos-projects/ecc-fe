@@ -107,10 +107,14 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
         tool="fe",
         handler="fecompiler.tools.review.runner:RtlReviewStep",
         qor_report="rtl_review.json",
-        config_fields=("review_waivers", "review_sdc", "review_sync_groups", "review_rtl_buddy_cdc", "design_parameters"),
-        config_files=("review_sdc",),
+        config_fields=(
+            "review_waivers", "review_sdc", "review_sync_groups", "review_rtl_buddy_cdc",
+            "review_liberty", "design_parameters",
+        ),
+        config_files=("review_sdc", "review_liberty"),
         source_files=(
             "tools/review/runner.py",
+            "tools/review/mapping.py",
             "tools/review/analyzer.py",
             "tools/review/crossings.py",
             "tools/review/clock_constraints.py",
