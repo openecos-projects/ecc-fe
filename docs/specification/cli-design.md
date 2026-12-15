@@ -999,12 +999,27 @@ checks the case report digest.
 
 Verilator receives `--assert --coverage-user --coverage-per-instance`.
 The case report records `assertions_requested` and raw `functional_hits`.
-The `functional` section sums matching user counters from passing simulations
+The `functional` section sums matching counters from passing simulations
 by expanded case name. Its percentage is the fraction of required goals met.
 A goal may be `met`, `below_target`, `missing` (no matching counter), or
 `waived`. A full run fails on any unmet required goal. JUnit includes a
 `[functional coverage]` failure for this condition. Diagnostic runs report
 `partial` and leave the full coverage gate unevaluated.
+
+Use a plain `point` for named `cover` statements and prefix a Verilator
+covergroup counter with `covergroup:`, e.g. `{"point":"covergroup:cg.cp.hi"}`.
+Match the complete, case-sensitive `h` field and the final `bin` component.
+The three-component form requests group totals. An instance-qualified goal
+requires an exact instance-qualified counter. Group totals alone cannot
+establish per-instance coverage, even with `--coverage-per-instance`.
+
+For bins, cases can include `bin_sources` (definition locations) and
+`bin_issues` (status and reason). A goal is `ambiguous` when only a group
+total is available for a requested instance or the same name maps to
+multiple definitions. Special bins (ignore, illegal, default) and incomplete
+bin metadata are `unsupported`. Both states fail required goals. Zero hits
+with a counter are `below_target`, distinct from a `missing` counter.
+Unmet bin goals include a diagnostic `detail` with case or seed evidence.
 
 Without `--ownership`, `report coverage` includes a `functional_coverage`
 summary followed by `coverage_goal` records, even when code coverage is off.

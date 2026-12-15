@@ -934,6 +934,39 @@ ecc-fe report coverage --project bridge-demo --run-id full
   `report coverage --limit N` 优先列出未达标项，文件和场景各显示最多 N 条。
   `--ownership` 只筛选代码覆盖率。
 
+#### 在同一份计划中检查 Covergroup 分箱
+
+假设测试平台 `tb` 在检查一个反相器，输入为 `x`，输出为 `y`。在模块中声明覆盖组，
+在每次输入稳定、检查输出时调用 `a.sample()`。分箱分别统计低值和高值的采样次数。
+
+```systemverilog
+covergroup cg;
+  cp: coverpoint x { bins lo = {0}; bins hi = {1}; }
+endgroup
+cg a = new;
+```
+
+如果检查代码里还有 `good: cover (y == ~x);`，可以把三个目标写在一起。
+用自检断言或参考模型判断输出是否正确。命中 `good` 只代表这次比较成立。
+
+```json
+[
+  {"point": "tb.good"},
+  {"point": "covergroup:cg.cp.lo"},
+  {"point": "covergroup:cg.cp.hi", "min_hits": 1}
+]
+```
+
+- `covergroup:` 后填写 Verilator 输出的完整分箱名，依次是覆盖组、覆盖点和分箱。
+  普通命名 `cover` 继续使用原有路径。数组和交叉分箱需按实际输出填写，如
+  `covergroup:cg.cy.vals[0]`。仿真器支持的语法及输出字段随版本而异。
+- `cg.cp.hi` 统计组总数。只有仿真器实际输出了完整实例名，才能使用
+  `covergroup:tb.a.cg.cp.hi` 检查单个实例。仅有组总数或同名分箱来自多处定义时，
+  相关目标显示 `ambiguous`。忽略、非法、默认分箱及元数据不完整的分箱显示 `unsupported`。
+- `below_target` 时查看 `hits` 和 `by_case`。例如 `invert[seed=17]=0` 表示该用例
+  已产生计数器但未命中。`missing` 时检查分箱名、构建选项和仿真器支持情况。
+  上述状态都会阻止必需目标通过。每个通过用例的计数只能贡献给匹配的目标。
+
 ### 导出给 CI：SARIF 和 JUnit
 
 ```bash
