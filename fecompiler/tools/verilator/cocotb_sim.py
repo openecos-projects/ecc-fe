@@ -172,4 +172,4 @@ def simulate(
             failure = {"kind": "tool_error", "message": f"cocotb exited with status {result.returncode}"}
     case.update(ok=failure is None, failure=failure)
     if goals:
-        case["functional_hits"] = functional.collect(directory / "coverage.dat", goals)
+        case["functional_hits"] = functional.collect(directory / "coverage.dat", goals, case=case)

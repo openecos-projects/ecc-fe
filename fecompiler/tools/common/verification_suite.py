@@ -10,6 +10,7 @@ from typing import Any
 from fecompiler.tools.common.tool_config import design_parameter_overrides
 
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+BIN_PREFIX = "covergroup:"
 _FIELDS = {
     "cases": {"name", "top", "files", "parameters", "seeds", "plusargs", "cocotb",
               "pass_pattern", "fail_pattern"},
@@ -65,6 +66,10 @@ def read_coverage_plan(path: Path) -> list[dict[str, Any]]:
         point = _strings([goal.get("point")], "point")[0]
         if "." not in point or "*" in point or point in seen:
             raise ValueError(f"expected a unique, exact hierarchical point: {point!r}")
+        if point.startswith(BIN_PREFIX):
+            parts = point.removeprefix(BIN_PREFIX).split(".")
+            if len(parts) < 3 or any(not part or re.search(r"[\s:]", part) for part in parts):
+                raise ValueError(f"expected covergroup:[instance.]group.coverpoint.bin: {point!r}")
         seen.add(point)
         goal["point"] = point
         minimum = goal.setdefault("min_hits", 1)

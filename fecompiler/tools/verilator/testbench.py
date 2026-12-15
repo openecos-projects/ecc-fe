@@ -490,6 +490,8 @@ class TestbenchSimStep(BaseStep):
                     lines.append(
                         f"  {goal['status']} {goal['point']} hits={goal['hits']} target={goal['min_hits']}"
                     )
+                    if goal.get("detail"):
+                        lines.append(f"    {goal['detail']}")
             summary = "\n".join(lines) + "\n"
             (report_dir / "log.txt").write_text(summary, encoding="utf-8")
             Path(step.log["file"]).write_text(summary, encoding="utf-8")
@@ -704,7 +706,7 @@ class TestbenchSimStep(BaseStep):
             )
         case.update(ok=failure is None, returncode=returncode, failure=failure)
         if settings["goals"]:
-            case["functional_hits"] = functional.collect(data, settings["goals"])
+            case["functional_hits"] = functional.collect(data, settings["goals"], case=case)
 
     def _coverage(
         self,

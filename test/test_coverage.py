@@ -11,7 +11,7 @@ import pytest
 from fecompiler.cli import main as cli_main
 from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.fe.builder import build_step, build_step_space
-from fecompiler.tools.verilator import coverage, testbench
+from fecompiler.tools.verilator import coverage, functional, testbench
 from fecompiler.tools.verilator.sim import SimStep
 
 
@@ -364,6 +364,103 @@ def test_functional_goals_count_only_matching_instances_in_passing_cases(tmp_pat
     assert report["functional"]["status"] == "partial"
 
 
+def _bin(name: str, source="tb.sv", extra="") -> str:
+    return (
+        f"\x01t\x02covergroup\x01page\x02v_covergroup/cg\x01f\x02{source}\x01l\x027\x01n\x0228"
+        f"\x01bin\x02{name.rsplit('.', 1)[-1]}{extra}\x01h\x02{name}"
+    )
+
+
+def test_covergroup_plan_keeps_user_points_separate_and_reports_seed_counts(tmp_path, monkeypatch):
+    (tmp_path / "plan.json").write_text(json.dumps([
+        {"point": "cg.cp.lo"},
+        {"point": "covergroup:cg.cp.lo", "min_hits": 3},
+        {"point": "covergroup:cg.cp.hi"},
+        {"point": "covergroup:cg.cp.absent"},
+        {"point": "covergroup:cg.cp.off", "waiver": {"reason": "off", "reviewer": "DV"}},
+    ]))
+    (tmp_path / "suite.json").write_text(json.dumps({"cases": [
+        {"name": "check", "seeds": [17, 19]}, {"name": "bad", "pass_pattern": "never"},
+    ]}))
+    workspace, bench = _testbench_workspace(
+        tmp_path, testbench_suite="../suite.json", testbench_coverage_plan="../plan.json",
+    )
+    _fake_tools(monkeypatch, bench, points={
+        _key("tb.sv", "user", "lo").replace("top.m", "cg.cp.lo"): 5,
+        _bin("cg.cp.lo"): 1, _bin("cg.cp.hi"): 0, _bin("cg.cp.off"): 2,
+    })
+    step, report = _run_sim(workspace)
+    assert not SimStep().check_result(step)
+    result = report["functional"]
+    user, lo, hi, absent, waived = result["goals"]
+    assert user["hits"] == 10 and user["status"] == "met"
+    assert lo["hits"] == 2 and lo["status"] == "below_target"
+    assert lo["by_case"] == {"check[seed=17]": 1, "check[seed=19]": 1}
+    assert hi["status"] == "below_target" and hi["hits"] == 0
+    assert absent["status"] == "missing" and not absent["by_case"]
+    assert waived["status"] == "waived" and waived["hits"] == 4
+    assert result["required"] == 4 and result["met"] == 1
+    assert "check[seed=19]=0" in functional.failure_message(result)
+    workspace["testbench_case"] = "check[seed=17]"
+    step, report = _run_sim(workspace)
+    assert SimStep().check_result(step)
+    assert report["functional"]["status"] == "partial"
+
+
+def test_mixed_plan_accepts_cover_and_bins_from_the_same_simulation(tmp_path, monkeypatch):
+    (tmp_path / "plan.json").write_text(json.dumps([
+        {"point": "tb.good"}, {"point": "covergroup:cg.cp.lo"}, {"point": "covergroup:cg.cp.hi"},
+    ]))
+    workspace, bench = _testbench_workspace(tmp_path, testbench_coverage_plan="../plan.json")
+    _fake_tools(monkeypatch, bench, points={
+        _key("tb.sv", "user", "good").replace("top.m", "tb.good"): 2,
+        _bin("cg.cp.lo"): 1, _bin("cg.cp.hi"): 1,
+    })
+    step, report = _run_sim(workspace)
+    assert SimStep().check_result(step)
+    assert report["functional"]["met"] == 3
+
+
+def test_bin_instance_requires_an_exact_counter(tmp_path):
+    goal = {"point": "covergroup:tb.a.cg.cp.lo", "min_hits": 1}
+    path = _data(tmp_path / "cov.dat", {_bin("cg.cp.lo"): 4, _bin("tb.b.cg.cp.lo"): 5})
+    case = {"ok": True, "name": "check"}
+    case["functional_hits"] = functional.collect(path, [goal], case=case)
+    result = functional.evaluate([goal], [case], partial=False)
+    assert result["goals"][0]["status"] == "ambiguous"
+    assert not case["functional_hits"]
+    _data(path, {_bin("tb.a.cg.cp.lo"): 1, _bin("tb.b.cg.cp.lo"): 2})
+    assert functional.collect(path, [goal]) == {goal["point"]: 1}
+
+
+@pytest.mark.parametrize("same_build", [False, True])
+def test_conflicting_bin_definitions_cannot_satisfy_a_goal(tmp_path, same_build):
+    goal = {"point": "covergroup:cg.cp.lo", "min_hits": 1}
+    a = {_bin("cg.cp.lo", "a.sv"): 1}
+    b = {_bin("cg.cp.lo", "b.sv"): 1}
+    cases = []
+    for i, points in enumerate([a | b] if same_build else [a, b]):
+        case = {"ok": True, "name": f"check{i}"}
+        path = _data(tmp_path / "cov.dat", points)
+        case["functional_hits"] = functional.collect(path, [goal], case=case)
+        cases.append(case)
+    result = functional.evaluate([goal], cases, partial=False)
+    assert result["status"] == "failed"
+    assert result["goals"][0]["status"] == "ambiguous"
+    assert result["goals"][0]["hits"] == 0
+
+
+@pytest.mark.parametrize("kind", ["ignore", "illegal", "default"])
+def test_special_bins_do_not_supply_positive_evidence(tmp_path, kind):
+    goal = {"point": "covergroup:cg.cp.hi", "min_hits": 1}
+    path = _data(tmp_path / "cov.dat", {_bin("cg.cp.hi", extra=f"\x01bin_type\x02{kind}"): 2})
+    case = {"ok": True, "name": "check"}
+    case["functional_hits"] = functional.collect(path, [goal], case=case)
+    result = functional.evaluate([goal], [case], partial=False)
+    assert result["goals"][0]["status"] == "unsupported"
+    assert f"bin_type={kind}" in functional.failure_message(result)
+
+
 @pytest.mark.parametrize("write_data", [True, False])
 def test_coverage_plan_gates_a_passing_simulation(tmp_path, monkeypatch, write_data):
     (tmp_path / "plan.json").write_text('[{"point":"tb.full"}]')
@@ -383,6 +480,8 @@ def test_coverage_plan_gates_a_passing_simulation(tmp_path, monkeypatch, write_d
 @pytest.mark.parametrize("goals", [
     [], [{"point": "tb.full", "min_hits": True}], [{"point": "tb.full", "min_hits": 0}],
     [{"point": "tb.*.full"}], [{"point": "tb.full"}, {"point": "tb.full"}],
+    [{"point": "covergroup:cg.cp"}], [{"point": "covergroup:cg..lo"}],
+    [{"point": "covergroup:cg.cp.*"}], [{"point": "covergroup:cg.cp.lo hi"}],
     [{"point": "tb.full", "waiver": {"reason": "disabled", "reviewer": "verification"}}],
     [{"point": "tb.a"}, {"point": "tb.b", "waiver": {"reason": "disabled"}}],
 ])

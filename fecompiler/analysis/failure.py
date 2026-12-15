@@ -285,11 +285,13 @@ def _sim_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str
     functional = _mapping(_mapping(detail.get("sim")).get("functional"))
     if functional.get("status") == "failed":
         for goal in _items(functional.get("goals")):
-            if goal.get("status") in {"missing", "below_target"}:
+            if goal.get("status") in {"missing", "below_target", "ambiguous", "unsupported"}:
+                goal_detail = goal.get("detail")
                 causes.append(_cause(
                     "functional_coverage",
                     f"{goal.get('point')} {goal.get('status')}, "
-                    f"{goal.get('hits')} hits of {goal.get('min_hits')} required",
+                    f"{goal.get('hits')} hits of {goal.get('min_hits')} required"
+                    + (f" ({goal_detail})" if goal_detail else ""),
                 ))
         advice.append("inspect the planned point names and passing cases in ecc-fe report coverage")
     if not causes:

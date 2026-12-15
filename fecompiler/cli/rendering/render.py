@@ -175,6 +175,8 @@ def _coverage_line(record: dict[str, object]) -> str:
         )
     if record.get("kind") == "coverage_goal":
         line = f"{record['status']}  {record['point']}  hits={record['hits']} target={record['min_hits']}"
+        if record.get("detail"):
+            line += f"  {record['detail']}"
         if record.get("risk"):
             line += f"  risk={record['risk']}"
         waiver = record.get("waiver")
