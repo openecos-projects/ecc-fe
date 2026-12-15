@@ -170,7 +170,7 @@ PARAMETERS = (
         "string",
         "",
         "sim",
-        "JSON file listing RTL testbench cases and optional SymbiYosys tasks.",
+        "JSON file listing SystemVerilog, cocotb and SymbiYosys jobs.",
     ),
     ParameterSchema(
         "testbench.top",

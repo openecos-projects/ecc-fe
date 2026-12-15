@@ -1239,6 +1239,17 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                 if command_input.step == "sim":
                     skip.add("verilator")
                 relevant = tuple(item for item in relevant if item[0] not in skip)
+            if "cocotb-config" in programs:
+                relevant += (("cocotb-config", "cocotb", ("cocotb-config",), True),)
+                for entry in suite["cases"]:
+                    if "cocotb" in entry:
+                        spec = entry["cocotb"]
+                        for src in (spec["file"], *spec["inputs"]):
+                            if not Path(src).is_file():
+                                records.append({
+                                    "kind": "doctor_check", "check": "cocotb_input", "required": True,
+                                    "status": "fail", "label": entry["name"], "error": f"missing {src}",
+                                })
             if "sby" in programs:
                 relevant = tuple(item for item in relevant if item[0] != "yosys") + (
                     ("yosys", "Yosys", ("yosys",), True),
@@ -2181,7 +2192,7 @@ def _step_outside_reason(step: str, context: CommandContext) -> dict[str, object
 
 
 # Verilator 5 introduced --timing, which the simulation build relies on.
-_MINIMUM_TOOL_VERSIONS: dict[str, tuple[int, ...]] = {"verilator": (5, 0)}
+_MINIMUM_TOOL_VERSIONS: dict[str, tuple[int, ...]] = {"verilator": (5, 0), "cocotb-config": (2, 0)}
 
 
 def _version_tuple(version: str | None) -> tuple[int, ...] | None:
@@ -2281,6 +2292,7 @@ def _doctor_remediation(
     }
     system_hints = {
         "rtl-buddy-cdc": "Set ECOS_RTL_BUDDY_CDC or add rtl-buddy-cdc to PATH.",
+        "cocotb-config": "Add the bin directory of a cocotb 2.x environment to PATH.",
         "sby": "Add SymbiYosys and the solvers named in the .sby file to PATH.",
         "cxx": "Install a host C++ compiler and ensure c++ is on PATH.",
         "make": "Install GNU Make and ensure make is on PATH.",

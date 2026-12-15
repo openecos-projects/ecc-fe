@@ -1018,7 +1018,8 @@ def _build_frontend_sim_payload(step: Any) -> dict[str, Any]:
         }
         for key in ("kind", "top", "seed", "plusargs", "design_parameters", "task", "config",
                     "formal_status", "waves", "compile_log", "status", "formal_evidence",
-                    "parameter_check", "functional_hits", "assertions_requested"):
+                    "parameter_check", "functional_hits", "assertions_requested",
+                    "cocotb", "results_xml", "random_seed"):
             if key in raw_case:
                 case[key] = raw_case[key]
         failure = raw_case.get("failure")

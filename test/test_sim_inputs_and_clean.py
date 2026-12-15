@@ -135,7 +135,10 @@ def test_suite_tracks_manifest_testbench_includes_and_formal_inputs(tmp_path):
     workspace = _workspace(tmp_path, [], testbench_suite="../verify.json")
     files = {
         "verify.json": json.dumps({
-            "cases": [{"name": "tb", "files": ["tb.sv"]}],
+            "cases": [
+                {"name": "tb", "files": ["tb.sv"]},
+                {"name": "fifo", "cocotb": {"file": "checks.py", "test": "order", "inputs": ["model.py"]}},
+            ],
             "formal": [{"name": "proof", "config": "job.sby", "inputs": ["data.hex"]}],
         }),
         "tb.sv": '`include "checks.svh"\nmodule tb; endmodule\n',
@@ -143,6 +146,8 @@ def test_suite_tracks_manifest_testbench_includes_and_formal_inputs(tmp_path):
         "job.sby": "[files]\nassertions.sv formal.sv\n",
         "formal.sv": "module assertions; endmodule\n",
         "data.hex": "aa",
+        "checks.py": "import model",
+        "model.py": "WIDTH = 8",
     }
     for name, content in files.items():
         (tmp_path / name).write_text(content)

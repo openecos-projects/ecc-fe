@@ -43,7 +43,7 @@ from fecompiler.tools.common.rtl_ownership import rtl_ownership_map, rtl_source_
 from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.fe.subflow import update_substep_ok
-from fecompiler.tools.verilator import coverage, functional, verification
+from fecompiler.tools.verilator import cocotb_sim, coverage, functional, verification
 from fecompiler.tools.verilator.command import verilator_cmd
 from fecompiler.tools.verilator.formal import run_formal
 from fecompiler.tools.verilator.subflow import SimSubFlowEnum, init_sim_subflow
@@ -58,6 +58,10 @@ _EVIDENCE_LIMIT = 300
 
 class TestbenchSettingsError(ValueError):
     """The testbench settings cannot be used as they are."""
+
+
+def _coverage_enabled(workspace: dict) -> bool:
+    return config_text(workspace, "testbench_coverage").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def testbench_settings(workspace: dict[str, Any]) -> dict[str, Any]:
@@ -112,8 +116,7 @@ def testbench_settings(workspace: dict[str, Any]) -> dict[str, Any]:
         "sources": sources,
         "parameters": applied,
         "parameters_not_applied": not_applied,
-        "coverage": str(config_text(workspace, "testbench_coverage")).strip().lower()
-        in {"1", "true", "yes", "on"},
+        "coverage": _coverage_enabled(workspace),
         "fail_pattern_is_default": fail_pattern_is_default,
         "plusargs": config_list(workspace, "testbench_plusargs"),
         "extra_args": config_list(workspace, "testbench_extra_args"),
@@ -203,7 +206,7 @@ def _line_of(text: str, position: int) -> str:
     return text[start : end if end >= 0 else len(text)].strip()[:_EVIDENCE_LIMIT]
 
 
-def _case_settings(workspace: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+def _sv_case_settings(workspace: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
     params = dict(workspace)
     for key in ("top", "files", "pass_pattern", "fail_pattern", "plusargs"):
         if key in entry:
@@ -216,6 +219,21 @@ def _case_settings(workspace: dict[str, Any], entry: dict[str, Any]) -> dict[str
     unused = [item for item in entry.get("parameters", []) if item not in settings["parameters"]]
     if unused:
         raise TestbenchSettingsError("unknown testbench parameter: " + ", ".join(unused))
+    return settings
+
+
+def _case_settings(workspace: dict, entry: dict) -> dict:
+    if "cocotb" in entry:
+        spec = entry["cocotb"]
+        for path in (spec["file"], *spec["inputs"]):
+            if not Path(path).is_file():
+                raise TestbenchSettingsError(f"missing cocotb input: {path}")
+        settings = {
+            "plusargs": entry.get("plusargs", config_list(workspace, "testbench_plusargs")),
+            "coverage": _coverage_enabled(workspace),
+        }
+    else:
+        settings = _sv_case_settings(workspace, entry)
     if "seeds" in entry and any(
         arg.startswith(("+verilator+seed+", "+seed=")) for arg in settings["plusargs"]
     ):
@@ -285,19 +303,31 @@ class TestbenchSimStep(BaseStep):
 
         detailed = bool(suite_path or strict or selected or required or plan_path)
         builds = []
+        python_build = None
+        with_waves = any(entry.get("cocotb", {}).get("waves") for entry in suite["cases"])
         for index, entry in enumerate(suite["cases"]):
             directory = root / f"build-{index}" if suite_path else root
-            directory.mkdir(exist_ok=True)
             build_log = report_dir / ("testbench.log" if detailed else "log.txt")
             if suite_path:
                 build_log = directory / "compile.log"
             try:
                 settings = _case_settings(workspace, entry) if suite_path else testbench_settings(workspace)
+                if "cocotb" in entry:
+                    if python_build is None:
+                        python_build = cocotb_sim.build(
+                            workspace, root / "cocotb", Path(step.log["dir"]),
+                            waves=with_waves, code_coverage=settings["coverage"], goals=goals,
+                        )
+                    build = {**python_build, "name": entry["name"], "cocotb": entry["cocotb"]}
+                    builds.append((entry, directory, build, None, settings))
+                    continue
             except (ValueError, OSError, RuntimeError) as error:
+                directory.mkdir(exist_ok=True)
                 build = _settings_failure(entry["name"], build_log, error)
                 program = None
                 settings = None
             else:
+                directory.mkdir(exist_ok=True)
                 build = {
                     "name": entry["name"], "ok": False, "returncode": None,
                     "log": str(build_log), "metrics": None, "failure": None,
@@ -321,7 +351,7 @@ class TestbenchSimStep(BaseStep):
                 cases.append(case)
                 if seed is not None:
                     case.update(name=f"{entry['name']}[seed={seed}]", seed=seed)
-                if program is None or settings is None:
+                if settings is None or case["failure"]:
                     continue
                 cwd = directory
                 args = settings["plusargs"]
@@ -331,6 +361,12 @@ class TestbenchSimStep(BaseStep):
                     if seed is not None:
                         args = [*args, f"+verilator+seed+{seed}", f"+seed={seed}"]
                     case.update(log=str(cwd / "log.txt"), plusargs=args)
+                if "cocotb" in entry:
+                    cocotb_sim.simulate(case, cwd, Path(step.log["dir"]), goals, strict=strict)
+                    if settings["coverage"]:
+                        data.append(cwd / "coverage.dat")
+                    _waves(case, cwd)
+                    continue
                 self._simulate(step, program, {**settings, "plusargs": args}, case, cwd)
                 if suite_path:
                     _waves(case, cwd)

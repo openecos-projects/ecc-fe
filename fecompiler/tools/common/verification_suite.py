@@ -11,7 +11,7 @@ from fecompiler.tools.common.tool_config import design_parameter_overrides
 
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _FIELDS = {
-    "cases": {"name", "top", "files", "parameters", "seeds", "plusargs",
+    "cases": {"name", "top", "files", "parameters", "seeds", "plusargs", "cocotb",
               "pass_pattern", "fail_pattern"},
     "formal": {"name", "config", "task", "inputs"},
 }
@@ -82,6 +82,24 @@ def read_coverage_plan(path: Path) -> list[dict[str, Any]]:
     return goals
 
 
+def _validate_cocotb(case: dict[str, Any], base: Path) -> None:
+    if case.keys() - {"name", "cocotb", "seeds", "plusargs"}:
+        raise ValueError("cocotb runs the design top directly and takes its verdict from XML")
+    spec = case["cocotb"]
+    if not isinstance(spec, dict) or spec.keys() - {"file", "test", "inputs", "waves"}:
+        raise ValueError("expected cocotb file, test and optional inputs and waves")
+    script = Path(_strings([spec.get("file")], "file")[0])
+    if script.suffix != ".py" or not script.stem.isidentifier():
+        raise ValueError("cocotb file must name an importable .py module")
+    spec["file"] = str((base / script).resolve())
+    spec["test"] = _strings([spec.get("test")], "test")[0]
+    if not isinstance(spec.get("waves", False), bool):
+        raise ValueError("cocotb waves must be a boolean")
+    spec["inputs"] = [
+        str((base / src).resolve()) for src in _strings(spec.get("inputs", []), "inputs")
+    ]
+
+
 def read_suite(path: Path) -> dict[str, list[dict[str, Any]]]:
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
     if not isinstance(data, dict) or data.keys() - _FIELDS.keys():
@@ -99,6 +117,8 @@ def read_suite(path: Path) -> dict[str, list[dict[str, Any]]]:
                 raise ValueError(f"invalid or duplicate case name: {name!r}")
             names.add(name)
             if section == "cases":
+                if "cocotb" in entry:
+                    _validate_cocotb(entry, path.parent)
                 _validate_case(entry)
                 key = "files"
             else:
@@ -116,17 +136,25 @@ def read_suite(path: Path) -> dict[str, list[dict[str, Any]]]:
                 ]
     if not names:
         raise ValueError("the suite has no cases or formal tasks")
-    return data
+    # Scheduling and execution both visit simulations before formal jobs.
+    return {section: data[section] for section in _FIELDS}
 
 
 def suite_tools(suite: dict[str, list[dict[str, Any]]]) -> tuple[str, ...]:
     tools = ("verilator",) if suite["cases"] else ()
+    if any("cocotb" in case for case in suite["cases"]):
+        tools = (*tools, "cocotb-config")
     return (*tools, "yosys", "sby") if suite["formal"] else tools
 
 
 def suite_sources(suite: dict[str, list[dict[str, Any]]]) -> list[Path]:
     """Track explicit sources and ordinary SBY [files] entries, including renames."""
     paths = [Path(src) for case in suite["cases"] for src in case.get("files", [])]
+    for case in suite["cases"]:
+        if "cocotb" in case:
+            spec = case["cocotb"]
+            paths.append(Path(spec["file"]))
+            paths.extend(Path(src) for src in spec["inputs"])
     for job in suite["formal"]:
         config = Path(job["config"])
         paths.append(config)

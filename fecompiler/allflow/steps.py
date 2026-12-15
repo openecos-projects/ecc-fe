@@ -197,6 +197,8 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/verilator/verification.py",
             "tools/verilator/coverage.py",
             "tools/verilator/functional.py",
+            "tools/verilator/cocotb_sim.py",
+            "tools/verilator/cocotb_runner.py",
             "tools/verilator/command.py",
         ),
         executables=("verilator",),
