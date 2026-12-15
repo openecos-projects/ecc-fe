@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import tomllib
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from fecompiler.analysis.qor import write_step_qor
 from fecompiler.cli import main as cli_main
 from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.fe.builder import build_step, build_step_space
-from fecompiler.tools.verilator import formal, testbench, verification
+from fecompiler.tools.verilator import cocotb_sim, formal, testbench, verification
 from fecompiler.tools.verilator.sim import SimStep
 from fecompiler.tools.verilator.testbench import judge_run
 
@@ -686,6 +687,9 @@ def test_suite_reuses_each_build_and_gates_every_seed(tmp_path, sources, monkeyp
     {"cases": [{"name": "zero", "seeds": [0]}]},
     {"cases": [{"name": "dup", "seeds": [3, 3]}]},
     {"cases": [{"name": "typo", "seed": 9}]},
+    {"cases": [{"name": "missing", "cocotb": {"file": "missing.py", "test": "count"}}]},
+    {"cases": [{"name": "wrong", "cocotb": {"file": "x.py", "test": "count", "waves": "false"}}]},
+    {"cases": [{"name": "both", "top": "tb", "cocotb": {"file": "x.py", "test": "count"}}]},
     {"cases": [{"name": "typo", "parameters": ["MISSING=2"]}]},
     {"cases": [{"name": "conflict", "seeds": [2], "plusargs": ["+seed=1"]}]},
     {"cases": [{"name": "dup"}], "formal": [{"name": "dup", "config": "x.sby"}]},
@@ -862,3 +866,81 @@ def test_formal_checks_active_properties(tmp_path, monkeypatch, mode, property_t
     assert evidence["depth"] == 17 and evidence["mode"] == mode
     assert evidence["counts"][property_type] == 1
     assert evidence["properties"][property_type][0]["source"] == "tb.sv:1"
+
+
+def test_cocotb_suite_shares_build_and_checks_xml_even_on_exit_zero(tmp_path, sources, monkeypatch):
+    script = tmp_path / "checks.py"
+    script.touch()
+    workspace = _suite(tmp_path, sources, {"cases": [
+        {"name": "count", "cocotb": {"file": script.name, "test": "count"}, "seeds": [2, 7]},
+        {"name": "reset", "cocotb": {"file": script.name, "test": "reset", "waves": True}},
+    ]}, testbench_strict=True, design_parameters=["WIDTH=4"])
+    jobs = []
+
+    def run(cmd, *, cwd, **kwargs):
+        if cmd == ["cocotb-config", "--python-bin"]:
+            return ToolResult(0, sys.executable)
+        job = json.loads(Path(cmd[-1]).read_text())
+        jobs.append(job)
+        if "sources" not in job:
+            reason = '<failure error_msg="bad count"/>' if job["seed"] == 7 else ""
+            (cwd / "results.xml").write_text(
+                f'<testsuites><testsuite><property name="random_seed" value="{job["seed"] or 33}"/>'
+                f'<testcase classname="checks" name="{job["test"]}" file="{script}" sim_time_ns="1">'
+                f'{reason}</testcase><testcase name="other"><skipped/></testcase></testsuite></testsuites>'
+            )
+        return ToolResult(0, "")
+
+    monkeypatch.setenv("ECOS_VERILATOR", sys.executable)
+    monkeypatch.setattr(cocotb_sim, "rtl_files", lambda workspace: [str(sources / "counter.sv")])
+    monkeypatch.setattr(cocotb_sim, "run_tool", run)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    build, first, second, reset = jobs
+    assert build["waves"] and "-GWIDTH=4" in build["args"]
+    assert first["plusargs"] == ["+verilator+seed+2", "+seed=2"]
+    assert not second["waves"] and reset["waves"]
+    cases = _report(step)["cases"]
+    assert [c["status"] for c in cases] == ["passed", "failed", "passed"]
+    assert [c["random_seed"] for c in cases] == [2, 7, 33]
+    assert "bad count" in cases[1]["failure"]["message"]
+    assert not SimStep().check_result(step)
+
+
+@pytest.mark.parametrize("change", ["missing", "malformed", "wrong_file", "wrong_name", "duplicate",
+                                    "skipped", "zero_time", "wrong_seed"])
+def test_cocotb_needs_positive_evidence(tmp_path, change):
+    script = tmp_path / "checks.py"
+    case = {"cocotb": {"file": str(script), "test": "count"}, "seed": 17}
+    path = tmp_path / "results.xml"
+    test = f'<testcase classname="checks" name="count" file="{script}" sim_time_ns="1"/>'
+    result = {
+        "wrong_file": test.replace("checks.py", "other.py"),
+        "wrong_name": test.replace('"count"', '"other"'),
+        "duplicate": test * 2,
+        "skipped": test.replace("/>", "><skipped/></testcase>"),
+        "zero_time": test.replace('"1"', '"0"'),
+    }.get(change, test)
+    seed = 23 if change == "wrong_seed" else 17
+    if change != "missing":
+        path.write_text("bad" if change == "malformed" else (
+            f'<testsuites><testsuite><property name="random_seed" value="{seed}"/>'
+            f'{result}</testsuite></testsuites>'
+        ))
+    failure = cocotb_sim.check_xml(path, case, strict=True)
+    assert failure["kind"] == ("not_run" if change == "skipped" else "unverified")
+
+
+def test_cocotb_project_requires_external_environment_and_inputs(tmp_path, sources, capsys):
+    project = tmp_path / "project"
+    assert _init(capsys, project, sources)[0] == 0
+    (project / "verify.json").write_text(json.dumps({"cases": [
+        {"name": "count", "cocotb": {"file": "checks.py", "test": "count"}},
+    ]}))
+    assert _call(capsys, "param", "set", "testbench.suite", "verify.json",
+                 "--project", str(project))[0] == 0
+    _, records = _call(capsys, "doctor", "--step", "sim", "--project", str(project))
+    checks = {record.get("check") for record in records if record.get("required")}
+    assert {"verilator", "cocotb-config", "cocotb_input"} <= checks
+    _, (sim,) = _call(capsys, "flow", "show", "sim", "--project", str(project))
+    assert set(sim["programs"]) == {"verilator", "cocotb-config"}

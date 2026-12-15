@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {
+      "name": "fifo",
+      "cocotb": {"file": "bridge_checks.py", "test": "fifo_order", "waves": true},
+      "seeds": [17, 19]
+    }
+  ]
+}

@@ -608,11 +608,24 @@ With `testbench.suite`, the manifest selects all jobs. See the
 Paths in the manifest resolve beside it. At least one entry is required.
 Names are unique across both arrays.
 
-- Each `cases` entry can override the project's `top`, `files`, `plusargs`,
+- Each SystemVerilog `cases` entry can override the project's `top`, `files`, `plusargs`,
   `pass_pattern` and `fail_pattern`. Its `parameters` array overrides
   matching design settings for this testbench build only. Undeclared case
   parameters fail. Optional distinct `seeds` (1 through 2147483647) share a
   build and get separate directories, `+verilator+seed+N` and `+seed=N`.
+- A Python case such as
+  `{"name":"fifo","cocotb":{"file":"checks.py","test":"order","waves":true},"seeds":[17,19]}`
+  uses the external interpreter from `cocotb-config --python-bin` (cocotb 2.x
+  on PATH). Run trusted code only. Each entry selects one test by exact name.
+  Explicit selection can run tests marked `skip=True`. Place optional `inputs`
+  inside `cocotb` to track imported helpers and data alongside the test module.
+  The working directory is private to each run. Waves default to off.
+  Python entries share a Verilator build of the design top with
+  `design.parameters`. They accept optional `seeds` and `plusargs` alongside
+  `cocotb`. A pass requires exit zero and one executed, passing XML result
+  matching module, source file, test and requested seed. Strict mode also
+  requires positive simulation time. See `results_xml` and `random_seed` in
+  each executed case. The test author supplies the functional assertions.
 - Each `formal` entry runs one trusted `config` with optional `task` through
   `sby` in the config directory. The config supplies RTL, properties and
   engines. Add dynamic dependencies to `inputs` alongside ordinary SBY
@@ -630,7 +643,7 @@ the schedule, required and missing names, selection, partial flag and skips.
 Default handoff rejects partial runs. Strict runs and runs with a required
 list also need the passing verdict and matching case report hash in `sim.rpt`.
 
-Strict simulation requires a nonblank pass-pattern match in test output.
+Strict SystemVerilog simulation requires a nonblank pass-pattern match in test output.
 Two Verilator JSON elaborations per build compare the design top with each
 instantiated DUT variant, including defaults. Unavailable evidence blocks
 success. Formal evidence comes from the resolved SBY options and prepared

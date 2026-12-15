@@ -264,10 +264,10 @@ ecc-fe report export --format junit --run-id regression --output regression.xml
 - 只试一次可以直接用 `ecc-fe run --run-id trial --set testbench.suite=verify.json`。
   清单路径相对工程目录，清单内的路径相对清单目录。可以只写 `cases` 或只写 `formal`。
   所有条目的 `name` 必须唯一，用英文字母、数字、下划线、点或短横线，首字符只能是字母、数字或下划线。
-- 清单列出本轮全部任务。仿真条目可以省略 `top`、`files`、`plusargs`、`pass_pattern`
+- 清单列出本轮全部任务。SystemVerilog 仿真条目可以省略 `top`、`files`、`plusargs`、`pass_pattern`
   和 `fail_pattern`，省略时沿用工程的对应设置。每组 `parameters` 只覆盖本组测试顶层的同名参数。
   不认识的测试参数会报错。设计的静态检查、交接和形式任务各自使用原有配置。
-- 每条仿真配置编译一次，省略 `seeds` 就运行一次。种子范围是 1 到 2147483647，
+- 每条 SystemVerilog 仿真配置编译一次，省略 `seeds` 就运行一次。种子范围是 1 到 2147483647，
   同组内不能重复。比如 17 会传入 `+verilator+seed+17` 和 `+seed=17`，
   前者控制仿真器的随机序列，后者可用 `$value$plusargs("seed=%d", seed)` 读取。
   使用 `seeds` 时请从 `plusargs` 移除已有的种子选项。
@@ -287,6 +287,45 @@ ecc-fe report export --format junit --run-id regression --output regression.xml
 
 `sim.*` 用于 CPU 工程中的测试程序，`testbench.*` 用于 RTL 工程。
 
+### 用 cocotb 运行 Python 测试
+
+在已有的 Verilator 环境中，把装有 cocotb 2.x 的环境的 `bin` 目录加入 `PATH`。
+ECC-FE 通过 `cocotb-config --python-bin` 找到运行测试的 Python，测试依赖也要装在该环境中。
+只运行可信的测试代码。下面的命令从 ECC-FE 仓库根目录运行。
+
+```bash
+ecc-fe init fifo-demo --kind rtl --top bridge --clock src_clk --rtl test/cdc_protocols/bridge.sv
+ecc-fe param set testbench.suite ../test/cdc_protocols/cocotb.json --project fifo-demo
+ecc-fe doctor --step sim --project fifo-demo
+ecc-fe run --project fifo-demo --run-id full --set testbench.strict=true
+```
+
+[清单](../test/cdc_protocols/cocotb.json) 中的条目如下。
+
+```json
+{
+  "name": "fifo",
+  "cocotb": {"file": "bridge_checks.py", "test": "fifo_order", "waves": true},
+  "seeds": [17, 19]
+}
+```
+
+[测试函数](../test/cdc_protocols/bridge_checks.py) 用两个时钟驱动 FIFO，写入四个不同的随机字节，
+检查写满、读出顺序和读空。预期结果是 `2/2 passed`。每个种子有独立的日志、XML 结果和波形，
+路径见 `fifo-demo/runs/full/sim_verilator/report/cases.json`。加上
+`--set 'testbench.case=fifo[seed=19]'` 并换用新的运行名，可以单独重跑种子 19。
+
+- 每个条目指定一个可导入的 Python 文件和一个 `@cocotb.test()` 测试名。
+  显式点名可能会执行标有 `skip=True` 的测试，请只列出本次要跑的测试。
+  若有辅助模块或数据文件，在 `cocotb` 内加 `"inputs": ["model.py", "data.hex"]`，
+  让它们的改动也能使旧结果过期。路径相对清单，测试的工作目录是独立的运行目录。
+- 所有 Python 条目共享一次设计顶层编译，使用 `design.parameters`。
+  可选 `plusargs` 和 `seeds` 放在条目外层。`waves` 默认关闭。
+  可以与 SystemVerilog 条目和形式任务放进同一份清单。
+- 进程正常退出，XML 中恰有一项匹配文件和测试名、实际执行且通过，指定种子也匹配，才算通过。
+  报告的 `random_seed` 记录实际种子。严格模式还要求仿真时间大于零。
+  测试中应自行断言预期结果，ECC-FE 无法判断断言是否覆盖了所有功能。
+
 ### 严格验证、必跑用例和单例重跑
 
 假设工程的 `verify.json` 里有一项 `protocol` 仿真，种子为 17 和 19，
@@ -305,7 +344,7 @@ ecc-fe report export --format junit --run-id debug19 --output debug19.xml
 - `testbench.required` 独立于清单，默认空列表。使用展开后的完整名称，省略种子的条目直接用名称。
   删除清单中的种子 19 后，完整回归会列出 `NOT_RUN protocol[seed=19]` 并失败。
   清单里的其他用例也参与判定。
-- `testbench.strict` 默认关闭。打开后，仿真还需要匹配非空成功文本，仅执行 `$finish` 会被拒绝。
+- `testbench.strict` 默认关闭。打开后，SystemVerilog 测试平台还需要匹配非空成功文本，仅执行 `$finish` 会被拒绝。
   每组编译前，Verilator 通过两次 `--json-only` 展开设计和测试平台，比较设计顶层与仿真中
   各个被测模块变体的参数值，包括默认值和写死的覆盖值。结果在 `parameter_check`。
   无法检查、未实例化设计或参数不符都会阻止通过。上例的 FIFO 若实际有两种位宽，
