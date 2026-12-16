@@ -123,6 +123,22 @@ def _slang_cmd() -> str:
     return shutil.which("slang") or "slang"
 
 
+def slang_command(workspace: dict[str, Any], top: str) -> list[str]:
+    """Use the same compilation settings for interface discovery and elaboration."""
+    return [
+        _slang_cmd(),
+        "--allow-use-before-declare",
+        "--timescale", "1ns/1ps",
+        *(["--top", top] if top else []),
+        "--diag-column",
+        "--diag-location",
+        "--diag-source",
+        *slang_incdir_args(workspace),
+        *slang_library_args(workspace),
+        *slang_define_args(workspace),
+    ]
+
+
 # ── SlangElabStep ─────────────────────────────────────────────────────────────
 
 class SlangElabStep(BaseStep):
@@ -169,16 +185,7 @@ class SlangElabStep(BaseStep):
         except ValueError as error:
             setting_error = str(error)
         cmd = [
-            _slang_cmd(),
-            "--allow-use-before-declare",
-            "--timescale", "1ns/1ps",
-            "--top", top,
-            "--diag-column",
-            "--diag-location",
-            "--diag-source",
-            *slang_incdir_args(workspace),
-            *slang_library_args(workspace),
-            *slang_define_args(workspace),
+            *slang_command(workspace, top),
             *parameter_args,
             *config_list(workspace, "elab_extra_args"),
         ] + files

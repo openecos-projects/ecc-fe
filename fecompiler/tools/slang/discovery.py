@@ -1,0 +1,170 @@
+"""Inspect the elaborated interface before creating a generic RTL project."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from fecompiler.tools.common.filelist import read_complete_filelist
+from fecompiler.tools.common.process import run_tool, tool_timeout
+from fecompiler.tools.common.rtl_inputs import write_generated_rtl_filelist
+from fecompiler.tools.common.sv_module import is_simple_sv_identifier
+from fecompiler.tools.slang.runner import slang_command
+
+_CLOCK = re.compile(r"(?:^|_)(?:[ah]?clk|clock)\d*(?:_i|_in)?$", re.I)
+_RESET = re.compile(r"(?:^|_)(?:a?rst|a?reset)(?:_?n|_?b)?(?:_|$)", re.I)
+_DIRECTIONS = {"In": "input", "Out": "output", "InOut": "inout", "Ref": "ref"}
+
+
+class DiscoveryError(ValueError):
+    def __init__(self, code: str, message: str, field: str = "rtl"):
+        super().__init__(message)
+        self.code = code
+        self.field = field
+
+
+def discover_rtl(
+    rtl: tuple[str, ...], filelist: str | None, top: str, clock: str | None
+) -> dict[str, Any]:
+    """Resolve sources exactly as for a generic project, without creating one."""
+    if top and not is_simple_sv_identifier(top):
+        raise DiscoveryError("invalid_top", "Use a simple module name with --top.", "top")
+    with TemporaryDirectory(prefix="ecc-fe-discovery-") as scratch:
+        path = Path(filelist) if filelist else write_generated_rtl_filelist(
+            Path(scratch) / "sources.f", list(rtl), enable_difftest=False
+        )
+        parsed = read_complete_filelist(path)
+        if not parsed.sources:
+            raise DiscoveryError("no_rtl_sources", "Provide a .v or .sv design source.")
+        if parsed.missing_incdirs or parsed.unsupported:
+            problems = [str(p) for p in parsed.missing_incdirs] + list(parsed.unsupported)
+            raise DiscoveryError(
+                "invalid_filelist", "Missing directories or unsupported entries: "
+                + ", ".join(problems), "filelist",
+            )
+        ast = Path(scratch) / "design.json"
+        command = [
+            *slang_command({"input_filelist": str(parsed.path)}, top),
+            "--ast-json", str(ast), "--ast-json-detailed-types",
+            *(str(source) for source in parsed.sources),
+        ]
+        try:
+            result = run_tool(command, timeout=tool_timeout("elab"))
+        except OSError as error:
+            raise DiscoveryError(
+                "slang_unavailable", f"Cannot start Slang ({error}). Check ECOS_SLANG or use --kind rtl --top without --auto."
+            ) from error
+        if result.timed_out:
+            raise DiscoveryError("discovery_timeout", "Slang timed out during RTL discovery.")
+        if result.returncode:
+            raise DiscoveryError("discovery_failed", f"Slang could not elaborate the design: {result.output.strip()}")
+        try:
+            # Slang includes all nested instances. Bound the in-memory JSON decode.
+            if ast.stat().st_size > 128 * 1024 * 1024:
+                raise DiscoveryError(
+                    "discovery_too_large", "Slang AST exceeds 128 MiB. Use --kind rtl --top without --auto."
+                )
+            return _interface(json.loads(ast.read_bytes()), top, clock)
+        except DiscoveryError:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+            raise DiscoveryError("invalid_slang_ast", f"Cannot read Slang design JSON: {error}") from error
+
+
+def _width(dtype: dict[str, Any]) -> int | None:
+    if dtype["kind"] == "ScalarType":
+        return 1
+    if dtype["kind"] == "PredefinedIntegerType":
+        return {"byte": 8, "shortint": 16, "int": 32, "integer": 32, "longint": 64, "time": 64}.get(dtype["name"])
+    if dtype["kind"] == "PackedArrayType":
+        bounds = re.fullmatch(r"\[(-?\d+):(-?\d+)\]", dtype["range"])
+        element = _width(dtype["elementType"])
+        if bounds and element:
+            return (abs(int(bounds[1]) - int(bounds[2])) + 1) * element
+    return None
+
+
+def _edge_inputs(members: list[dict[str, Any]]) -> set[str]:
+    """Only direct, named edge controls in top-level procedures are evidence."""
+    edges = set()
+    for member in members:
+        if member["kind"] != "ProceduralBlock":
+            continue
+        timing = member["body"].get("timing", {})
+        for event in timing.get("events", [timing]):
+            expr = event.get("expr", {})
+            if event.get("edge") in ("PosEdge", "NegEdge") and expr.get("kind") == "NamedValue":
+                edges.add(expr["symbol"].partition(" ")[2])
+    return edges
+
+
+def _interface(tree: dict[str, Any], top: str, clock: str | None) -> dict[str, Any]:
+    roots = [m for m in tree["design"]["members"] if m["kind"] == "Instance"]
+    if not roots:
+        raise DiscoveryError("top_module_not_found", "No top-level instance. Check the sources and --top.", "top")
+    if len(roots) > 1:
+        names = ", ".join(sorted(m["name"] for m in roots))
+        raise DiscoveryError("top_module_ambiguous", f"Multiple roots ({names}). Select a module with --top.", "top")
+    root = roots[0]
+    if (top and top != root["name"]) or not is_simple_sv_identifier(root["name"]):
+        raise DiscoveryError("invalid_top", "Cannot resolve a simple top module name.", "top")
+    # Slang omits the members key for an empty module.
+    members = root["body"].get("members", [])
+    ports = []
+    parameters = {}
+    for member in members:
+        if member["kind"] == "Port":
+            ports.append({
+                "name": member["name"], "direction": _DIRECTIONS[member["direction"]],
+                "width": _width(member["type"]),
+            })
+        elif member["kind"] == "InterfacePort":
+            ports.append({"name": member["name"], "direction": "interface", "width": None})
+        elif member["kind"] == "Parameter" and not member["isLocal"]:
+            parameters[member["name"]] = member["value"]
+
+    inputs = [p["name"] for p in ports if p["direction"] == "input" and p["width"] == 1]
+    uncertain = [
+        p["name"] for p in ports
+        if p["direction"] == "input" and p["width"] != 1 and _CLOCK.search(p["name"])
+    ]
+    if not clock and uncertain:
+        raise DiscoveryError(
+            "clock_width_unknown",
+            f"Cannot use {', '.join(uncertain)} as a one-bit clock. "
+            "Expose a scalar clock and select it with --clock, or specify --kind rtl --top without --auto.",
+            "clock",
+        )
+    resets = [name for name in inputs if _RESET.search(name)]
+    edges = _edge_inputs(members)
+    candidates = [
+        name for name in inputs
+        if name not in resets and (name in edges or _CLOCK.search(name))
+    ]
+    if clock and clock not in inputs:
+        raise DiscoveryError("clock_port_not_found", f"--clock must name a one-bit input of {root['name']}.", "clock")
+    if not clock and len(candidates) > 1:
+        raise DiscoveryError(
+            "clock_port_ambiguous", f"Possible clocks ({', '.join(candidates)}). Select one with --clock.", "clock"
+        )
+    if not clock and candidates and not _CLOCK.search(candidates[0]):
+        raise DiscoveryError(
+            "clock_port_unknown",
+            f"Edge-sensitive input {candidates[0]} may be a clock. Confirm with --clock.",
+            "clock",
+        )
+    selected = clock or next(iter(candidates), None)
+    return {
+        "kind": "rtl_interface",
+        "top": root["name"],
+        "top_source": "explicit" if top else "slang",
+        "ports": ports,
+        "parameters": parameters,
+        "clock": selected,
+        "clock_source": "explicit" if clock else "inferred" if selected else "undetected",
+        "clock_candidates": candidates,
+        "reset_candidates": resets,
+    }

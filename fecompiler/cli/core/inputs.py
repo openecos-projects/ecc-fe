@@ -27,7 +27,8 @@ class DoctorInput(CommandInput):
 class InitInput(CommandInput):
     name: str | None = None
     design: str = ""
-    top: str = "top"
+    auto: bool = False
+    top: str | None = None
     # Clock input of an RTL design's top; None: its only clock-named input,
     # or none.
     clock: str | None = None
