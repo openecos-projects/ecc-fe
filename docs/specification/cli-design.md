@@ -571,6 +571,38 @@ covers execution and evidence errors, and `not_run` indicates a missing or
 incomplete mapping. Failed runs retain diagnostics in `equivalence.log`
 when available. Retrying replaces previous evidence.
 
+### Early setup and hold timing
+
+Set `review.timing=true` with `review.liberty` and `review.sdc` to require
+OpenSTA (`sta` on PATH, tested with 2.5.0). The default is off.
+The mapped netlist is analyzed with the mapping library and then independently
+with each additional Liberty file in the JSON array `review.timing_corners`.
+All corners must meet setup and hold. Timing assumes an ideal clock, no
+external load and no extracted wire parasitics. The separate handoff inputs
+`design.sdc` and `design.frequency_mhz` are unchanged.
+
+The SDC subset uses ns and accepts one literal clock followed by port delays
+for both min and max. Names use letters, digits and underscores and may not
+start with a digit. A named virtual clock can omit the port. Delays accept
+a single port, a braced list, trailing wildcards or `[all_outputs]` for outputs.
+General Tcl, timing exceptions and multiple clocks are unsupported.
+
+```tcl
+create_clock -name main -period 5 [get_ports clk]
+set_input_delay 1 -clock main [get_ports {rst en}]
+set_output_delay 1 -clock main [all_outputs]
+```
+
+`review_fe/report/timing.json` records input hashes, per-corner OpenSTA
+versions, coverage diagnostics, setup and hold critical paths, signed worst
+slack, WNS (clamped to zero when met) and TNS in ns. Only `met` passes.
+`violated` indicates negative slack. `incomplete` indicates incomplete constraints
+or paths. `not_run` indicates missing prerequisites. Evidence errors, tool
+warnings or process failures yield `tool_error`. The per-corner timeout
+(`ECOS_FE_TIMEOUT_TIMING`, default 1800 seconds) yields `timeout`.
+Retries replace prior evidence. Run `ecc-fe doctor --step review` to check
+the executable and required files.
+
 ### Simulating An RTL Design
 
 An RTL design is simulated with a SystemVerilog testbench of its own. The
@@ -1117,6 +1149,7 @@ record per cause, in order of importance:
 | --- | --- | --- |
 | `input` | a prepare input contract that is not usable | `detail` |
 | `tool` | what Yosys reported when the review precheck failed | `tool` |
+| `timing` | requested setup or hold analysis did not pass | `tool`, `report`, optional `log` |
 | `equivalence` | a requested RTL to netlist proof did not pass | `tool`, `report`, optional `log` and `trace` |
 | `review_issue` | an unwaived review issue of severity `error` | `rule`, `source`, `line`, `column`, `advice`, `ownership` |
 | `elab_error` | a slang error, or a top module that was not found | `source`, `line`, `column` |

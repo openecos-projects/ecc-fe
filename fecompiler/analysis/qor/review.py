@@ -198,6 +198,25 @@ def _review_qor(step: Any, workspace: dict[str, Any]) -> _QorResult:
         "top_module": str(precheck.get("top_module") or ""),
         "review_waivers": workspace.get("review_waivers", []),
     }
+    timing = _record(report.get("timing"))
+    if timing:
+        result.gates.append(_gate(
+            "timing", "Constrained setup and hold timing", int(timing.get("status") == "met"),
+            "==", 1, _source(report_path, "/timing/status"),
+        ))
+        corners = _records(timing.get("corners"))
+        result.comparison["timing"] = {
+            "sdc_sha256": timing.get("sdc_sha256"),
+            "corners": [[row.get("liberty_sha256"), row.get("opensta")] for row in corners],
+        }
+        for index, corner in enumerate(corners):
+            for kind in ("setup", "hold"):
+                for field in ("worst_slack_ns", "wns_ns", "tns_ns"):
+                    _append_optional_metric(
+                        result, f"timing_{index}_{kind}_{field}", f"Corner {index} {kind} {field}",
+                        _record(corner.get(kind)).get(field), "ns", "timing", "higher_is_better",
+                        "timing", _source(report_path, f"/timing/corners/{index}/{kind}/{field}"),
+                    )
     proof = _record(report.get("equivalence"))
     if proof:
         result.gates.append(_gate(

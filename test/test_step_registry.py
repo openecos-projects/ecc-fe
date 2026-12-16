@@ -138,7 +138,7 @@ def test_disabled_advisory_does_not_affect_tool_identity() -> None:
 
 def test_tool_identity_follows_the_registry() -> None:
     for definition in step_definitions():
-        settings = {"review_sdc": "clocks.sdc", "review_equivalence": True}
+        settings = {"review_sdc": "clocks.sdc", "review_equivalence": True, "review_timing": True}
         identity = provenance._tool_identity(definition.name, definition.tool, settings)
         assert set(identity["executables"]) == set(definition.executables)
         assert set(identity["runner_sources"]) == {

@@ -30,11 +30,13 @@ class RtlReviewStep(BaseStep):
         )
         probe, crossing, buddy, findings = run_review_probes(workspace, step)
         report = merge_structural_probe(report, probe)
-        mapping, proof = run_mapping(workspace, step, probe)
+        mapping, proof, timing = run_mapping(workspace, step, probe)
         if mapping:
             report["mapping"] = mapping
         if proof:
             report["equivalence"] = proof
+        if timing:
+            report["timing"] = timing
         report["clockcross"] = crossing
         report["rtl_buddy_cdc"] = buddy
         report["issues"].extend(findings)
@@ -129,6 +131,7 @@ def _format_log(report: dict[str, Any]) -> str:
     crossing = report.get("clockcross", {})
     lines.extend(f"[rtl-review] {line}" for line in _mapping_lines(report))
     lines.extend(f"[rtl-review] {line}" for line in _equivalence_lines(report))
+    lines.extend(f"[rtl-review] {line}" for line in _timing_lines(report))
     lines.append(
         f"[rtl-review] clockcross_status={crossing.get('status', 'not run')} reason={crossing.get('reason', '')}"
     )
@@ -148,6 +151,24 @@ def _format_log(report: dict[str, Any]) -> str:
             parts.append(f"({evidence})")
         lines.append(" ".join(parts))
     return "\n".join(lines) + "\n"
+
+
+def _timing_lines(report: dict) -> list[str]:
+    timing = report.get("timing")
+    if not timing:
+        return []
+    lines = [f"OpenSTA timing: {timing['status']} {timing['reason']}".rstrip(),
+             f"Timing report: {timing['report']}"]
+    for corner in timing["corners"]:
+        lines.append(f"{corner['liberty']}: {corner.get('status', 'tool_error')}")
+        for kind in ("setup", "hold"):
+            if data := corner.get(kind):
+                lines.append(
+                    f"{kind}: worst slack {data['worst_slack_ns']:.6g} ns, WNS {data['wns_ns']:.6g} ns, "
+                    f"TNS {data['tns_ns']:.6g} ns ({data['startpoint']} -> {data['endpoint']})"
+                )
+        lines.extend(corner.get("coverage", [])[:12])
+    return lines
 
 
 def _equivalence_lines(report: dict) -> list[str]:
@@ -256,6 +277,7 @@ def _format_summary_markdown(report: dict[str, Any]) -> str:
         f"- Max combinational depth: {metrics.get('max_comb_depth', 0)}",
         *(f"- {line}" for line in _mapping_lines(report)),
         *(f"- {line}" for line in _equivalence_lines(report)),
+        *(f"- {line}" for line in _timing_lines(report)),
         "",
         "## CDC / RDC",
         "",
@@ -324,6 +346,7 @@ def _review_passed(report: dict[str, Any]) -> bool:
     return (
         bool(report.get("source_files"))
         and ("mapping" not in report or report["mapping"].get("status") == "complete")
+        and ("timing" not in report or report["timing"].get("status") == "met")
         and ("equivalence" not in report or report["equivalence"].get("status") == "proven")
         and not _review_is_blocked_by_yosys_precheck(report)
         and crossing.get("status") not in {"failed", "timeout"}

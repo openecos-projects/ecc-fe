@@ -146,7 +146,7 @@ def _step_configuration(
     }
     # A setting that names files also depends on what is in them.
     for field in definition.config_files if definition is not None else ():
-        if field in {"testbench_suite", "testbench_coverage_plan", "review_liberty"}:
+        if field in {"testbench_suite", "testbench_coverage_plan", "review_liberty", "review_sdc"}:
             # A single path may itself start with a bracket.
             name = str(configuration.get(field) or "").strip()
             try:

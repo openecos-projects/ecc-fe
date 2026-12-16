@@ -234,12 +234,16 @@ def finalize_review_report(
         summary["mapping"] = {
             key: mapping.get(key) for key in ("status", "reason", "cells", "area")
         }
+    timing = report.get("timing")
+    if timing:
+        summary["timing"] = {key: timing.get(key) for key in ("status", "reason")}
     proof = report.get("equivalence")
     if proof:
         summary["equivalence"] = {key: proof.get(key) for key in ("status", "reason", "partition")}
     if (
         actionable_counts["error"] or actionable_counts["warning"] or buddy.get("violations")
         or (mapping and mapping["status"] != "complete")
+        or (timing and timing["status"] != "met")
         or (proof and proof["status"] != "proven")
         or constraints.get("status") == "needs_review"
     ):
