@@ -472,7 +472,12 @@ ecc-fe doctor --step sim
 ### 提前估算标准单元面积
 
 在项目目录中指定一个 Liberty 标准单元库（`.lib`）。库中定义了门和触发器的功能及面积。
-`review.liberty` 是高级参数，留空时跳过映射。相对路径从项目目录解析。
+基础 RTL 检查不需要安装 PDK（工艺设计包）。`review.liberty` 是高级参数，留空时跳过映射。
+可直接指定一份 Liberty 标准单元库，绝对路径和相对于项目目录的路径都可以。
+若已在 ECOS Studio 安装 PDK，也可用 `review.liberty=pdk:完整文件名.lib` 在资源清单的
+`pdks_dir` 中查找。默认目录为 `$XDG_DATA_HOME/ecos-studio/pdks`，未设置 XDG 数据目录时
+使用 `~/.local/share/ecos-studio/pdks`。只接受唯一匹配，找不到或重名时请指定确切路径。
+选库前核对单元系列、电压和温度。映射、等价性、主工艺角时序和功耗共用同一份库快照。
 
 ```bash
 ecc-fe run --run-id area --to review --set review.liberty=lib/typical.lib
@@ -570,6 +575,45 @@ cat runs/timed/review_fe/report/timing.json
   超时为 `timeout`。每角默认限时 1,800 秒，可用 `ECOS_FE_TIMEOUT_TIMING` 调整。
   运行 `ecc-fe report failure --run-id timed` 查看失败原因，修正文件后用
   `ecc-fe run --run-id timed --from review` 重跑。
+
+### 用 OpenSTA 估算早期功耗
+
+`review.power` 默认关闭。启用后需要 Yosys、ABC、OpenSTA（可执行文件 `sta`）、
+包含功耗数据的 `review.liberty` 和单时钟 `review.sdc`。可单独开启功耗估算。
+以下命令沿用上面的 5 ns 计数器约束，在项目目录运行。
+
+```bash
+ecc-fe run --run-id baseline --to review --set design.frequency_mhz=200 \
+  --set review.liberty=lib/typical.lib --set review.sdc=counter.sdc --set review.power=true
+cat runs/baseline/review_fe/report/power.json
+```
+
+这次估算使用 OpenSTA 默认活动率。要比较实际负载，先用测试平台仿真，保存 VCD（记录信号变化的波形文件）。
+假设波形中测试平台为 `tb`，待测实例为 `dut`，用斜杠连接这两层。分别对空闲和持续计数的波形执行以下命令。
+
+```bash
+for load in idle busy; do
+  ecc-fe run --run-id "$load" --to review --set design.frequency_mhz=200 \
+    --set review.liberty=lib/typical.lib --set review.sdc=counter.sdc --set review.power=true \
+    --set "review.power_vcd=$load.vcd" --set review.power_scope=tb/dut
+  cat "runs/$load/review_fe/report/power.json"
+done
+```
+
+- `power.json` 的单位为瓦。内部功耗 `internal_w` 加开关功耗 `switching_w` 得到动态功耗
+  `dynamic_w`，再加漏电功耗 `leakage_w` 得到 `total_w`。乘以一百万换算成微瓦。
+  只分析映射库，按理想时钟计算，未加入布线寄生参数和外部负载。比较时核对库、时钟、网表和波形摘要。
+- `activity.source` 为 `opensta_default` 或 `vcd`。VCD 模式要求同时提供波形和模块路径，
+  每层使用简单标识符，波形头中的声明每行一条。检查 `port_match_ratio` 和 `missing_ports`。
+  匹配率按顶层端口位统计，向量逐位计数。OpenSTA 的 `annotated_pins` 还可能包含内部引脚，
+  顶层匹配率 100% 也不能说明所有内部信号都来自仿真。未直接标注的内部活动由工具估算。
+- 仅 `estimated` 通过功耗检查。缺少完整映射或未配置约束为 `not_run`。
+  `incomplete` 时查看 `reason`、缺模型单元 `gaps` 和波形覆盖。要求每种映射单元都有内部功耗表
+  和漏电数据，波形覆盖全部顶层端口位，工具标注引脚数至少达到端口位数。
+  有 OpenSTA 警告时也要复核，例如波形时钟周期与约束不一致。
+  工具或文件错误为 `tool_error`，超时为 `timeout`。默认限时 1,800 秒，可设置 `ECOS_FE_TIMEOUT_POWER`。
+  对失败用例运行 `ecc-fe report failure --run-id busy`，修正输入文件后用
+  `ecc-fe run --run-id busy --from review` 重跑。做正式交接前还需跑完项目其余步骤。
 
 ### 跨时钟域和跨复位域预检
 

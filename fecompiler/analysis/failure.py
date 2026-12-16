@@ -83,6 +83,7 @@ def _plural(count: int, noun: str) -> str:
 _COUNT_PHRASE = {
     "input": lambda count: _plural(count, "input problem"),
     "review_issue": lambda count: _plural(count, "blocking review issue"),
+    "power": lambda count: "OpenSTA power estimation was incomplete",
     "timing": lambda count: "OpenSTA timing requirements were not met",
     "equivalence": lambda count: "RTL to netlist equivalence was not established",
     "tool": lambda count: "a tool could not finish",
@@ -154,6 +155,11 @@ def _prepare_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list
 
 def _review_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str]) -> None:
     review = _mapping(detail.get("review"))
+    power = _mapping(review.get("power"))
+    if power and power.get("status") != "estimated":
+        causes.append(_cause("power", str(power.get("reason") or "power estimate incomplete"),
+                             tool="sta", report=power.get("report"), log=power.get("log")))
+        advice.append("check Liberty power models, clock and VCD activity coverage in power.json")
     timing = _mapping(review.get("timing"))
     if timing and timing.get("status") != "met":
         causes.append(_cause("timing", str(timing.get("reason") or "timing check incomplete"),

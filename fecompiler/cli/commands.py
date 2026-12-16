@@ -74,7 +74,7 @@ from fecompiler.cli.resource_manager import ResourceManager, ResourceManagerErro
 from fecompiler.tools.common.build_policy import clean_build
 from fecompiler.tools.common.filelist import parse_filelist
 from fecompiler.tools.common.sv_module import macro_names, module_definitions
-from fecompiler.tools.common.tool_config import config_list, resolve_config_path
+from fecompiler.tools.common.tool_config import config_list, resolve_config_path, resolve_liberty
 from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite, suite_tools
 from fecompiler.cli.workspace_access import (
     load_existing_workspace,
@@ -1213,20 +1213,32 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
     library = settings.get("review_liberty") if check_review else None
     equivalence = check_review and str(settings.get("review_equivalence")).lower() == "true"
     timing = check_review and str(settings.get("review_timing")).lower() == "true"
+    power = check_review and str(settings.get("review_power")).lower() == "true"
     files = []
-    if library or equivalence or timing:
+    if library or equivalence or timing or power:
         files.append(("review.liberty", "Standard-cell library", library))
-    if timing:
+    if timing or power:
         files.append(("review.sdc", "Timing constraints", settings.get("review_sdc")))
+    if power and (settings.get("review_power_vcd") or settings.get("review_power_scope")):
+        from fecompiler.tools.review.power import valid_power_scope
+
+        files.append(("review.power_vcd", "Power waveform", settings.get("review_power_vcd")))
+        if not valid_power_scope(str(settings.get("review_power_scope") or "")):
+            records.append({
+                "kind": "doctor_check", "check": "review.power_scope", "required": True,
+                "label": "VCD scope", "status": "fail", "error": "set review.power_scope, e.g. tb/dut",
+            })
+    if timing:
         files.extend(("review.timing_corners", "Timing library", entry)
                      for entry in config_list(settings, "review_timing_corners"))
     for key, label, setting in files:
         record = {"kind": "doctor_check", "check": key, "required": True, "label": label}
         try:
             if not setting:
-                feature = "review.timing" if timing else "review.equivalence"
+                feature = "review.power" if power else "review.timing" if timing else "review.equivalence"
                 raise ValueError(f"{feature} requires {key}")
-            path = resolve_config_path(settings, str(setting))
+            resolve = resolve_liberty if key == "review.liberty" else resolve_config_path
+            path = resolve(settings, str(setting))
             if not path.is_file() or not path.stat().st_size:
                 raise ValueError(f"missing or empty {label} file: {path}")
         except (OSError, RuntimeError, ValueError) as error:
@@ -1285,14 +1297,14 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                     ("yosys", "Yosys", ("yosys",), True),
                     ("sby", "SymbiYosys", ("sby",), True),
                 )
-    if timing:
+    if timing or power:
         relevant += (("sta", "OpenSTA", ("sta",), True),)
     if equivalence:
         relevant += (("eqy", "EQY", ("eqy",), True),)
         if not any(check[0] == "make" for check in relevant):
             relevant += (("make", "Make", ("make",), True),)
     for check_id, label, candidates, required in relevant:
-        if (library or equivalence or timing) and check_id == "yosys":
+        if (library or equivalence or timing or power) and check_id == "yosys":
             from fecompiler.tools.review.yosys_env import _resolve_yosys
 
             required = True

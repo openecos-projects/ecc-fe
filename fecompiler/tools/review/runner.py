@@ -30,13 +30,15 @@ class RtlReviewStep(BaseStep):
         )
         probe, crossing, buddy, findings = run_review_probes(workspace, step)
         report = merge_structural_probe(report, probe)
-        mapping, proof, timing = run_mapping(workspace, step, probe)
+        mapping, proof, timing, power = run_mapping(workspace, step, probe)
         if mapping:
             report["mapping"] = mapping
         if proof:
             report["equivalence"] = proof
         if timing:
             report["timing"] = timing
+        if power:
+            report["power"] = power
         report["clockcross"] = crossing
         report["rtl_buddy_cdc"] = buddy
         report["issues"].extend(findings)
@@ -132,6 +134,7 @@ def _format_log(report: dict[str, Any]) -> str:
     lines.extend(f"[rtl-review] {line}" for line in _mapping_lines(report))
     lines.extend(f"[rtl-review] {line}" for line in _equivalence_lines(report))
     lines.extend(f"[rtl-review] {line}" for line in _timing_lines(report))
+    lines.extend(f"[rtl-review] {line}" for line in _power_lines(report))
     lines.append(
         f"[rtl-review] clockcross_status={crossing.get('status', 'not run')} reason={crossing.get('reason', '')}"
     )
@@ -151,6 +154,22 @@ def _format_log(report: dict[str, Any]) -> str:
             parts.append(f"({evidence})")
         lines.append(" ".join(parts))
     return "\n".join(lines) + "\n"
+
+
+def _power_lines(report: dict) -> list[str]:
+    power = report.get("power")
+    if not power:
+        return []
+    lines = [f"OpenSTA power: {power['status']} {power['reason']}".rstrip(), f"Power report: {power['report']}"]
+    if power["status"] == "estimated":
+        activity = power["activity"]
+        lines.append(
+            f"Pre-layout power ({activity['source']}): {power['total_w'] * 1e6:.6g} uW "
+            f"(dynamic {power['dynamic_w'] * 1e6:.6g}, leakage {power['leakage_w'] * 1e6:.6g} uW)"
+        )
+        if activity["source"] == "vcd":
+            lines.append(f"VCD port bits matched: {activity['matched_port_bits']}/{activity['port_bits']}")
+    return lines
 
 
 def _timing_lines(report: dict) -> list[str]:
@@ -278,6 +297,7 @@ def _format_summary_markdown(report: dict[str, Any]) -> str:
         *(f"- {line}" for line in _mapping_lines(report)),
         *(f"- {line}" for line in _equivalence_lines(report)),
         *(f"- {line}" for line in _timing_lines(report)),
+        *(f"- {line}" for line in _power_lines(report)),
         "",
         "## CDC / RDC",
         "",
@@ -346,6 +366,7 @@ def _review_passed(report: dict[str, Any]) -> bool:
     return (
         bool(report.get("source_files"))
         and ("mapping" not in report or report["mapping"].get("status") == "complete")
+        and ("power" not in report or report["power"].get("status") == "estimated")
         and ("timing" not in report or report["timing"].get("status") == "met")
         and ("equivalence" not in report or report["equivalence"].get("status") == "proven")
         and not _review_is_blocked_by_yosys_precheck(report)

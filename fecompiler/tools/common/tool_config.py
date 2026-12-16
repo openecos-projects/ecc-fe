@@ -73,6 +73,25 @@ def resolve_config_path(workspace: dict[str, Any], value: str) -> Path:
     return (path if path.is_absolute() else config_base_dir(workspace) / path).resolve()
 
 
+def resolve_liberty(workspace: dict[str, Any], value: str) -> Path:
+    """Use an explicit file, or find one exact filename across installed PDKs."""
+    if not value.startswith("pdk:"):
+        return resolve_config_path(workspace, value)
+    from fecompiler.resources import empty_resource_manifest, read_resource_manifest
+
+    name = value.removeprefix("pdk:")
+    if not re.fullmatch(r"[A-Za-z0-9_.+-]+\.lib", name):
+        raise ValueError("review.liberty expects pdk:<filename.lib> without paths or wildcards")
+    directory = read_resource_manifest(strict=True).get("pdks_dir") or empty_resource_manifest()["pdks_dir"]
+    if not isinstance(directory, str) or not Path(directory).expanduser().is_absolute():
+        raise ValueError("resource manifest pdks_dir must be an absolute path")
+    root = Path(directory).expanduser().resolve()
+    matches = sorted({file.resolve() for file in root.rglob(name) if file.is_file()})
+    if len(matches) != 1:
+        raise ValueError(f"found {len(matches)} copies of {name} in {root}, set review.liberty to an exact path")
+    return matches[0]
+
+
 def config_paths(workspace: dict[str, Any], key: str) -> list[Path]:
     """Return the files a path setting (one path or a list of paths) names."""
     value = tool_config(workspace).get(key)

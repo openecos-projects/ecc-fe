@@ -119,6 +119,17 @@ def test_a_baseline_that_cannot_be_read_is_the_cause() -> None:
 # --- review, elab, prepare --------------------------------------------------
 
 
+def test_review_reports_incomplete_power_with_evidence() -> None:
+    result = diagnose({
+        "step": "review", "state": "Incomplete",
+        "review": {"power": {"status": "incomplete", "reason": "missing VCD ports", "report": "power.json"}},
+    })
+    assert result["reason"] == "the review step failed: OpenSTA power estimation was incomplete"
+    assert result["causes"] == [
+        {"category": "power", "message": "missing VCD ports", "tool": "sta", "report": "power.json"}
+    ]
+
+
 def test_review_names_what_the_tool_said_then_the_blocking_issues() -> None:
     result = diagnose(
         {

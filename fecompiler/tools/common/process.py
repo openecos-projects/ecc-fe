@@ -44,6 +44,7 @@ _DEFAULT_TIMEOUT_SECONDS = {
     "mapping": 30 * 60,
     "equivalence": 30 * 60,
     "timing": 30 * 60,
+    "power": 30 * 60,
 }
 
 

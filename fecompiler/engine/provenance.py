@@ -11,7 +11,7 @@ from fecompiler.allflow.steps import find_step_definition
 from fecompiler.resources import frontend_repo_root, tool_executable
 from fecompiler.tools.common.rtl_inputs import incdirs, rtl_files, workspace_input_fingerprint
 from fecompiler.tools.common.sv_includes import included_files
-from fecompiler.tools.common.tool_config import config_paths, resolve_config_path
+from fecompiler.tools.common.tool_config import config_paths, resolve_config_path, resolve_liberty
 from fecompiler.tools.common.verification_suite import read_suite, suite_sources, suite_tools
 from fecompiler.utility.json import json_read
 
@@ -146,11 +146,12 @@ def _step_configuration(
     }
     # A setting that names files also depends on what is in them.
     for field in definition.config_files if definition is not None else ():
-        if field in {"testbench_suite", "testbench_coverage_plan", "review_liberty", "review_sdc"}:
+        if field in {"testbench_suite", "testbench_coverage_plan", "review_liberty", "review_sdc", "review_power_vcd"}:
             # A single path may itself start with a bracket.
             name = str(configuration.get(field) or "").strip()
             try:
-                paths = [resolve_config_path(merged, name)] if name else []
+                resolve = resolve_liberty if field == "review_liberty" else resolve_config_path
+                paths = [resolve(merged, name)] if name else []
             except (OSError, ValueError, RuntimeError) as error:
                 configuration[f"{field}:error"] = str(error)
                 continue
