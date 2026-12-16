@@ -11,6 +11,7 @@ import pytest
 
 from fecompiler.cli import main as cli_main
 from fecompiler.cli.project.relocate import relocate_project
+from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.common.rtl_ownership import classify_rtl_source
 from fecompiler.tools.review.structural_probe import _design_wording
 
@@ -115,6 +116,9 @@ def test_cpu_projects_are_unchanged(tmp_path, capsys) -> None:
         (["--kind", "cpu", "--filelist", "RTL/design.f"], "init_option_conflict"),
         (["--kind", "cpu", "--rtl", "RTL/counter.sv", "--rtl", "RTL/extra.v"], "init_option_conflict"),
         (["--kind", "cpu", "--clock", "clk"], "init_option_conflict"),
+        (["--auto", "--kind", "cpu"], "init_option_conflict"),
+        (["--auto", "--core-id", "picorv32"], "init_option_conflict"),
+        (["--auto"], "init_input_required"),
         (["--kind", "soc", "--rtl", "RTL/counter.sv"], "invalid_kind"),
     ],
 )
@@ -235,6 +239,145 @@ def test_failed_cpu_init_from_rtl_points_at_kind_rtl(tmp_path, rtl, capsys) -> N
     assert exit_code == 1
     assert records[0]["error"] == "init_failed"
     assert "--kind rtl" in records[0]["hint"]
+
+
+# --- automatic interface discovery ----------------------------------------
+
+
+def _slang_root(name, *members):
+    return {"name": name, "kind": "Instance", "body": {"members": list(members)}}
+
+
+def _port(name, direction="In", dtype=None):
+    return {"kind": "Port", "name": name, "direction": direction,
+            "type": dtype or {"kind": "ScalarType"}}
+
+
+def _slang_output(monkeypatch, *roots):
+    commands = []
+
+    def run(command, *, timeout):
+        commands.append(command)
+        target = Path(command[command.index("--ast-json") + 1])
+        target.write_text(json.dumps({"design": {"members": [
+            {"kind": "CompilationUnit"}, *roots
+        ]}}))
+        return ToolResult(0, "")
+
+    monkeypatch.setattr("fecompiler.tools.slang.discovery.run_tool", run)
+    return commands
+
+
+def test_auto_uses_elaborated_ports_and_project_inputs(tmp_path, rtl, capsys, monkeypatch):
+    design = rtl / "auto.f"
+    design.write_text("+define+USE_REG\n+incdir+inc\ncounter.sv\n")
+    vector = {"kind": "PackedArrayType", "range": "[0:7]", "elementType": {"kind": "ScalarType"}}
+    commands = _slang_output(monkeypatch, _slang_root(
+        "counter", _port("clk"), _port("d", dtype=vector), _port("q", "Out", vector),
+        {"kind": "Parameter", "name": "WIDTH", "value": "8", "isLocal": False},
+        {"kind": "Parameter", "name": "DEPTH", "value": "2", "isLocal": True},
+    ))
+    project = tmp_path / "auto project"
+    code, records = _call(capsys, "init", str(project), "--auto", "--filelist", str(design))
+    assert code == 0, records
+    interface, created = records
+    assert created["design_kind"] == "rtl"
+    assert interface["kind"] == "rtl_interface"
+    assert interface["top_source"] == "slang"
+    assert interface["parameters"] == {"WIDTH": "8"}
+    assert interface["ports"][-1] == {"name": "q", "direction": "output", "width": 8}
+    assert interface["clock_source"] == "inferred"
+    config = tomllib.loads((project / "ecc-fe.toml").read_text())["design"]
+    assert (config["top"], config["clock_port"]) == ("counter", "clk")
+    assert _flow_steps(project / ".ecc-fe" / "template")[-1] == "lint"
+    command, = commands
+    assert "--top" not in command
+    assert {"SYNTHESIS", "USE_REG", str(rtl / "inc"), str(rtl / "counter.sv")} <= set(command)
+    assert not Path(command[command.index("--ast-json") + 1]).exists()
+
+
+def test_auto_explicit_selection_and_reset_hints(tmp_path, rtl, capsys, monkeypatch):
+    commands = _slang_output(monkeypatch, _slang_root(
+        "counter", _port("clk"), _port("dst_clk"), _port("rst_n"), _port("reset", "Out")
+    ))
+    code, records = _call(
+        capsys, "init", "--workspace", str(tmp_path / "work"), "--auto",
+        "--rtl", str(rtl / "counter.sv"), "--rtl", str(rtl / "extra.v"),
+        "--clock", "dst_clk", "--top", "counter",
+    )
+    assert code == 0, records
+    interface = records[0]
+    assert interface["top_source"] == interface["clock_source"] == "explicit"
+    assert interface["clock"] == "dst_clk"
+    assert interface["clock_candidates"] == ["clk", "dst_clk"]
+    assert interface["reset_candidates"] == ["rst_n"]
+    assert commands[0][commands[0].index("--top") + 1] == "counter"
+    assert str(rtl / "extra.v") in commands[0]
+
+
+def test_auto_no_clock_and_unknown_width(tmp_path, capsys, monkeypatch):
+    source = tmp_path / "with space.sv"
+    source.write_text("module mux(input a, output b); assign b=a; endmodule")
+    _slang_output(monkeypatch, _slang_root(
+        "mux", _port("a"), _port("b", "Out", {"kind": "TypeAlias"})
+    ))
+    code, records = _call(capsys, "init", str(tmp_path / "demo"), "--auto", "--rtl", str(source))
+    assert code == 0, records
+    assert records[0]["clock"] is None
+    assert records[0]["ports"][-1]["width"] is None
+    assert records[1]["code"] == "no_clock_port"
+
+
+def test_auto_empty_module_has_no_members_in_slang_json(tmp_path, capsys, monkeypatch):
+    source = tmp_path / "empty.sv"
+    source.write_text("module empty; endmodule")
+    _slang_output(monkeypatch, {"kind": "Instance", "name": "empty", "body": {"kind": "InstanceBody"}})
+    code, records = _call(capsys, "init", str(tmp_path / "empty"), "--auto", "--rtl", str(source))
+    assert code == 0, records
+    assert records[0]["ports"] == [] and records[0]["parameters"] == {}
+
+
+@pytest.mark.parametrize(("roots", "args", "expected"), [
+    ([], [], "top_module_not_found"),
+    ([_slang_root("top"), _slang_root("extra")], [], "top_module_ambiguous"),
+    ([_slang_root("counter", _port("src_clk"), _port("dst_clk"))], [], "clock_port_ambiguous"),
+    ([_slang_root("counter", _port("clk", "Out"))], ["--clock", "clk"], "clock_port_not_found"),
+    ([_slang_root("counter", _port("clk", dtype={
+        "kind": "PackedArrayType", "range": "[1:0]", "elementType": {"kind": "ScalarType"},
+    }))], [], "clock_width_unknown"),
+    ([_slang_root("counter", _port("tick"), {
+        "kind": "ProceduralBlock", "body": {"timing": {
+            "kind": "SignalEvent", "edge": "PosEdge",
+            "expr": {"kind": "NamedValue", "symbol": "123 tick"},
+        }},
+    })], [], "clock_port_unknown"),
+    ([{"kind": "Instance", "name": "top"}], [], "invalid_slang_ast"),
+])
+def test_auto_refuses_uncertain_inputs(tmp_path, rtl, capsys, monkeypatch, roots, args, expected):
+    _slang_output(monkeypatch, *roots)
+    project = tmp_path / "bad"
+    code, records = _call(capsys, "init", str(project), "--auto", "--filelist", str(rtl / "design.f"), *args)
+    assert code == 1 and records[1]["code"] == expected
+    assert not project.exists()
+
+
+@pytest.mark.parametrize(("failure", "expected"), [
+    (FileNotFoundError("slang"), "slang_unavailable"),
+    (ToolResult(124, "", True), "discovery_timeout"),
+    (ToolResult(1, "unknown module"), "discovery_failed"),
+    (ToolResult(0, ""), "invalid_slang_ast"),
+])
+def test_auto_tool_failure(tmp_path, rtl, capsys, monkeypatch, failure, expected):
+    def fail(command, *, timeout):
+        if isinstance(failure, OSError):
+            raise failure
+        return failure
+
+    monkeypatch.setattr("fecompiler.tools.slang.discovery.run_tool", fail)
+    project = tmp_path / "bad"
+    code, records = _call(capsys, "init", str(project), "--auto", "--rtl", str(rtl / "counter.sv"))
+    assert code == 1 and records[1]["code"] == expected
+    assert not project.exists()
 
 
 # --- commands follow the design's flow --------------------------------------

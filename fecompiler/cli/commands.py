@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from fecompiler.allflow.profile import flow_steps as profile_flow_steps
@@ -76,6 +76,7 @@ from fecompiler.tools.common.filelist import parse_filelist
 from fecompiler.tools.common.sv_module import macro_names, module_definitions
 from fecompiler.tools.common.tool_config import config_list, resolve_config_path, resolve_liberty
 from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite, suite_tools
+from fecompiler.tools.slang.discovery import DiscoveryError, discover_rtl
 from fecompiler.cli.workspace_access import (
     load_existing_workspace,
     read_json_object,
@@ -252,7 +253,7 @@ def _init_project(command_input: InitInput) -> CommandResult:
             project=str(project_dir),
             hint=(
                 "for a design that is not a CPU, add --kind rtl"
-                if command_input.rtl and command_input.kind is None
+                if command_input.rtl and _init_kind(command_input) == "cpu" and command_input.kind is None
                 else None
             ),
         )
@@ -359,7 +360,7 @@ def _init_kind(command_input: InitInput) -> str:
     """Return "cpu" or "rtl"; a filelist of a plain design implies "rtl"."""
     if command_input.kind:
         return command_input.kind.strip().lower()
-    return "rtl" if command_input.filelist else "cpu"
+    return "rtl" if command_input.auto or command_input.filelist else "cpu"
 
 
 def _init_request(
@@ -371,6 +372,8 @@ def _init_request(
     workspace is created.
     """
     kind = _init_kind(command_input)
+    if command_input.top is None:
+        command_input = replace(command_input, top="" if command_input.auto else "top")
     if kind not in _INIT_KINDS:
         return CommandResult.err(
             [error_record("invalid_kind", kind=kind, expected=list(_INIT_KINDS))],
@@ -378,6 +381,12 @@ def _init_request(
         )
     if kind == "rtl":
         return _generic_init_request(command_input, destination, default_design)
+    if command_input.auto:
+        return CommandResult.err(
+            [error_record("init_option_conflict", options=["--auto", "--kind cpu"],
+                          reason="--auto discovers a generic RTL interface")],
+            exit_code=2,
+        )
     if command_input.testbench or command_input.testbench_top:
         return CommandResult.err(
             [
@@ -454,7 +463,7 @@ def _init_request(
 
 def _generic_init_request(
     command_input: InitInput, destination: str, default_design: str
-) -> dict[str, object] | CommandResult:
+) -> tuple[dict[str, object], list[dict[str, object]]] | CommandResult:
     cpu_options = [
         option
         for option, field in _CPU_ONLY_INIT_OPTIONS
@@ -492,12 +501,42 @@ def _generic_init_request(
             ],
             exit_code=2,
         )
+    assert command_input.top is not None
+    top, clock = command_input.top, command_input.clock
+    notes: list[dict[str, object]] = []
+    if command_input.auto:
+        try:
+            interface = discover_rtl(command_input.rtl, command_input.filelist, top, clock)
+        except (OSError, DiscoveryError) as error:
+            return CommandResult.err([
+                error_record("init_failed", message="Cannot discover the RTL interface."),
+                {"kind": "init_issue", "severity": "error", "message": str(error),
+                 "code": error.code if isinstance(error, DiscoveryError) else "rtl_input_error",
+                 "field": error.field if isinstance(error, DiscoveryError) else "rtl"},
+            ])
+        top, clock = interface["top"], interface["clock"]
+        notes.append(interface)
+        issues = [] if clock else [{
+            "severity": "warning", "code": "no_clock_port", "field": "clock",
+            "message": "No clock detected. Check the interface and use --clock if needed.",
+        }]
+    else:
+        issues = _generic_init_issues(command_input)
+    if not _init_errors(issues):
+        issues = [*issues, *_testbench_init_issues(command_input)]
+    if errors := _init_errors(issues):
+        return CommandResult.err(
+            [
+                error_record("init_failed", message="The RTL design cannot be used as given."),
+                *({"kind": "init_issue", **issue} for issue in errors),
+            ]
+        )
     parameters: dict[str, object] = {
         "Design": command_input.design or default_design,
-        "Top module": command_input.top,
+        "Top module": top,
     }
-    if command_input.clock:
-        parameters["Clock"] = command_input.clock
+    if clock:
+        parameters["Clock"] = clock
     if command_input.testbench_top:
         # Kept where they are, like the design sources.
         parameters["testbench_top"] = command_input.testbench_top
@@ -507,7 +546,7 @@ def _generic_init_request(
     request: dict[str, object] = {
         "directory": destination,
         "frontend_design_kind": "generic_rtl",
-        "top_module": command_input.top,
+        "top_module": top,
         "parameters": parameters,
     }
     # Sources are referenced where they are, not copied: the next run sees
@@ -516,20 +555,7 @@ def _generic_init_request(
         request["filelist"] = command_input.filelist
     else:
         request["rtl_list"] = list(command_input.rtl)
-    issues = _generic_init_issues(command_input)
-    if not _init_errors(issues):
-        issues = [*issues, *_testbench_init_issues(command_input)]
-    if errors := _init_errors(issues):
-        return CommandResult.err(
-            [
-                error_record(
-                    "init_failed",
-                    message="The RTL design cannot be used as given.",
-                ),
-                *({"kind": "init_issue", **issue} for issue in errors),
-            ]
-        )
-    return request, [{"kind": "init_issue", **issue} for issue in issues]
+    return request, [*notes, *({"kind": "init_issue", **issue} for issue in issues)]
 
 
 def _init_errors(issues: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -568,6 +594,7 @@ def _generic_init_issues(command_input: InitInput) -> list[dict[str, object]]:
         return {"severity": "error", "code": code, "message": message, "field": field}
 
     top = command_input.top
+    assert top is not None
     defines: tuple[str, ...] = ()
     if command_input.filelist:
         parsed = parse_filelist(command_input.filelist)

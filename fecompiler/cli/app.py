@@ -163,7 +163,12 @@ def build_app() -> typer.Typer:
         ] = None,
         workspace: WorkspaceOption = None,
         design: Annotated[str, typer.Option("--design", help="Design name")] = "",
-        top: Annotated[str, typer.Option("--top", help="Top module name")] = "top",
+        auto: Annotated[
+            bool, typer.Option("--auto", help="Discover the RTL top and ports with Slang. Implies --kind rtl.")
+        ] = False,
+        top: Annotated[
+            str | None, typer.Option("--top", help="Top module name (default: discover with --auto, otherwise top)")
+        ] = None,
         clock: Annotated[
             str | None,
             typer.Option(
@@ -178,7 +183,7 @@ def build_app() -> typer.Typer:
                 "--kind",
                 help="cpu: a CPU run on the SoC harness with simulation; "
                 "rtl: any RTL design, checked through lint "
-                "(default: rtl with --filelist, otherwise cpu)",
+                "(default: rtl with --auto or --filelist, otherwise cpu)",
             ),
         ] = None,
         rtl: Annotated[
@@ -236,6 +241,7 @@ def build_app() -> typer.Typer:
                 ),
                 name=name,
                 design=design,
+                auto=auto,
                 top=top,
                 clock=clock,
                 kind=kind,

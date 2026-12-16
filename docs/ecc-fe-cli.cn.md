@@ -144,14 +144,30 @@ ecc-fe init ./my-cpu \
 
 任意 RTL 设计也可以建工程，流程是 prepare、review、elab、lint；给了 testbench 时再加上 sim（见下一小节）：
 
+**仅有 RTL 时自动建工程**　用 `--auto` 启用通用 RTL 模式。需要能运行 Slang，无需 AI 服务、验证脚本或预先编写的工程配置。
+
+```bash
+ecc-fe init demo --auto --rtl ./rtl/counter.sv
+ecc-fe run --project demo
+```
+
+多个源文件可重复使用 `--rtl`，也可改用 `--filelist ./rtl/design.f`。Slang 按展开阶段的宏（含 `SYNTHESIS`）、头文件搜索目录和库设置解析设计。若源文件里同时有 CPU 核和多个封装，直接用 `--top picorv32` 选核。此时 CPU 走通用 RTL 检查，执行指令测试仍需 CPU 工程和匹配的仿真环境。
+
+- `init --auto` 输出 `rtl_interface` 记录。加 `--json` 可读取顶层、端口方向、位宽和默认值参数。标量、常用整数和紧凑数组（packed array）按展开后的范围计算位宽，无法确定时为 `null`。记录反映本次初始化时的设计，后续参数覆盖或源码修改可能改变接口。
+- 只自动选择唯一顶层。多个入口会列出候选并提示 `--top`。从一位输入的常用时钟名及顶层过程直接引用的边沿信号筛选主时钟，排除复位候选。多个候选或只有非常规边沿信号时，用 `--clock` 指定一位输入。遇到时钟总线或时钟位宽未知时，先用封装模块引出单独的一位时钟。选定主时钟不代表其他时钟域已经验证。
+- `clock_source` 区分显式指定、推断和未检出。顶层和选中的时钟写入工程。未检出时显示 `no_clock_port`，请检查子模块、生成块和内部产生的时钟。`reset_candidates` 仅按名称提示，不推断有效电平或复位时序。
+- 自动识别失败时检查依赖、Slang 诊断和 `ECOS_FE_TIMEOUT_ELAB`。为限制内存占用，Slang 展开后的语法树 JSON 超过 128 MiB 时停止自动识别。可按下文显式指定顶层建工程，后续 elab 仍会检查设计。
+- 可同时传入自带的 `--testbench` 和 `--testbench-top`。仅有 RTL 时，`run` 成功表示静态流程通过，尚未仿真或与参考模型比对。
+
+**手动指定顶层**　不加 `--auto` 时沿用原有入口和时钟规则。
+
 ```bash
 ecc-fe init ./counter --top counter --filelist ./rtl/design.f
 ecc-fe init ./counter --kind rtl --top counter --rtl ./rtl/counter.sv --rtl ./rtl/fifo.sv
 cd counter && ecc-fe run
 ```
 
-- 给了 `--filelist` 就按 RTL 设计处理；只给 `--rtl` 时默认仍当作自定义 CPU，要加
-  `--kind rtl`。
+- 给了 `--filelist` 就按 RTL 设计处理。只给 `--rtl` 时默认仍当作自定义 CPU，手动创建通用工程要加 `--kind rtl`。
 - 源文件原地引用、不复制，改完 RTL 直接 `ecc-fe run --resume` 就会重跑受影响的步骤。
 - `init` 会先检查 filelist 和文件是否存在、top 模块是否恰好定义一次，不满足时不会
   创建任何东西。
