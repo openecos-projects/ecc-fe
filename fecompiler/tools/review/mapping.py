@@ -13,8 +13,9 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from fecompiler.tools.common.process import run_tool, tool_timeout
-from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path
+from fecompiler.tools.common.tool_config import config_list, config_text, resolve_liberty
 from fecompiler.tools.review.equivalence import run_equivalence
+from fecompiler.tools.review.power import run_power
 from fecompiler.tools.review.probe_diagnostics import _diagnostics_from_log, _yosys_failure_reason
 from fecompiler.tools.review.probe_script import INTEGER_PARAMETER, read_design
 from fecompiler.tools.review.timing import run_timing
@@ -135,23 +136,25 @@ def _script(probe: dict, parameters: tuple[str, ...], prove: bool) -> str:
     ])
 
 
-def run_mapping(workspace: dict, step: Any, probe: dict) -> tuple[dict, dict, dict]:
-    """Keep the RTL and library snapshot alive through proof and timing."""
+def run_mapping(workspace: dict, step: Any, probe: dict) -> tuple[dict, dict, dict, dict]:
+    """Keep the RTL and library snapshot alive through equivalence, timing and power analysis."""
     prove = config_text(workspace, "review_equivalence").lower() == "true"
     report = Path(step.report["dir"])
     setting = config_text(workspace, "review_liberty")
     if prove or (report / "equivalence.json").is_file():
         for name in ("equivalence.json", "equivalence.log", "counterexample.vcd"):
             (report / name).unlink(missing_ok=True)
-    if not setting and not prove and config_text(workspace, "review_timing").lower() != "true" and not any(
-        (report / name).exists() for name in ("mapping.json", "timing.json", "timing.log")
+    enabled = any(config_text(workspace, key).lower() == "true" for key in ("review_timing", "review_power"))
+    if not setting and not prove and not enabled and not any(
+        (report / name).exists() for name in ("mapping.json", "timing.json", "timing.log", "power.json", "power.log")
     ):
-        return {}, {}, {}
+        return {}, {}, {}, {}
     with TemporaryDirectory(dir=step.output["dir"]) as temporary:
         work = Path(temporary)
         mapping = _map(workspace, step, probe, work, setting, prove)
         proof = run_equivalence(step, probe, mapping, work) if prove else {}
-        return mapping, proof, run_timing(workspace, step, mapping, work)
+        timing = run_timing(workspace, step, mapping, work)
+        return mapping, proof, timing, run_power(workspace, step, mapping, work)
 
 
 def _map(workspace: dict, step: Any, probe: dict, work: Path, setting: str, prove: bool) -> dict:
@@ -173,7 +176,7 @@ def _map(workspace: dict, step: Any, probe: dict, work: Path, setting: str, prov
         "frontend": probe.get("frontend"), "report": str(path),
     }
     try:
-        library = resolve_config_path(workspace, setting)
+        library = resolve_liberty(workspace, setting)
         result["liberty"] = str(library)
         if not library.is_file():
             raise ValueError(f"review.liberty file not found: {library}")

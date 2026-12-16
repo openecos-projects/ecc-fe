@@ -198,6 +198,23 @@ def _review_qor(step: Any, workspace: dict[str, Any]) -> _QorResult:
         "top_module": str(precheck.get("top_module") or ""),
         "review_waivers": workspace.get("review_waivers", []),
     }
+    power = _record(report.get("power"))
+    if power:
+        estimated = power.get("status") == "estimated"
+        result.gates.append(_gate(
+            "power", "Pre-layout power estimate", int(estimated), "==", 1, _source(report_path, "/power/status"),
+        ))
+        activity = _record(power.get("activity"))
+        result.comparison["power"] = {
+            "sdc_sha256": power.get("sdc_sha256"), "opensta": power.get("opensta"),
+            "activity": activity.get("source"), "vcd_sha256": activity.get("vcd_sha256"), "scope": activity.get("scope"),
+        }
+        if estimated:
+            for kind in ("internal", "switching", "dynamic", "leakage", "total"):
+                _append_optional_metric(
+                    result, f"power_{kind}_w", f"{kind.title()} power", power.get(f"{kind}_w"),
+                    "W", "power", "lower_is_better", "power", _source(report_path, f"/power/{kind}_w"),
+                )
     timing = _record(report.get("timing"))
     if timing:
         result.gates.append(_gate(

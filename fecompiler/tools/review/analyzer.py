@@ -89,7 +89,6 @@ def build_rtl_review(workspace: dict[str, Any]) -> dict[str, Any]:
             "Verilator SARIF diagnostics",
             "Yosys logic depth/fanout probe",
             "OpenSTA constraint/timing checks",
-            "VCD toggle and power hints",
         ],
     }
 
@@ -234,6 +233,9 @@ def finalize_review_report(
         summary["mapping"] = {
             key: mapping.get(key) for key in ("status", "reason", "cells", "area")
         }
+    power = report.get("power")
+    if power:
+        summary["power"] = {key: power.get(key) for key in ("status", "reason", "total_w")}
     timing = report.get("timing")
     if timing:
         summary["timing"] = {key: timing.get(key) for key in ("status", "reason")}
@@ -243,6 +245,7 @@ def finalize_review_report(
     if (
         actionable_counts["error"] or actionable_counts["warning"] or buddy.get("violations")
         or (mapping and mapping["status"] != "complete")
+        or (power and power["status"] != "estimated")
         or (timing and timing["status"] != "met")
         or (proof and proof["status"] != "proven")
         or constraints.get("status") == "needs_review"

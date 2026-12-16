@@ -192,7 +192,10 @@ def test_param_list_types_validation_and_dash_prefixed_value(
         capsys, "param", "list", "--all", "--workspace", str(workspace)
     )
     assert exit_code == 0
-    assert len(payload["records"]) == 32
+    assert len(payload["records"]) == 35
+    for key, default in (("review.power", False), ("review.power_vcd", ""), ("review.power_scope", "")):
+        param = next(item for item in payload["records"] if item["param"] == key)
+        assert param["advanced"] and param["default"] == default
     timing = next(item for item in payload["records"] if item["param"] == "review.timing")
     assert timing["advanced"] and timing["default"] is False
     corners = next(item for item in payload["records"] if item["param"] == "review.timing_corners")

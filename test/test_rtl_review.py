@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,7 +16,9 @@ from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, load_workspace
 from fecompiler.engine.flow import EngineFlow
 from fecompiler.engine.provenance import _step_configuration
+from fecompiler.tools.common.tool_config import resolve_liberty
 from fecompiler.tools.review.equivalence import _verdict
+from fecompiler.tools.review.power import _model_gaps, _watts, run_power
 from fecompiler.tools.review.mapping import summarize
 from fecompiler.tools.review.structural_probe import run_structural_probe
 from fecompiler.tools.review.timing import _constraints, _read_corner
@@ -407,6 +410,131 @@ def test_timing_requires_mapping_and_invalidates_changed_inputs(tmp_path, monkey
     assert updated != original
     corner.write_text("changed")
     assert _step_configuration(workspace, settings, "review") != updated
+
+
+def test_find_one_installed_library_and_track_its_contents(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    directory = tmp_path / "ecos-studio/pdks"
+    path = directory / "pdk/version/lib/cells.lib"
+    path.parent.mkdir(parents=True)
+    settings = {"review_liberty": "pdk:cells.lib", "review_power": True}
+    with pytest.raises(ValueError, match="found 0"):
+        resolve_liberty({}, "pdk:cells.lib")
+    for invalid in ("pdk:../cells.lib", "pdk:*.lib"):
+        with pytest.raises(ValueError, match="without paths"):
+            resolve_liberty({}, invalid)
+    path.write_text("cells")
+    assert resolve_liberty({}, "pdk:cells.lib") == path
+    before = _step_configuration({}, settings, "review")
+    path.write_text("new")
+    assert _step_configuration({}, settings, "review") != before
+    (directory / "cells.lib").write_text("another version")
+    with pytest.raises(ValueError, match="found 2"):
+        resolve_liberty({}, "pdk:cells.lib")
+    assert resolve_liberty({}, str(path)) == path
+
+
+def test_power_requires_models_per_used_cell_not_library_defaults(tmp_path):
+    cells = tmp_path / "cells.lib"
+    cells.write_text("""
+    library (demo) {
+        default_cell_leakage_power : 0;
+        cell ("flip") { pin (q) { internal_power () { rise_power (x) { values ("1"); } } } }
+        cell (gate) { leakage_power () { value : 2; }
+            /* internal_power () { fall_power(x) { values("3"); } } */
+        }
+        cell (both) { cell_leakage_power: 0; internal_power () { power (scalar) { values ("1"); } } }
+        cell (unused) {}
+    }
+    """)
+    assert _model_gaps(cells, {"flip": 2, "gate": 3, "both": 1, "absent": 1}) == {
+        "flip": ["leakage"], "gate": ["internal"], "absent": ["internal", "leakage"],
+    }
+
+
+@pytest.mark.parametrize("row", ["nan 2 3 6", "1 inf 3 6", "1 2 -1 2", "1 2 3 7", "1 2"])
+def test_power_rejects_invalid_totals(row):
+    with pytest.raises(ValueError):
+        _watts(f"Power (Watts)\nTotal  {row}\n")
+
+
+def test_power_vcd_scope_and_annotation_are_independent_checks(tmp_path, monkeypatch):
+    step = SimpleNamespace(report={"dir": tmp_path}, script={"dir": tmp_path})
+    (tmp_path / "cells.lib").write_text(
+        'cell(BUF) {cell_leakage_power: 1; internal_power() {rise_power(t) {values("1");}}}'
+    )
+    (tmp_path / "mapped.v").write_text("module demo; endmodule")
+    mapping = {
+        "status": "complete", "top": "demo", "netlist": tmp_path / "mapped.v", "cells_by_type": {"BUF": 1},
+    }
+    (tmp_path / "clk.sdc").write_text("create_clock -period 5 [get_ports clk]\n")
+    wave = tmp_path / "[test] trace.vcd"
+    wave.write_text(
+        "$scope module tb $end\n$scope module dut $end\n$var wire 1 ! clk $end\n"
+        "$var reg 2 # count [1:0] $end\n$upscope $end\n$upscope $end\n$enddefinitions $end\n"
+        "#0\n0!\nb00 #\n#5\n1!\n"
+    )
+    settings = {"directory": str(tmp_path), "review_power": True, "review_sdc": "clk.sdc"}
+    annotated = 3
+
+    def fake_sta(cmd, cwd):
+        assert cmd[1:] == ["-no_init", "-no_splash", "-exit", "power.tcl"]
+        script = (cwd / "power.tcl").read_text()
+        assert wave.name not in script
+        assert ("activity.vcd" in script) == bool(settings.get("review_power_vcd"))
+        (cwd / "power.txt").write_text("2.5.0\n5\nclk\ncount[0]\ncount[1]\n")
+        output = f"Annotated {annotated} pin activities.\nPower (Watts)\nTotal 1 2 3 6 100%\nECC-FE power completed\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout=output, stderr="")
+
+    monkeypatch.setattr("fecompiler.tools.review.power.tool_executable", lambda name: "sta")
+    monkeypatch.setattr("fecompiler.tools.review.power.run_tool", as_run_tool(fake_sta))
+    default = run_power(settings, step, mapping, tmp_path)
+    assert default["status"] == "estimated" and default["activity"] == {"source": "opensta_default"}
+    settings.update(review_power_vcd=wave.name, review_power_scope="tb/dut")
+    active = run_power(settings, step, mapping, tmp_path)
+    assert active["activity"]["matched_port_bits"] == 3 and active["activity"]["port_match_ratio"] == 1
+    assert active["dynamic_w"] == 3 and active["leakage_w"] == 3 and active["total_w"] == 6
+    annotated = 0
+    assert run_power(settings, step, mapping, tmp_path)["status"] == "incomplete"
+    annotated = 10
+    for scope in ("tb/wrong", "tb/dut;exit", "tb/[exec anything]", ""):
+        failed = run_power(dict(settings, review_power_scope=scope), step, mapping, tmp_path)
+        assert failed["status"] == "incomplete" and "total_w" not in failed
+    original = _step_configuration(settings, {}, "review")
+    wave.write_text(wave.read_text().replace("count", "other"))
+    assert _step_configuration(settings, {}, "review") != original
+    partial = run_power(settings, step, mapping, tmp_path)
+    assert partial["activity"]["port_match_ratio"] == pytest.approx(1 / 3)
+    assert partial["status"] == "incomplete" and "total_w" not in partial
+    assert run_power({}, step, mapping, tmp_path) == {}
+    assert not (tmp_path / "power.json").exists() and not (tmp_path / "power.log").exists()
+
+
+def test_power_without_library_blocks_only_when_requested(tmp_path, monkeypatch):
+    rtl = tmp_path / "demo.v"
+    rtl.write_text("module demo(input a, output y); assign y = a; endmodule\n")
+    directory = tmp_path / "project"
+    create_workspace(CreateWorkspaceData(
+        directory=str(directory), frontend_design_kind=GENERIC_RTL,
+        parameters={"Design": "demo", "Top module": "demo", "review_power": True},
+        rtl_list=[str(rtl)],
+    ))
+    engine = EngineFlow(workspace=load_workspace(str(directory)))
+    engine.create_step_workspaces()
+    _mock_successful_yosys_precheck(monkeypatch)
+    assert engine.run_step("prepare", rerun=True) == StateEnum.Success
+    review = directory / "review_fe"
+    report = review / "report"
+    (report / "power.json").write_text('{"status":"estimated","total_w":1}')
+    (report / "power.log").write_text("old")
+    assert engine.run_step("review", rerun=True) == StateEnum.Incomplete
+    power = json.loads((report / "power.json").read_text())
+    assert power["status"] == "not_run" and "review.liberty" in power["reason"] and "total_w" not in power
+    assert not (report / "power.log").exists()
+    assert json.loads((report / "rtl_review.json").read_text())["power"] == power
+    gates = json.loads((review / "analysis/qor_summary.json").read_text())["gates"]
+    assert next(g for g in gates if g["id"] == "power")["state"] == "failed"
 
 
 def test_rtl_review_continues_when_yosys_is_unavailable(tmp_path: Path, monkeypatch):
