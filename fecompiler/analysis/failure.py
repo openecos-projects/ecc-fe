@@ -83,6 +83,7 @@ def _plural(count: int, noun: str) -> str:
 _COUNT_PHRASE = {
     "input": lambda count: _plural(count, "input problem"),
     "review_issue": lambda count: _plural(count, "blocking review issue"),
+    "timing": lambda count: "OpenSTA timing requirements were not met",
     "equivalence": lambda count: "RTL to netlist equivalence was not established",
     "tool": lambda count: "a tool could not finish",
     "elab_error": lambda count: _plural(count, "elaboration error"),
@@ -153,6 +154,11 @@ def _prepare_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list
 
 def _review_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str]) -> None:
     review = _mapping(detail.get("review"))
+    timing = _mapping(review.get("timing"))
+    if timing and timing.get("status") != "met":
+        causes.append(_cause("timing", str(timing.get("reason") or "timing check incomplete"),
+                             tool="sta", report=timing.get("report"), log=timing.get("log")))
+        advice.append("check the constraints, corner coverage and critical paths in timing.json")
     proof = _mapping(review.get("equivalence"))
     if proof and proof.get("status") != "proven":
         causes.append(_cause(

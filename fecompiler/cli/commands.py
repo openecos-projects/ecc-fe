@@ -74,7 +74,7 @@ from fecompiler.cli.resource_manager import ResourceManager, ResourceManagerErro
 from fecompiler.tools.common.build_policy import clean_build
 from fecompiler.tools.common.filelist import parse_filelist
 from fecompiler.tools.common.sv_module import macro_names, module_definitions
-from fecompiler.tools.common.tool_config import resolve_config_path
+from fecompiler.tools.common.tool_config import config_list, resolve_config_path
 from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite, suite_tools
 from fecompiler.cli.workspace_access import (
     load_existing_workspace,
@@ -1212,23 +1212,27 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
     check_review = command_input.step in (None, "", "review")
     library = settings.get("review_liberty") if check_review else None
     equivalence = check_review and str(settings.get("review_equivalence")).lower() == "true"
-    if library or equivalence:
+    timing = check_review and str(settings.get("review_timing")).lower() == "true"
+    files = []
+    if library or equivalence or timing:
+        files.append(("review.liberty", "Standard-cell library", library))
+    if timing:
+        files.append(("review.sdc", "Timing constraints", settings.get("review_sdc")))
+        files.extend(("review.timing_corners", "Timing library", entry)
+                     for entry in config_list(settings, "review_timing_corners"))
+    for key, label, setting in files:
+        record = {"kind": "doctor_check", "check": key, "required": True, "label": label}
         try:
-            if not library:
-                raise ValueError("review.equivalence requires review.liberty")
-            path = resolve_config_path(settings, str(library))
+            if not setting:
+                feature = "review.timing" if timing else "review.equivalence"
+                raise ValueError(f"{feature} requires {key}")
+            path = resolve_config_path(settings, str(setting))
             if not path.is_file() or not path.stat().st_size:
-                raise ValueError(f"missing or empty Liberty file: {path}")
+                raise ValueError(f"missing or empty {label} file: {path}")
         except (OSError, RuntimeError, ValueError) as error:
-            records.append({
-                "kind": "doctor_check", "check": "review.liberty", "required": True,
-                "status": "fail", "label": "Standard-cell library", "error": str(error),
-            })
+            records.append({**record, "status": "fail", "error": str(error)})
         else:
-            records.append({
-                "kind": "doctor_check", "check": "review.liberty", "required": True,
-                "status": "pass", "label": "Standard-cell library", "path": str(path),
-            })
+            records.append({**record, "status": "pass", "path": str(path)})
     steps = _flow_step_names(context)
     plan = rtl.get("testbench_coverage_plan")
     if plan and command_input.step in (None, "", "sim"):
@@ -1281,18 +1285,22 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                     ("yosys", "Yosys", ("yosys",), True),
                     ("sby", "SymbiYosys", ("sby",), True),
                 )
+    if timing:
+        relevant += (("sta", "OpenSTA", ("sta",), True),)
     if equivalence:
         relevant += (("eqy", "EQY", ("eqy",), True),)
         if not any(check[0] == "make" for check in relevant):
             relevant += (("make", "Make", ("make",), True),)
     for check_id, label, candidates, required in relevant:
-        if (library or equivalence) and check_id == "yosys":
+        if (library or equivalence or timing) and check_id == "yosys":
             from fecompiler.tools.review.yosys_env import _resolve_yosys
 
             required = True
             candidates = (_resolve_yosys(),)
         path = _find_executable(candidates)
         version = _tool_version(path, check_id) if path else None
+        if check_id == "sta" and not version:
+            path = None
         remediation_cmd, remediation = _doctor_remediation(check_id, path)
         minimum = _MINIMUM_TOOL_VERSIONS.get(check_id)
         too_old = bool(
@@ -2339,13 +2347,17 @@ def _doctor_remediation(
 def _tool_version(executable: str, name: str) -> str | None:
     try:
         result = subprocess.run(
-            [executable, {"rtl-buddy-cdc": "version", "iverilog": "-V", "vvp": "-V"}.get(name, "--version")],
+            [executable, {
+                "rtl-buddy-cdc": "version", "iverilog": "-V", "vvp": "-V", "sta": "-version",
+            }.get(name, "--version")],
             check=False,
             capture_output=True,
             text=True,
             timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
+        return None
+    if name == "sta" and result.returncode:
         return None
     output = (result.stdout or result.stderr).strip().splitlines()
     return output[0][:240] if output else None

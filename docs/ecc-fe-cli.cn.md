@@ -527,6 +527,50 @@ ECC-FE 在综合前保存展开后的设计快照，EQY 使用同一次映射的
 以字母或下划线开头的顶层名和端口名，要求至少一位输出，暂不支持双向端口。
 存储器展开后，CPU 等大型设计的联合证明可能耗时较长。
 
+### 用 OpenSTA 检查早期时序
+
+`review.timing` 默认关闭。开启时，先确认 `PATH` 下的 `sta -version` 能运行，实测版本为
+OpenSTA 2.5.0。时序分析复用本次映射的网表和 Liberty 库。以下示例用于输入为
+`clk`、`rst`、`en` 的计数器。在项目根目录新建 `counter.sdc`，时间单位为 ns。
+
+```tcl
+create_clock -name main -period 5 [get_ports clk]
+set_input_delay 1 -clock main [get_ports {rst en}]
+set_output_delay 1 -clock main [all_outputs]
+```
+
+```bash
+ecc-fe run --run-id timed --to review --set design.frequency_mhz=200 \
+  --set review.liberty=lib/typical.lib --set review.sdc=counter.sdc --set review.timing=true
+ecc-fe doctor --step review --run-id timed
+cat runs/timed/review_fe/report/timing.json
+```
+
+需要复查其他工艺角时，在首次运行命令中加入
+`--set 'review.timing_corners=["lib/slow.lib","lib/fast.lib"]'`。
+每份附加库应能独立描述网表中所有单元。只映射一次，每个角单独计算。
+`review.equivalence=true` 可同时启用，等价性检查使用映射库。
+
+- 约束按行读取，支持一个字面量 `create_clock`、`set_input_delay` 和 `set_output_delay`。
+  时钟名、顶层名与端口名使用字母、数字和下划线，首字符不能是数字。
+  允许端口列表和尾部通配符。组合电路可用 `create_clock -name main -period 5`
+  定义虚拟时钟，给数据输入和输出指定延时。延时同时用于建立与保持检查。
+  多时钟、变量、任意 Tcl、路径例外及其他未支持命令均会阻止本项通过。
+- `review.sdc` 决定本次分析的周期。请自行对齐 `design.frequency_mhz` 和交接用的
+  `design.sdc`。预检不会改写交接配置。此处假设理想时钟，未提取布线寄生参数，也未加外部负载。
+  ECC `a440541e` 只接收五个 TOML 字符串字段组成的时序文件。通过 `handoff --sdc`
+  附带普通 SDC 时，后端会提示 `fe_handoff_sdc_not_imported`，保留原有约束。
+  可将 ECC 模板的 `primary_clocks` 和 `io_constraints` 填好，保留另外三个字段，
+  把该文件交给 `design.sdc`。导入后核对 `ecc.toml` 中的 `design.sdc` 和实际延时设置。
+- 在 `corners` 中查看建立时间 `setup` 和保持时间 `hold`。最差裕量
+  `worst_slack_ns` 为负表示违例。最差负裕量 `wns_ns` 只保留负值，无违例时为零。
+  `tns_ns` 汇总各违例端点的负裕量。用 `startpoint`、`endpoint` 和 `path` 定位关键路径。
+- 只有所有角都为 `met` 才通过。负裕量为 `violated`。约束或路径不完整为 `incomplete`，
+  查 `reason` 和 `coverage` 中的端点。缺少前提为 `not_run`。工具异常为 `tool_error`，
+  超时为 `timeout`。每角默认限时 1,800 秒，可用 `ECOS_FE_TIMEOUT_TIMING` 调整。
+  运行 `ecc-fe report failure --run-id timed` 查看失败原因，修正文件后用
+  `ecc-fe run --run-id timed --from review` 重跑。
+
 ### 跨时钟域和跨复位域预检
 
 注册表提供 `tool:clockcross` 后，可执行 `ecc-fe resource install clockcross`，

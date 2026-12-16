@@ -18,6 +18,7 @@ from fecompiler.engine.provenance import _step_configuration
 from fecompiler.tools.review.equivalence import _verdict
 from fecompiler.tools.review.mapping import summarize
 from fecompiler.tools.review.structural_probe import run_structural_probe
+from fecompiler.tools.review.timing import _constraints, _read_corner
 
 
 @pytest.fixture(autouse=True)
@@ -315,6 +316,97 @@ def test_requested_proof_requires_mapping_and_removes_previous_witness(tmp_path,
     review = json.loads((report / "rtl_review.json").read_text())
     assert review["equivalence"] == proof
     assert review["summary"]["status"] == "needs_attention"
+
+
+@pytest.mark.parametrize("extra", [
+    "create_clock -period 4 [get_ports other]",
+    "set_input_delay 1 -clock other [get_ports a]",
+    "set_output_delay 1 -clock clk [get_ports [exec anything]]",
+    "set_input_delay 1 -clock clk [get_ports a]; exit",
+    "set_input_delay 1 -clock clk [all_outputs]",
+    "set_false_path -from [all_inputs]",
+    "source elsewhere.tcl",
+])
+def test_pre_layout_timing_rejects_unmodeled_constraints_and_tcl(extra):
+    clock = "create_clock -period 5 [get_ports clk]\n"
+    with pytest.raises(ValueError, match="review.sdc|review.timing"):
+        _constraints(clock + extra)
+
+
+def test_literal_timing_constraints_preserve_ports_and_delay_signs():
+    sdc = (
+        "create_clock -name main -period 5 [get_ports clk]\n"
+        "set_input_delay -clock main -0.3 [get_ports {en rst}]\n"
+        "set_output_delay 1 -clock main [all_outputs]\n"
+    )
+    assert _constraints("# clocks\n" + sdc) == sdc
+    with pytest.raises(ValueError, match="positive period"):
+        _constraints("create_clock -name main -period 0")
+
+
+def test_opensta_coverage_and_signed_setup_hold_evidence(tmp_path):
+    coverage = tmp_path / "coverage.rpt"
+    results = tmp_path / "results.txt"
+    coverage.write_text("Warning: There is 1 unconstrained endpoint.\n  y\n")
+    results.write_text("2.5.0\n1\n5\n")
+    corner = _read_corner(tmp_path)
+    assert corner["status"] == "incomplete" and "  y" in corner["coverage"]
+    assert "setup" not in corner
+    coverage.write_text("")
+    assert _read_corner(tmp_path)["status"] == "incomplete"
+    for mode in ("min", "max"):
+        (tmp_path / f"{mode}.rpt").write_text("slack (VIOLATED)" if mode == "min" else "slack (MET)")
+    rows = "2.5.0\n1\n5\nmax\n2e-9\n0.0\na\ny\nmin\n-3e-10\n-8e-10\nff/Q\nff/D\n"
+    results.write_text(rows)
+    corner = _read_corner(tmp_path)
+    assert corner["status"] == "violated"
+    assert corner["setup"]["worst_slack_ns"] == 2
+    assert corner["setup"]["wns_ns"] == 0
+    assert corner["hold"]["wns_ns"] == pytest.approx(-0.3)
+    assert corner["hold"]["tns_ns"] == pytest.approx(-0.8)
+    assert corner["hold"]["endpoint"] == "ff/D"
+    for invalid in ("nan", "inf", "-1e-12", "0"):
+        results.write_text(rows.replace("-8e-10", invalid))
+        with pytest.raises(ValueError, match="OpenSTA"):
+            _read_corner(tmp_path)
+
+
+def test_timing_requires_mapping_and_invalidates_changed_inputs(tmp_path, monkeypatch):
+    rtl = tmp_path / "demo.v"
+    rtl.write_text("module demo(input a, output y); assign y = a; endmodule\n")
+    sdc = tmp_path / "[demo] constraints.sdc"
+    corner = tmp_path / "slow cells.lib"
+    sdc.write_text("create_clock -name virtual -period 5\n")
+    corner.write_text("example")
+    settings = {"review_timing": True, "review_sdc": str(sdc), "review_timing_corners": [str(corner)]}
+    directory = tmp_path / "project"
+    create_workspace(CreateWorkspaceData(
+        directory=str(directory), frontend_design_kind=GENERIC_RTL,
+        parameters={"Design": "demo", "Top module": "demo", **settings},
+        rtl_list=[str(rtl)],
+    ))
+    workspace = load_workspace(str(directory))
+    engine = EngineFlow(workspace=workspace)
+    engine.create_step_workspaces()
+    _mock_successful_yosys_precheck(monkeypatch)
+    assert engine.run_step("prepare", rerun=True) == StateEnum.Success
+    review = directory / "review_fe"
+    report = review / "report"
+    (report / "timing.json").write_text('{"status":"met"}')
+    (report / "timing.log").write_text("old")
+    assert engine.run_step("review", rerun=True) == StateEnum.Incomplete
+    result = json.loads((report / "timing.json").read_text())
+    assert result["status"] == "not_run" and "review.liberty" in result["reason"]
+    assert not (report / "timing.log").exists()
+    assert json.loads((report / "rtl_review.json").read_text())["timing"] == result
+    gates = json.loads((review / "analysis/qor_summary.json").read_text())["gates"]
+    assert next(g for g in gates if g["id"] == "timing")["state"] == "failed"
+    original = _step_configuration(workspace, settings, "review")
+    sdc.write_text("create_clock -name virtual -period 2\n")
+    updated = _step_configuration(workspace, settings, "review")
+    assert updated != original
+    corner.write_text("changed")
+    assert _step_configuration(workspace, settings, "review") != updated
 
 
 def test_rtl_review_continues_when_yosys_is_unavailable(tmp_path: Path, monkeypatch):

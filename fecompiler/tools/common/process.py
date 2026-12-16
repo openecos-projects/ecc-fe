@@ -43,6 +43,7 @@ _DEFAULT_TIMEOUT_SECONDS = {
     "review": 45,
     "mapping": 30 * 60,
     "equivalence": 30 * 60,
+    "timing": 30 * 60,
 }
 
 

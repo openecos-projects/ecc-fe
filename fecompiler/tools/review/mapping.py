@@ -17,6 +17,7 @@ from fecompiler.tools.common.tool_config import config_list, config_text, resolv
 from fecompiler.tools.review.equivalence import run_equivalence
 from fecompiler.tools.review.probe_diagnostics import _diagnostics_from_log, _yosys_failure_reason
 from fecompiler.tools.review.probe_script import INTEGER_PARAMETER, read_design
+from fecompiler.tools.review.timing import run_timing
 from fecompiler.tools.review.yosys_env import _yosys_runtime_env
 from fecompiler.utility.atomic_write import atomic_write_json
 
@@ -134,21 +135,23 @@ def _script(probe: dict, parameters: tuple[str, ...], prove: bool) -> str:
     ])
 
 
-def run_mapping(workspace: dict, step: Any, probe: dict) -> tuple[dict, dict]:
-    """Keep the pre-synthesis RTL and library snapshot alive through the proof."""
+def run_mapping(workspace: dict, step: Any, probe: dict) -> tuple[dict, dict, dict]:
+    """Keep the RTL and library snapshot alive through proof and timing."""
     prove = config_text(workspace, "review_equivalence").lower() == "true"
     report = Path(step.report["dir"])
     setting = config_text(workspace, "review_liberty")
     if prove or (report / "equivalence.json").is_file():
         for name in ("equivalence.json", "equivalence.log", "counterexample.vcd"):
             (report / name).unlink(missing_ok=True)
-    if not setting and not (report / "mapping.json").is_file() and not prove:
-        return {}, {}
+    if not setting and not prove and config_text(workspace, "review_timing").lower() != "true" and not any(
+        (report / name).exists() for name in ("mapping.json", "timing.json", "timing.log")
+    ):
+        return {}, {}, {}
     with TemporaryDirectory(dir=step.output["dir"]) as temporary:
         work = Path(temporary)
         mapping = _map(workspace, step, probe, work, setting, prove)
         proof = run_equivalence(step, probe, mapping, work) if prove else {}
-        return mapping, proof
+        return mapping, proof, run_timing(workspace, step, mapping, work)
 
 
 def _map(workspace: dict, step: Any, probe: dict, work: Path, setting: str, prove: bool) -> dict:
