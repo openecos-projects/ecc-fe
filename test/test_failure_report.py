@@ -278,6 +278,16 @@ def test_a_testbench_that_does_not_build_is_a_build_failure() -> None:
     assert result["causes"][0]["category"] == "sim_build"
 
 
+def test_sim_report_write_error_is_not_a_build_failure(tmp_path):
+    log = tmp_path / "log.txt"
+    error = "[Errno 28] No space left on device: cases.json"
+    log.write_text(f"[ERROR] OSError: {error}\n")
+    result = diagnose({"step": "sim", "state": "Incomplete", "info": {"io_error": error},
+                       "logs": [{"label": "Step log", "path": str(log)}]})
+    assert result["causes"] == [{"category": "io_error", "message": error}]
+    assert "I/O" in result["reason"]
+
+
 def test_sim_without_cases_reads_the_build_log(tmp_path) -> None:
     build_log = tmp_path / "build_programs.log.txt"
     build_log.write_text(

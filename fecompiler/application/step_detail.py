@@ -1030,7 +1030,7 @@ def _build_frontend_sim_payload(step: Any) -> dict[str, Any]:
         case = {
             "name": str(raw_case.get("name", "")),
             "suite": str(raw_case.get("suite", "")),
-            "ok": bool(raw_case.get("ok", False)),
+            "ok": raw_case.get("ok") is True,
             "returncode": raw_case.get("returncode"),
             "image": str(raw_case.get("image", "")),
             "log": str(raw_case.get("log") or raw_case.get("latest_log") or ""),

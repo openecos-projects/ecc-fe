@@ -16,12 +16,22 @@ from fecompiler.tools.verilator.lint import (  # noqa: F401
 from fecompiler.utility.json import json_read
 
 
+def _archived_run(directory: Path) -> dict[str, Any]:
+    payload = json_read(directory / "cases.json")
+    cases = payload.get("cases") if isinstance(payload, dict) else None
+    if not isinstance(cases, list) or not cases:
+        return {}
+    if not all(isinstance(case, dict) and isinstance(case.get("ok"), bool) for case in cases):
+        return {}
+    return payload
+
+
 def _previous_simulation_run(runs_root: Path, suite: str) -> dict[str, Any]:
     if not runs_root.exists():
         return {}
     for run_dir in sorted((path for path in runs_root.iterdir() if path.is_dir()), reverse=True):
-        payload = json_read(run_dir / "cases.json")
-        if payload.get("suite") == suite and isinstance(payload.get("cases"), list):
+        payload = _archived_run(run_dir)
+        if payload.get("suite") == suite:
             return payload
     return {}
 
@@ -76,22 +86,22 @@ def _simulation_regression(
     new_failures = sorted(
         name
         for name, case in current_by_name.items()
-        if not bool(case.get("ok"))
-        and (name not in previous_by_name or bool(previous_by_name[name].get("ok")))
+        if case.get("ok") is not True
+        and (name not in previous_by_name or previous_by_name[name].get("ok") is True)
     )
     persistent_failures = sorted(
         name
         for name, case in current_by_name.items()
-        if not bool(case.get("ok"))
+        if case.get("ok") is not True
         and name in previous_by_name
-        and not bool(previous_by_name[name].get("ok"))
+        and previous_by_name[name].get("ok") is not True
     )
     fixed = sorted(
         name
         for name, case in current_by_name.items()
-        if bool(case.get("ok"))
+        if case.get("ok") is True
         and name in previous_by_name
-        and not bool(previous_by_name[name].get("ok"))
+        and previous_by_name[name].get("ok") is not True
     )
     cycle_changes: list[dict[str, Any]] = []
     for name in sorted(current_by_name.keys() & previous_by_name.keys()):
@@ -130,14 +140,14 @@ def _simulation_history(runs_root: Path, latest_run_id: str) -> dict[str, Any]:
     if runs_root.exists():
         run_dirs = sorted((path for path in runs_root.iterdir() if path.is_dir()), reverse=True)[:100]
         for run_dir in run_dirs:
-            payload = json_read(run_dir / "cases.json")
-            cases = payload.get("cases", []) if isinstance(payload, dict) else []
-            if not isinstance(cases, list):
+            payload = _archived_run(run_dir)
+            if not payload:
                 continue
+            cases = payload["cases"]
             failed_cases = [
                 str(case.get("name", ""))
                 for case in cases
-                if isinstance(case, dict) and not bool(case.get("ok"))
+                if isinstance(case, dict) and case.get("ok") is not True
             ]
             runs.append({
                 "run_id": str(payload.get("run_id", run_dir.name)),

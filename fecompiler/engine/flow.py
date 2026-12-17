@@ -181,6 +181,7 @@ class EngineFlow:
         if not isinstance(info, dict):
             info = {}
             flow_step["info"] = info
+        info.pop("io_error", None)
         if marker:
             info["runtime_operation"] = {
                 **marker,
@@ -298,6 +299,8 @@ class EngineFlow:
             return StateEnum.Incomplete
         except Exception as error:
             runtime = _format_runtime(time.time() - start)
+            if isinstance(error, OSError):
+                flow_step["info"]["io_error"] = str(error)
             logger.exception("step %r failed unexpectedly", step_name)
             _append_step_log(ws_step, f"[ERROR] {type(error).__name__}: {error}")
             if step_qor_source_revision(ws_step) == initial_qor_source_revision:

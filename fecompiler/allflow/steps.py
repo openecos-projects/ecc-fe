@@ -213,6 +213,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
         ),
         source_files=(
             "tools/verilator/sim.py",
+            "tools/verilator/subflow.py",
             "tools/verilator/runner.py",
             "tools/verilator/sim_settings.py",
             "tools/verilator/riscv.py",

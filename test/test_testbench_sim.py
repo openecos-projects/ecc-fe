@@ -674,6 +674,35 @@ def test_step_builds_the_design_with_its_testbench_and_runs_it(
     )
 
 
+@pytest.mark.parametrize("failed_file", ["cases.json", "sim.rpt"])
+def test_failed_publication_does_not_reuse_a_previous_pass(tmp_path, sources, monkeypatch, failed_file):
+    workspace = _workspace(tmp_path, sources)
+    _fake_tools(monkeypatch)
+    step = _sim_step(workspace)
+    sim = SimStep()
+    sim.run(step, workspace)
+    assert sim.check_result(step)
+    report = Path(step.report["dir"])
+    cases = report / "cases.json"
+    cases.write_bytes(cases.read_bytes() + b" ")
+    assert not sim.check_result(step)
+    original = testbench.atomic_write_json
+
+    def write(path, payload):
+        if Path(path).name == failed_file:
+            raise OSError(28, "No space left on device", str(path))
+        original(path, payload)
+
+    with monkeypatch.context() as context:
+        context.setattr(testbench, "atomic_write_json", write)
+        with pytest.raises(OSError, match="No space left"):
+            sim.run(step, workspace)
+    assert not (report / failed_file).exists()
+    assert not sim.check_result(step)
+    sim.run(step, workspace)
+    assert sim.check_result(step)
+
+
 def test_step_fails_on_a_matching_fail_pattern(tmp_path, sources, monkeypatch) -> None:
     workspace = _workspace(tmp_path, sources, testbench_fail_pattern="FAILED")
     _fake_tools(monkeypatch, run=(0, "TEST FAILED q=3\n"))

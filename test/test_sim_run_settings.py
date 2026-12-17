@@ -17,6 +17,7 @@ from fecompiler.application.sim_config import (
 )
 from fecompiler.engine.provenance import build_step_provenance
 from fecompiler.tools.fe.builder import build_step, build_step_space
+from fecompiler.tools.fe.subflow import update_substep_ok
 from fecompiler.tools.verilator import cases as verilator_cases
 from fecompiler.tools.verilator import parallel as verilator_parallel
 from fecompiler.tools.verilator import regression as verilator_regression
@@ -24,6 +25,50 @@ from fecompiler.tools.verilator.programs import program_plan
 from fecompiler.tools.verilator.riscv import REFERENCE_ABI, reference_contract
 from fecompiler.tools.verilator.runner import VerilatorSimStep
 from fecompiler.tools.verilator.sim_settings import _sim_run_args
+from fecompiler.tools.verilator.subflow import init_sim_subflow
+
+
+@pytest.mark.parametrize("damage", ["missing", "malformed", "string", "integer", "exit", "log", "changed"])
+def test_cpu_results_require_current_cases_and_matching_verdict(tmp_path, damage):
+    step = build_step(workspace={"directory": str(tmp_path), "design": "cpu"}, step_name="sim", tool="verilator")
+    build_step_space(step)
+    runner = VerilatorSimStep()
+    init_sim_subflow(step)
+    update_substep_ok(step, "compile", True)
+    log = Path(step.report["dir"]) / "log.txt"
+    log.write_text("HIT GOOD TRAP\n")
+    case = {"name": "add", "ok": True, "log": str(log), "returncode": 0}
+    cases = log.with_name("cases.json")
+    cases.write_text(json.dumps({"cases": [case]}))
+    runner._write_report(step)
+    assert runner.check_result(step)
+    if damage == "missing":
+        cases.unlink()
+    elif damage == "malformed":
+        cases.write_text("{")
+    elif damage == "changed":
+        cases.write_text(json.dumps({"cases": [dict(case, name="other")]}))
+    else:
+        case.update({"string": {"ok": "false"}, "integer": {"ok": 1},
+                     "exit": {"returncode": 1}, "log": {"log": str(tmp_path)}}[damage])
+        cases.write_text(json.dumps({"cases": [case]}))
+        runner._write_report(step)
+        assert json.loads(Path(step.report["step"]).read_text())["simulate"] == "fail"
+    assert not runner.check_result(step)
+
+
+def test_cpu_report_write_error_is_not_swallowed(tmp_path, monkeypatch):
+    step = build_step(workspace={"directory": str(tmp_path), "design": "cpu"}, step_name="sim", tool="verilator")
+    build_step_space(step)
+    init_sim_subflow(step)
+    (Path(step.report["dir"]) / "cases.json").write_text('{"cases": []}')
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("fecompiler.tools.verilator.runner.atomic_write_json", full)
+    with pytest.raises(OSError, match="No space left"):
+        VerilatorSimStep()._write_report(step)
 
 
 def _wave(tmp_path: Path, args: list[str], *, name: str = "add.soc", dump: bool = True):
@@ -53,6 +98,21 @@ def test_a_waveform_named_in_the_run_arguments_is_always_kept(tmp_path) -> None:
 
 def test_coremark_dumps_no_waveform(tmp_path) -> None:
     assert _wave(tmp_path, [], name="coremark.soc") == ([], "")
+
+
+def test_corrupt_archive_cannot_be_a_passing_run_or_baseline(tmp_path):
+    for name, payload in {
+        "1": {"suite": "cpu", "cases": [{"name": "add", "ok": True}]},
+        "2": {"suite": "cpu", "cases": [{"name": "add", "ok": "false"}]},
+        "3": {"suite": "cpu", "cases": [None]},
+        "4": [],
+    }.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "cases.json").write_text(json.dumps(payload))
+    previous = verilator_regression._previous_simulation_run(tmp_path, "cpu")
+    assert previous["cases"] == [{"name": "add", "ok": True}]
+    history = verilator_regression._simulation_history(tmp_path, "1")
+    assert [item["run_id"] for item in history["runs"]] == ["1"]
 
 
 def test_only_the_newest_runs_are_kept(tmp_path) -> None:

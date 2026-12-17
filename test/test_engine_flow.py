@@ -2066,6 +2066,21 @@ def test_default_sim_smoke_suite_uses_one_case_not_all(tmp_path):
 
 # ── run_all ────────────────────────────────────────────────────────────────────
 
+def test_sim_io_failure_recorded_and_cleared_on_retry(tmp_path, monkeypatch):
+    engine, _ = _build_engine(tmp_path)
+
+    def full(step):
+        raise OSError(28, "No space left on device", "cases.json")
+
+    monkeypatch.setattr(engine, "_run_single_step", full)
+    assert engine.run_step("sim", rerun=True) == StateEnum.Incomplete
+    assert "cases.json" in engine.get_step("sim", "verilator")["info"]["io_error"]
+    monkeypatch.setattr(engine, "_run_single_step", lambda step: None)
+    monkeypatch.setattr(engine, "_check_step_result", lambda step: False)
+    assert engine.run_step("sim", rerun=True) == StateEnum.Incomplete
+    assert "io_error" not in engine.get_step("sim", "verilator")["info"]
+
+
 def test_run_all_stops_at_sim_without_testbench(tmp_path):
     engine, _ = _build_engine(tmp_path)
     ok, reports = engine.run_all()

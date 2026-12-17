@@ -56,9 +56,8 @@ from fecompiler.tools.verilator.command import verilator_cmd
 from fecompiler.tools.verilator.formal import crossing_context, run_formal
 from fecompiler.tools.verilator.parallel import _map_in_order
 from fecompiler.tools.verilator.sim_settings import _setting_int
-from fecompiler.tools.verilator.subflow import SimSubFlowEnum, init_sim_subflow
+from fecompiler.tools.verilator.subflow import SimSubFlowEnum, init_sim_subflow, passing_sim_report
 from fecompiler.utility.atomic_write import atomic_write_json
-from fecompiler.utility.json import json_read
 
 REPORT_KIND = "testbench"
 _MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -628,8 +627,8 @@ class TestbenchSimStep(BaseStep):
         update_substep_ok(step, SimSubFlowEnum.report.value, True)
 
     def check_result(self, step: WorkspaceStep) -> bool:
-        report = json_read(str(Path(step.report["dir"]) / "cases.json"))
-        cases = report.get("cases") if isinstance(report, dict) else None
+        report = passing_sim_report(step, "sim")
+        cases = report.get("cases")
         if not isinstance(cases, list) or not cases:
             return False
         summary = report.get("summary", {})
