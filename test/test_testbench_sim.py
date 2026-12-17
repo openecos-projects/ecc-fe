@@ -138,15 +138,14 @@ def test_generated_input_budget_and_replay():
 def test_generated_trace_requires_contiguous_complete_samples(tmp_path, data, marker):
     trace = tmp_path / "samples.tsv"
     trace.write_text(data)
-    info = {"trace": trace, "columns": ["a", "y"], "expected_samples": 2,
-            "samples": 0, "strategy": "exhaustive"}
+    info = _reference_info(trace=trace, **stimulus.write_vectors(tmp_path / "vectors.hex", [0, 1]))
     with pytest.raises(ValueError, match="Incomplete|malformed"):
         stimulus.check_trace(info, "ECC_FE_STIMULUS_DONE 2" if marker else "")
 
 
 def _reference_info(**kwargs):
     return {"strategy": "exhaustive", "inputs": ["a"], "input_widths": {"a": 1},
-            "outputs": {"y": 1}, "clock": None, "expected_samples": 2, "samples": 0,
+            "outputs": {"y": 1}, "clock": None, "expected_samples": 2, "samples": 0, "input_bits": 1,
             "columns": ["a", "y"], "reference_check": "not_performed", **kwargs}
 
 
@@ -184,7 +183,8 @@ def test_trace_input_alignment(tmp_path, first, status):
     (tmp_path / "ref.json").write_text('{"events":[{"y":0},{"y":1}],"inputs":[{"a":0},{"a":1}]}')
     trace = tmp_path / "samples.tsv"
     trace.write_text(f"0\t{first}\t0\n1\t1\t1\n")
-    info = _reference_info(trace=str(trace))
+    plan = stimulus.write_vectors(tmp_path / "vectors.hex", [int(first), 1])
+    info = _reference_info(trace=str(trace), **plan)
     data = scoreboard.configure({"directory": str(tmp_path)}, info, "trace", "ref.json", 1)
     board = scoreboard.Scoreboard(info, data)
     failure = stimulus.check_trace(info, "ECC_FE_STIMULUS_DONE 2", board)
@@ -194,6 +194,42 @@ def test_trace_input_alignment(tmp_path, first, status):
         assert board.result["compared"] == 0 and board.result["mismatches"] == 1
     else:
         assert board.result == {"compared": 2, "mismatches": 0}
+
+
+@pytest.mark.parametrize("words,actual,error", [
+    ("0\n1\n", 0, "sample 1: a expected 1, got 0"),
+    ("0\n0\n", 0, "vectors changed"),
+    ("0\n", 1, "malformed input vector"),
+    ("0\n1\n1\n", 1, "vectors changed"),
+    ("0\n2\n", 1, "exceeds port width"),
+])
+def test_input_plan_must_match_both_file_and_samples(tmp_path, words, actual, error):
+    path = tmp_path / "vectors.hex"
+    trace = tmp_path / "samples.tsv"
+    info = _reference_info(trace=trace, **stimulus.write_vectors(path, [0, 1]))
+    path.write_text(words)
+    trace.write_text(f"0\t0\t0\n1\t{actual}\t{actual}\n")
+    with pytest.raises(ValueError, match=error):
+        stimulus.check_trace(info, "ECC_FE_STIMULUS_DONE 2")
+    assert info["input_check"] == "incomplete"
+
+
+@pytest.mark.parametrize("bad", [None, "in_data", "in_valid", "out_ready", "rst_n"])
+def test_fifo_inputs_hold_on_stall_and_release_on_reset(tmp_path, bad):
+    # 2 data bits. Stall the zero payload, hold through a new offer, then reset.
+    info = {"strategy": "fifo", "input_bits": 5, "input_widths": {"in_data": 2},
+            "reset": "rst_n:low"}
+    check = stimulus.InputCheck(info)
+    sample = dict(in_ready=0, in_valid=1, in_data=0, out_ready=0, rst_n=1)
+    check.observe(0, b"8\n", sample)
+    sample["out_ready"] = 1
+    if bad:
+        sample[bad] ^= 1
+        with pytest.raises(ValueError, match=bad):
+            check.observe(1, b"7\n", sample)
+        return
+    check.observe(1, b"7\n", sample)
+    check.observe(2, b"13\n", dict(in_ready=0, in_valid=0, in_data=3, out_ready=0, rst_n=0))
 
 
 @pytest.mark.parametrize("valid,problem", [([0, 1], None), ([0, 0], "missing"), ([1, 1], "extra")])

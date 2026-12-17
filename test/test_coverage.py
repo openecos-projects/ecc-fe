@@ -16,7 +16,7 @@ from fecompiler.engine.flow import step_output_fingerprint
 from fecompiler.engine.provenance import build_step_provenance, difftest_inputs
 from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.fe.builder import build_step, build_step_space
-from fecompiler.tools.verilator import coverage, feedback, functional, testbench
+from fecompiler.tools.verilator import coverage, feedback, functional, stimulus, testbench
 from fecompiler.tools.verilator.riscv import REFERENCE_ABI
 from fecompiler.tools.verilator.sim import SimStep
 
@@ -273,9 +273,9 @@ def test_feedback_requires_bounded_generated_stimulus(limit, mode):
 def _feedback(tmp_path):
     design = tmp_path / "design.sv"
     vectors = tmp_path / "vectors.hex"
-    vectors.write_text("0\n1\n")
     info = {
-        "source": str(tmp_path / "tb.sv"), "vectors": str(vectors), "trace": "samples.tsv",
+        "source": str(tmp_path / "tb.sv"), "trace": "samples.tsv",
+        **stimulus.write_vectors(vectors, [0, 1]),
         "strategy": "exhaustive", "budget": 2, "input_bits": 1, "expected_samples": 2,
         "samples": 2, "sampling": "complete", "activity": "varied", "seed": 2147483647,
         "edge": None, "reset": None, "fifo_depth": 0,

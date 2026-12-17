@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import random
 import re
 import tempfile
@@ -104,6 +105,17 @@ def _fifo_vectors(width: int, samples: int, seed: int, depth: int) -> list[int]:
     return [(control << width) | rng.getrandbits(width) for control in controls]
 
 
+def write_vectors(path: Path, values: list[int]) -> dict:
+    """Bind the plan to this round before the simulator can read or change it."""
+    digest = hashlib.sha256()
+    with path.open("wb") as stream:
+        for value in values:
+            line = f"{value:x}\n".encode("ascii")
+            digest.update(line)
+            stream.write(line)
+    return {"vectors": str(path), "vectors_sha256": digest.hexdigest(), "input_check": "incomplete"}
+
+
 def write_bench(
     directory: Path, interface: dict, overrides: list[str], mode: str, *,
     reset: str, edge: str, samples: int, seed: int, depth: int,
@@ -149,7 +161,7 @@ def write_bench(
     source = folder / "tb.sv"
     vectors = folder / "vectors.hex"
     trace = folder / "samples.tsv"
-    vectors.write_text("".join(f"{v:x}\n" for v in values), encoding="ascii")
+    plan = write_vectors(vectors, values)
     targets = []
     if not fifo:
         offset = bits
@@ -205,7 +217,8 @@ def write_bench(
     # Ready/valid handshakes use pre-edge values. Plain registers are sampled after the edge.
     signals = ([rst] if rst else []) + inputs + outputs
     fmt = r"\t".join(["%0d"] + ["%h"] * len(signals))
-    lines.append(f'      $fdisplay(fd, "{fmt}", i, ' + ", ".join(wires[n] for n in signals) + ");")
+    observed = [wires[n] if n in outputs else f"dut.{n}" for n in signals]
+    lines.append(f'      $fdisplay(fd, "{fmt}", i, ' + ", ".join(observed) + ");")
     if clk:
         if fifo:
             lines.append(f"      #1; {wires[clk]} = {1-idle}; #5;")
@@ -227,8 +240,52 @@ def write_bench(
         "input_widths": {name: widths[name] for name in inputs},
         "outputs": {name: widths[name] for name in outputs},
         "reference_check": "not_performed", "source": str(source),
-        "vectors": str(vectors), "trace": str(trace), "fifo_depth": depth,
+        **plan, "trace": str(trace), "fifo_depth": depth,
     }
+
+
+class InputCheck:
+    """Unpack the scheduled word and apply FIFO backpressure before comparing it."""
+
+    def __init__(self, info: dict):
+        self.info = info
+        self.held: int | None = None
+        self.digest = hashlib.sha256()
+
+    def observe(self, index: int, line: bytes, sample: dict) -> None:
+        self.digest.update(line)
+        if len(line) > 1025 or not re.fullmatch(rb"[0-9a-f]+\n", line):
+            raise ValueError(f"Missing or malformed input vector at sample {index}")
+        word = int(line, 16)
+        info = self.info
+        if word.bit_length() > info["input_bits"]:
+            raise ValueError(f"Input vector exceeds port width at sample {index}")
+        expected = {}
+        restart = 0
+        if info["strategy"] == "fifo":
+            width = info["input_widths"]["in_data"]
+            restart = word >> (width + 2)
+            offer = word & ((1 << width) - 1)
+            valid = (word >> (width + 1)) & 1
+            if self.held is not None and not restart:
+                valid, offer = 1, self.held
+            self.held = offer if not restart and valid and not sample["in_ready"] else None
+            expected.update(in_valid=valid, in_data=offer, out_ready=(word >> width) & 1)
+        else:
+            for name in reversed(info["inputs"]):
+                width = info["input_widths"][name]
+                expected[name] = word & ((1 << width) - 1)
+                word >>= width
+        if info.get("reset"):
+            rst, level = info["reset"].split(":")
+            expected[rst] = restart ^ int(level == "low")
+        for name, value in expected.items():
+            if sample[name] != value:
+                raise ValueError(f"Stimulus sample {index}: {name} expected {value}, got {sample[name]}")
+
+    def finish(self, extra: bytes) -> None:
+        if extra or self.digest.hexdigest() != self.info["vectors_sha256"]:
+            raise ValueError("Generated input vectors changed during simulation")
 
 
 def check_trace(info: dict, output: str, board: Scoreboard | None = None) -> dict | None:
@@ -243,7 +300,8 @@ def check_trace(info: dict, output: str, board: Scoreboard | None = None) -> dic
     changed = False
     start = int(bool(info.get("reset")))
     end = start + len(info.get("inputs", []))
-    with Path(info["trace"]).open(encoding="ascii") as stream:
+    check = InputCheck(info)
+    with Path(info["trace"]).open(encoding="ascii") as stream, Path(info["vectors"]).open("rb") as vectors:
         for line in stream:
             index, *values = line.rstrip("\n").split("\t")
             if (info["samples"] >= expected or index != str(info["samples"]) or len(values) != len(columns)
@@ -255,8 +313,8 @@ def check_trace(info: dict, output: str, board: Scoreboard | None = None) -> dic
             if first is None:
                 first = current
             changed |= current != first
-            if board or info["strategy"] == "fifo":
-                sample = dict(zip(columns, (int(v, 16) for v in values)))
+            sample = dict(zip(columns, (int(v, 16) for v in values)))
+            check.observe(int(index), vectors.readline(1026), sample)
             if board:
                 board.observe(int(index), sample)
             if info["strategy"] == "fifo":
@@ -274,9 +332,12 @@ def check_trace(info: dict, output: str, board: Scoreboard | None = None) -> dic
                 writes += push
                 accepted += push
                 stats["depth_writes"] += int(push and writes % info["fifo_depth"] == 0)
+        if info["samples"] == expected:
+            check.finish(vectors.read(1))
     if info["samples"] != expected or f"ECC_FE_STIMULUS_DONE {expected}" not in output.splitlines():
         raise ValueError(f"Incomplete generated stimulus: expected {expected} samples and completion marker")
     info["sampling"] = "complete"
+    info["input_check"] = "passed" if start or info["inputs"] else "clock_only"
     if info["strategy"] == "fifo":
         stats["accepted"] = accepted
         info["activity"] = "accepted" if accepted else "no_transfers"

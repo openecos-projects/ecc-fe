@@ -209,6 +209,8 @@ ecc-fe run --project add --run-id probe --set testbench.stimulus=auto --json
 
 在 `runs/probe/sim_verilator/report/cases.json` 中查看该用例的 `stimulus`。`source`、`vectors`、`trace` 分别指向生成的测试平台、输入向量和采样记录。每行先写从 0 开始的序号，再按 `columns` 顺序写十六进制信号值。缺样、格式错误或未到达结束标记会使仿真失败。FIFO 的 `observations` 记录端口现象，`depth_writes` 统计每次复位之间累计写满一个深度的次数，不能据此确认内部指针实现。
 
+每轮生成向量时记录 `vectors_sha256`。仿真结束后，逐个核对采样时刻的 DUT 数据与复位输入，包括 FIFO 暂停时保持的发送数据。门级对照也要与同一轮向量一致。`input_check=passed` 表示输入核对完成，`clock_only` 表示只有时钟可驱动。此检查不覆盖采样间的毛刺或内部时钟，也不能替代输出参考比对。输入不符或向量文件改变时仿真失败。旧报告缺少输入核对记录时，在交接前执行 `ecc-fe run --project add --run-id probe --resume`，将工程名和运行名换成实际值。
+
 ### 独立参考比对
 
 `testbench.reference` 默认是 `off`，可单独运行自动激励。启用比对前先确认设计应遵守的规则。以下命令复用上面的加法器工程，两个输入按无符号整数相加，保留输出位宽允许的低位。

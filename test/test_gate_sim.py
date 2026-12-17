@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from fecompiler.cli.handlers.handoff import _gate_passed
-from fecompiler.tools.verilator import gate
+from fecompiler.tools.verilator import gate, stimulus
 from fecompiler.tools.verilator.gate import _rows
 
 
@@ -39,8 +39,10 @@ def test_gate_trace_rejects_non_values(tmp_path, value):
 def test_gate_evidence_must_be_complete_and_successful() -> None:
     case = {
         "ok": True,
-        "stimulus": {"samples": 3, "expected_samples": 3},
+        "stimulus": {"samples": 3, "expected_samples": 3, "sampling": "complete",
+                     "input_check": "passed", "vectors_sha256": "a" * 64},
         "gate_equivalence": {"status": "passed", "samples_rtl": 3, "samples_gate": 3,
+                             "vectors_sha256": "a" * 64,
                              "expected_samples": 3, "compared": 3, "first_difference": None},
     }
     assert _gate_passed(case)
@@ -51,7 +53,7 @@ def test_gate_evidence_must_be_complete_and_successful() -> None:
         {"ok": True, "gate_equivalence": {"status": "passed", "samples_rtl": True, "samples_gate": True}},
     ):
         assert not _gate_passed({**case, **bad})
-    for key in ("samples_gate", "compared", "expected_samples", "first_difference"):
+    for key in ("samples_gate", "compared", "expected_samples", "first_difference", "vectors_sha256"):
         evidence = {**case["gate_equivalence"], key: 1}
         assert not _gate_passed({**case, "gate_equivalence": evidence})
         del evidence[key]
@@ -68,11 +70,10 @@ def comparison(tmp_path, monkeypatch):
     folder = tmp_path / "round-2"
     folder.mkdir()
     vectors = folder / "vectors.hex"
-    vectors.write_text("0\n")
     workspace = {"frontend_design_kind": "generic_rtl", "top_module": "top",
                  "origin_verilog": str(source)}
-    info = {"source": str(bench), "vectors": str(vectors), "expected_samples": 1,
-            "columns": ["y"]}
+    info = {"source": str(bench), **stimulus.write_vectors(vectors, [0]), "expected_samples": 1,
+            "columns": ["y"], "inputs": [], "input_bits": 0, "strategy": "clock_only"}
     monkeypatch.setattr(gate, "_resolve_yosys", lambda: "yosys")
     monkeypatch.setattr(gate, "tool_executable", lambda name: name)
     monkeypatch.setattr(gate, "_select_yosys_frontend", lambda *args: "read_verilog")
@@ -110,7 +111,15 @@ def test_comparison_uses_round_vectors_and_elaborated_parameters(comparison):
     assert "top dut" in (folder / "gate_tb.sv").read_text()
     assert "top #(.W(8)) dut" in (folder / "rtl_tb.sv").read_text()
     assert _gate_passed({"ok": True, "gate_equivalence": result,
-                         "stimulus": {"samples": 1, "expected_samples": 1}})
+                         "stimulus": {**info, "samples": 1, "sampling": "complete", "input_check": "clock_only"}})
+
+
+def test_matching_wrong_gate_inputs_are_not_evidence(comparison):
+    workspace, info, folder, _ = comparison
+    info.update(stimulus.write_vectors(folder / "vectors.hex", [1]))
+    info.update(strategy="boundary_random", inputs=["a"], input_widths={"a": 2}, input_bits=2, columns=["a"])
+    result = gate.compare(workspace, info, plusargs=[])
+    assert result["status"] == "incomplete" and "a expected 1, got 0" in result["reason"]
 
 
 def test_missing_tool_is_incomplete(comparison, monkeypatch):

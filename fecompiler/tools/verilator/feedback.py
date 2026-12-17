@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import random
 import shlex
@@ -72,11 +71,10 @@ def next_round(base: dict, index: int, gaps: Counter, targets: list[dict]) -> di
     directory = Path(base["source"]).parent / f"round-{index + 1}"
     directory.mkdir()
     vectors = directory / "vectors.hex"
-    vectors.write_text("".join(f"{v:x}\n" for v in values), encoding="ascii")
     return {
         **base, "seed": seed, "strategy": strategy,
         "targets": targets[:len(values)],
-        "vectors": str(vectors), "trace": str(directory / "samples.tsv"),
+        **stimulus.write_vectors(vectors, values), "trace": str(directory / "samples.tsv"),
     }
 
 
@@ -125,10 +123,9 @@ class Feedback:
         row = {
             key: info[key] for key in (
                 "seed", "strategy", "samples", "sampling", "activity", "vectors", "trace",
+                "vectors_sha256", "input_check",
             )
         }
-        with Path(info["vectors"]).open("rb") as stream:
-            row["vectors_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
         row.update(new_points=None, log=case["log"])
         row["reference_check"] = info.get("reference_check", "not_performed")
         if "gate_equivalence" in case:

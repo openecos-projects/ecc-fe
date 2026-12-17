@@ -81,6 +81,7 @@ def run(path: str, name: str, *options: str, mode: str = "auto", fail: str = "")
         print(name, "rejected:", fail, flush=True)
         return
     info = records[-2]["stimulus"]
+    assert info["input_check"] == "passed"
     assert info["reference_check"] == "not_performed"
     lines = Path(info["trace"]).read_text().splitlines()
     assert len(lines) == info["samples"] == info["expected_samples"]

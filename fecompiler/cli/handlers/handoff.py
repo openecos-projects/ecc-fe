@@ -82,6 +82,11 @@ def _reference_passed(case: object, model: str) -> bool:
 def _stimulus_complete(case: dict[str, Any]) -> bool:
     info = case.get("stimulus")
     return (isinstance(info, dict) and type(info.get("samples")) is int
+            and info.get("sampling") == "complete"
+            and info.get("input_check") == ("clock_only" if info.get("strategy") == "clock_only"
+                                             and not info.get("reset") else "passed")
+            and isinstance(info.get("vectors_sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", info["vectors_sha256"]) is not None
             and type(info.get("expected_samples")) is int
             and info["samples"] == info["expected_samples"] > 0)
 
@@ -91,6 +96,7 @@ def _gate_passed(case: object) -> bool:
         return False
     evidence = case.get("gate_equivalence")
     return (isinstance(evidence, dict) and evidence.get("status") == "passed"
+            and evidence.get("vectors_sha256") == case["stimulus"]["vectors_sha256"]
             and type(evidence.get("samples_rtl")) is int
             and evidence["samples_rtl"] == case["stimulus"]["samples"]
             and all(type(evidence.get(key)) is int and evidence[key] == evidence["samples_rtl"]

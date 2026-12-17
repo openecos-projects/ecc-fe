@@ -261,7 +261,8 @@ def test_handoff_checks_automatic_simulation_evidence(project, capsys):
     params.write_text(json.dumps({**json.loads(params.read_text()), "testbench_stimulus": "auto"}))
     report = run / "sim_verilator/report"
     args = ("handoff", "--project", str(project))
-    case = {"ok": True, "stimulus": {"samples": 32, "expected_samples": 32}}
+    case = {"ok": True, "stimulus": {"samples": 32, "expected_samples": 32, "sampling": "complete",
+                                    "input_check": "passed", "vectors_sha256": "a" * 64}}
 
     def save(cases, **extra):
         data = _write(report / "cases.json", json.dumps({
@@ -285,6 +286,8 @@ def test_handoff_checks_automatic_simulation_evidence(project, capsys):
     assert "changed" in _call(capsys, *args)[1][0]["blockers"][0]["reason"]
     assert not manifest.exists()
     for bad in ([], [dict(case, ok=False)], [{"ok": True}],
+                [dict(case, stimulus=dict(case["stimulus"], input_check="incomplete"))],
+                [dict(case, stimulus=dict(case["stimulus"], vectors_sha256=""))],
                 [case, {"ok": True, "stimulus": {"samples": 31, "expected_samples": 32}}]):
         save(bad)
         code, records = _call(capsys, *args)

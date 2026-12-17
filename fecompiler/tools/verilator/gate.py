@@ -13,6 +13,7 @@ from fecompiler.allflow.profile import user_top_module
 from fecompiler.tools.common import rtl_inputs
 from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.common.tool_config import design_parameter_overrides
+from fecompiler.tools.verilator.stimulus import InputCheck
 from fecompiler.tools.review.probe_script import _paths_with_whitespace, read_design
 from fecompiler.tools.review.yosys_env import (
     _resolve_yosys, _select_yosys_frontend, _yosys_runtime_env,
@@ -87,6 +88,8 @@ def compare(
         return result
     try:
         result["vectors_sha256"] = _sha256(Path(info["vectors"]))
+        if result["vectors_sha256"] != info["vectors_sha256"]:
+            raise ValueError("input vectors changed before gate comparison")
         script.write_text("\n".join([
             *lines, "proc", "flatten", "opt", "check -assert",
             # Techmap produces generic gates. Avoid an unnecessary ABC subprocess
@@ -158,6 +161,20 @@ def compare(
                 return result
         rtl_rows = _rows(rtl_trace, info["columns"])
         gate_rows = _rows(gate_trace, info["columns"])
+        # Matching traces alone could mean both simulations drove the same wrong
+        # inputs. For equal traces it is sufficient to check the schedule once.
+        if rtl_rows == gate_rows and len(rtl_rows) == info["expected_samples"]:
+            check = InputCheck(info)
+            signals = [*info["inputs"]]
+            if info.get("reset"):
+                signals.append(info["reset"].partition(":")[0])
+            if info["strategy"] == "fifo":
+                signals.append("in_ready")
+            with Path(info["vectors"]).open("rb") as vectors:
+                for index, row in enumerate(rtl_rows):
+                    sample = dict(zip(info["columns"], row, strict=True))
+                    check.observe(index, vectors.readline(1026), {k: int(sample[k], 2) for k in signals})
+                check.finish(vectors.read(1))
         compared = 0
         difference = None
         for index, (rtl, gate) in enumerate(zip(rtl_rows, gate_rows)):
