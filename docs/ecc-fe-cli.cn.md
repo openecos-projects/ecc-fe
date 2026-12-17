@@ -1013,9 +1013,11 @@ ecc-fe run --project pico-rvfi --run-id extended --set sim.cases=all \
 `not_applicable` 中的 `mul-div.soc` 会注明 `lacks m`。这表示编译目标没有启用 M，
 不能据此推断 CPU 硬件是否实现了 M。普通 C 程序中的除法也可能由软件计算。
 
-要同时检验两款核，运行下列专项回归。脚本先以 `rv32i_zicsr` 构建 35 个共同程序，
+要同时检验 YSYX、PicoRV32 和 Ibex，运行下列专项回归。脚本先以 `rv32i_zicsr` 构建 35 个共同程序，
 分别与 Spike 比对，再逐项核对程序映像摘要和提交记录的共同字段。脚本只修改临时监视器副本，
-让第一条程序指令报告错误写回。预期看到 `35 matching images and ordered traces` 和两条 `blocked`。
+让第一条程序指令报告错误写回。预期看到 `35 matching images and ordered traces` 、`35 Ibex matching images and ordered payloads` 和三条 `blocked`。
+Ibex 采用 `fecompiler/adapters/ibex/filelist.rvfi.f` 和顶层 `ecos_ibex_cpu_wrapper`。
+启动阶段的取指地址比另外两款核高 `0x80`，进入程序后逐条核对相同字段。
 最后用 PicoRV32 跑 36 项，检查 `mul-div.soc` 中三种指令的编码和比对状态。
 看到 `RV32M mul, div and rem compared` 表示乘法、除法和求余指令均已执行并与 Spike 核对了结果。
 

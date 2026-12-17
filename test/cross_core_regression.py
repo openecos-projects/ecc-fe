@@ -42,12 +42,13 @@ def fault_inputs(directory, filelist, source):
     files[files.index(monitor)] = replacement
     patched = directory / f"{source}.f"
     lines = [f"+define+{d}" for d in inputs.defines] + [shlex.quote(str(p)) for p in files]
+    lines[:0] = [shlex.quote(f"+incdir+{d}") for d in inputs.incdirs]
     patched.write_text("\n".join(lines) + "\n")
     return patched
 
 
-def simulate(directory, source, *, fault=False, march="rv32i_zicsr"):
-    top, filelist = CONFIGS[source]
+def simulate(directory, source, *, fault=False, march="rv32i_zicsr", adapter=None):
+    top, filelist = adapter or CONFIGS[source]
     run = "fault" if fault else "all"
     if fault:
         filelist = fault_inputs(directory, filelist, source)
@@ -115,6 +116,24 @@ def records(case, source):
         yield tuple(event[key] for key in COMMON)
 
 
+def check_ibex(directory, baseline):
+    # Keep boot addresses distinct. Ibex starts 0x80 bytes into the reset page.
+    folder = directory / "ibex"
+    folder.mkdir()
+    adapter = ("ecos_ibex_cpu_wrapper", ROOT / "fecompiler/adapters/ibex/filelist.rvfi.f")
+    cases = simulate(folder, "rvfi", adapter=adapter)
+    assert cases.keys() == baseline.keys()
+    for name, case in cases.items():
+        assert case["image_sha256"] == baseline[name]["image_sha256"], name
+        for a, b in zip(records(case, "rvfi"), records(baseline[name], "rvfi"), strict=True):
+            if b[-1] == "boot":
+                assert a[1] == b[1] + 0x80 and a[2] == b[2] and a[-1] == "boot", (name, a, b)
+            else:
+                assert a == b, (name, a, b)
+    print(len(cases), "Ibex matching images and ordered payloads", flush=True)
+    simulate(folder, "rvfi", fault=True, adapter=adapter)
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run without -O to keep validation enabled")
@@ -133,6 +152,7 @@ def main():
             assert a == b, (name, a, b)
     print(len(left), "matching images and ordered traces", flush=True)
     assert simulate(directory, first, fault=True) == simulate(directory, second, fault=True)
+    check_ibex(directory, right)
     extended = simulate(directory, second, march="rv32im_zicsr")
     assert extended.keys() - right.keys() == {"mul-div.soc"}
     # R-type integer instructions with funct7=1. Require actual comparisons.

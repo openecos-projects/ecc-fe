@@ -297,15 +297,16 @@ def test_shipped_ysyx_00000000_top_matches_structured_port_contract():
     assert result.normalized["soc_isa"] == ["rv32"]
 
 
-def test_optional_rvfi_monitor_on_ysyx_soc():
-    filelist = Path(__file__).resolve().parents[1] / "fecompiler/adapters/picorv32/filelist.rvfi.f"
+@pytest.mark.parametrize("cpu", ["picorv32", "ibex"])
+def test_optional_rvfi_monitor_on_ysyx_soc(cpu):
+    filelist = Path(__file__).resolve().parents[1] / f"fecompiler/adapters/{cpu}/filelist.rvfi.f"
     result = validate_frontend_config({
-        "cpu_filelist": str(filelist), "cpu_top_module": "ecos_picorv32_cpu_wrapper",
+        "cpu_filelist": str(filelist), "cpu_top_module": f"ecos_{cpu}_cpu_wrapper",
         "soc_harness_id": "ysyx-am-soc",
     })
     assert result.ok and result.normalized["difftest_supported"]
     assert _sim_difftest_supported(result.normalized)
-    default = validate_frontend_config({"core_id": "picorv32"})
+    default = validate_frontend_config({"core_id": cpu})
     assert default.ok and not default.normalized["difftest_supported"]
 
 

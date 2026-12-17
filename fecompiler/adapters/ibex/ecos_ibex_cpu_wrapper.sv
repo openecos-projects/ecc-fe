@@ -54,11 +54,13 @@ module ecos_ibex_cpu_wrapper (
   input  [7:0]  io_slave_awlen,
   input  [2:0]  io_slave_awsize,
   input  [1:0]  io_slave_awburst,
+`ifndef ECOS_RVFI
   input         io_slave_awlock,
   input  [3:0]  io_slave_awcache,
   input  [2:0]  io_slave_awprot,
   input  [3:0]  io_slave_awqos,
   input  [3:0]  io_slave_awregion,
+`endif
   output        io_slave_wready,
   input         io_slave_wvalid,
   input  [31:0] io_slave_wdata,
@@ -75,11 +77,13 @@ module ecos_ibex_cpu_wrapper (
   input  [7:0]  io_slave_arlen,
   input  [2:0]  io_slave_arsize,
   input  [1:0]  io_slave_arburst,
+`ifndef ECOS_RVFI
   input         io_slave_arlock,
   input  [3:0]  io_slave_arcache,
   input  [2:0]  io_slave_arprot,
   input  [3:0]  io_slave_arqos,
   input  [3:0]  io_slave_arregion,
+`endif
   input         io_slave_rready,
   output        io_slave_rvalid,
   output [1:0]  io_slave_rresp,
@@ -112,6 +116,14 @@ module ecos_ibex_cpu_wrapper (
   wire        instr_gnt;
   reg         instr_rvalid_q;
   wire [31:0] instr_addr;
+`ifdef ECOS_RVFI
+  // Ibex starts at boot_addr + 0x80. Map instruction fetches in the
+  // relocated boot page to the standard ysyxSoC bootloader at offset 0.
+  wire [31:0] fetch_addr = (instr_addr >= RESET_PC + 32'h80 && instr_addr < RESET_PC + 32'h180)
+                          ? instr_addr - 32'h80 : instr_addr;
+`else
+  wire [31:0] fetch_addr = instr_addr;
+`endif
   reg  [31:0] instr_rdata_q;
   wire        data_req;
   wire        data_gnt;
@@ -180,6 +192,29 @@ module ecos_ibex_cpu_wrapper (
     end
   endfunction
 
+`ifdef ECOS_RVFI
+  wire rvfi_valid, rvfi_trap, rvfi_intr, rvfi_halt;
+  wire [63:0] rvfi_order;
+  wire [31:0] rvfi_pc_rdata, rvfi_pc_wdata, rvfi_insn, rvfi_rd_wdata;
+  wire [4:0] rvfi_rd_addr;
+  wire [31:0] rvfi_mem_addr, rvfi_mem_rdata, rvfi_mem_wdata;
+  wire [3:0] rvfi_mem_rmask, rvfi_mem_wmask;
+`ifndef SYNTHESIS
+  // Ibex increments order before reporting its first retirement. Only load
+  // and store instructions carry meaningful masks in the RV32I test suite.
+  wire load_insn = rvfi_insn[6:0] == 7'b0000011;
+  wire store_insn = rvfi_insn[6:0] == 7'b0100011;
+  ecos_rvfi_difftest monitor (
+    .clock(clock), .reset(reset), .valid(rvfi_valid), .order(rvfi_order - 64'd1),
+    .pc(rvfi_pc_rdata), .npc(rvfi_pc_wdata), .insn(rvfi_insn),
+    .rd(rvfi_rd_addr), .wdata(rvfi_rd_wdata), .trap(rvfi_trap),
+    .intr(rvfi_intr), .halt(rvfi_halt), .mem_addr(rvfi_mem_addr),
+    .rmask(load_insn ? rvfi_mem_rmask : 4'b0), .wmask(store_insn ? rvfi_mem_wmask : 4'b0),
+    .mem_rdata(rvfi_mem_rdata), .mem_wdata(rvfi_mem_wdata)
+  );
+`endif
+`endif
+
   ibex_core #(
     .PMPEnable        (1'b0),
     .RV32E            (1'b0),
@@ -245,6 +280,22 @@ module ecos_ibex_cpu_wrapper (
     .debug_req_i            (1'b0),
     .crash_dump_o           (crash_dump),
     .double_fault_seen_o    (double_fault_seen),
+`ifdef ECOS_RVFI
+    .rvfi_valid(rvfi_valid), .rvfi_order(rvfi_order), .rvfi_insn(rvfi_insn),
+    .rvfi_trap(rvfi_trap), .rvfi_intr(rvfi_intr), .rvfi_halt(rvfi_halt),
+    .rvfi_pc_rdata(rvfi_pc_rdata), .rvfi_pc_wdata(rvfi_pc_wdata),
+    .rvfi_rd_addr(rvfi_rd_addr), .rvfi_rd_wdata(rvfi_rd_wdata),
+    .rvfi_mem_addr(rvfi_mem_addr), .rvfi_mem_rmask(rvfi_mem_rmask),
+    .rvfi_mem_wmask(rvfi_mem_wmask), .rvfi_mem_rdata(rvfi_mem_rdata),
+    .rvfi_mem_wdata(rvfi_mem_wdata), .rvfi_mode(), .rvfi_ixl(),
+    .rvfi_rs1_addr(), .rvfi_rs2_addr(), .rvfi_rs1_rdata(), .rvfi_rs2_rdata(),
+    .rvfi_rs3_addr(), .rvfi_rs3_rdata(),
+    .rvfi_ext_pre_mip(), .rvfi_ext_post_mip(), .rvfi_ext_nmi(), .rvfi_ext_nmi_int(),
+    .rvfi_ext_debug_req(), .rvfi_ext_debug_mode(), .rvfi_ext_rf_wr_suppress(),
+    .rvfi_ext_mcycle(), .rvfi_ext_mhpmcounters(), .rvfi_ext_mhpmcountersh(),
+    .rvfi_ext_ic_scr_key_valid(), .rvfi_ext_irq_valid(), .rvfi_ext_expanded_insn_valid(),
+    .rvfi_ext_expanded_insn(), .rvfi_ext_expanded_insn_last(),
+`endif
     .fetch_enable_i         (IbexMuBiOn),
     .mcounteren_writable_i  (IbexMuBiOn),
     .alert_minor_o          (alert_minor),
@@ -375,7 +426,7 @@ module ecos_ibex_cpu_wrapper (
               state_q <= data_we ? ST_WRITE_ADDR_DATA : ST_READ_ADDR;
             end else if (instr_req) begin
               serving_data_q <= 1'b0;
-              axi_addr_q <= {instr_addr[31:2], 2'b00};
+              axi_addr_q <= {fetch_addr[31:2], 2'b00};
               axi_wdata_q <= 32'b0;
               axi_wstrb_q <= 4'b0000;
               state_q <= ST_READ_ADDR;
@@ -439,11 +490,13 @@ module ecos_ibex_cpu_wrapper (
     io_slave_awlen,
     io_slave_awsize,
     io_slave_awburst,
+`ifndef ECOS_RVFI
     io_slave_awlock,
     io_slave_awcache,
     io_slave_awprot,
     io_slave_awqos,
     io_slave_awregion,
+`endif
     io_slave_wvalid,
     io_slave_wdata,
     io_slave_wstrb,
@@ -455,11 +508,13 @@ module ecos_ibex_cpu_wrapper (
     io_slave_arlen,
     io_slave_arsize,
     io_slave_arburst,
+`ifndef ECOS_RVFI
     io_slave_arlock,
     io_slave_arcache,
     io_slave_arprot,
     io_slave_arqos,
     io_slave_arregion,
+`endif
     io_slave_rready,
     irq_pending,
     alert_minor,
@@ -481,6 +536,7 @@ module ecos_ibex_cpu_wrapper (
 
 endmodule
 
+`ifndef ECOS_RVFI
 module cpu_top (
   input         clock,
   input         reset,
@@ -610,3 +666,4 @@ module cpu_top (
   );
 
 endmodule
+`endif
