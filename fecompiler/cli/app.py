@@ -29,6 +29,7 @@ from fecompiler.cli.core.inputs import (
     ReportExportInput,
     ReportFailureInput,
     ReportFilesInput,
+    ReportHistoryInput,
     ReportLintBaselineInput,
     ReportQorInput,
     ResourceEnvInput,
@@ -58,6 +59,7 @@ from fecompiler.cli.core.version_info import (
 from fecompiler.cli.handlers import catalog as catalog_handlers
 from fecompiler.cli.handlers import flow as flow_handlers
 from fecompiler.cli.handlers import handoff as handoff_handlers
+from fecompiler.cli.handlers import history as history_handlers
 from fecompiler.cli.handlers import param as param_handlers
 from fecompiler.cli.handlers import report as report_handlers
 from fecompiler.cli.handlers import runs as runs_handlers
@@ -1011,6 +1013,24 @@ def build_app() -> typer.Typer:
                 step=step,
             ),
             report_handlers.files,
+        )
+
+    @report_app.command("history", help="Record or list advisory project verification trends.")
+    def report_history_command(
+        project: ProjectOption = None,
+        record: Annotated[str | None, typer.Option("--record", help="Import this run id")] = None,
+        commit: Annotated[str | None, typer.Option("--commit", help="Full design commit hash")] = None,
+        json_output: JsonOption = False,
+        jsonl: JsonlOption = False,
+        plain: PlainOption = False,
+    ) -> None:
+        execute_command(
+            "report.history",
+            ReportHistoryInput(
+                workspace=None, project=project, record=record, commit=commit,
+                output_mode=output_mode(json_output=json_output, jsonl=jsonl, plain=plain),
+            ),
+            history_handlers.history,
         )
 
     @report_app.command(

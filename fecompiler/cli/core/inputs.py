@@ -164,6 +164,12 @@ class ReportFilesInput(CommandInput):
 
 
 @dataclass(frozen=True, slots=True)
+class ReportHistoryInput(CommandInput):
+    record: str | None = None
+    commit: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ReportCompareInput(CommandInput):
     base: str = ""
     candidate: str = ""

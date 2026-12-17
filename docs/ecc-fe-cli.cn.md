@@ -1417,6 +1417,37 @@ ecc-fe report compare default faster-sim --fail-on-regression  # 变差时退出
 run 之间不同的参数。某个步骤标出"inputs or settings differ"时，表示两边的输入
 或设置不同，数字不能直接当作同一条件下的对比。
 
+### 跨提交查看验证历史
+
+在同一个 ECC-FE 工程中，每跑完一个版本就记录一次。不用等全部版本跑完。
+例如在干净的设计仓库根目录执行（`project` 为已有的 ECC-FE 工程）：
+
+```bash
+revision=$(git rev-parse HEAD)
+ecc-fe run --project project --run-id trial --set testbench.coverage=true
+ecc-fe report history --project project --record trial --commit "$revision"
+ecc-fe report history --project project
+ecc-fe report history --project project --json
+```
+
+- 例子要求 RTL 工程已配置测试平台或用例清单。下一版换一个运行名。
+  `--commit` 是调用方声明的设计提交号（40 或 64 位十六进制），不自动验证 Git 归属，
+  也不代表未提交的改动。只查询时不用这两个选项。
+- 按**导入顺序**和上一条比较，并非 Git 祖先关系。同一运行和相同证据重复导入返回
+  `duplicate`，换提交号重贴同一结果会报错。记录在工程的 `.ecc-fe/history.sqlite3`，
+  不归档原报告或 RTL 全文。重跑或删除运行后，原路径可能失效，历史读数仍保留。
+- `line` 合计设计范围的行点与分支点，`toggle` 为翻转点，均为命中数/总数。
+  `new line` 按同路径文件的行摘要对齐，统计新插入或改写行上的行点和分支点，
+  不是两个版本总数相减。空白改动也可能计入，不识别重命名。仅统计有覆盖数据的文件。
+  `0/0` 表示没有对应覆盖点，百分比为空；`-` 表示不可用，例如导入前源码已改动、
+  缺少仿真时的源码摘要、两版无共同源文件或用例选择不完整。
+- 用例按含种子的完整名称比较，部分运行不推算用例增删。JSON 的 `steps` 记录
+  工具、输入和配置指纹以及质量指标；`cases` 保留用例结果、形式任务和断言信息；
+  `crossings`、`ppa` 分别保存跨域检查及前端面积、时序和功耗估算，`reports` 指回原文件。
+  失败步骤可能没有成功运行才保存的工具和输出指纹。导入成功不表示验证通过。
+- 仿真输入指纹也包含头文件搜索目录的内容。建议将 RTL 放在单独的源码目录，
+  避免把运行输出或 `.git` 放入搜索范围。历史只用于分析，不参与覆盖率合并、评分和交接。
+
 ### 覆盖率
 
 ```bash

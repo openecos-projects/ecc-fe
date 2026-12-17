@@ -195,6 +195,34 @@ def _coverage_line(record: dict[str, object]) -> str:
     return "  ".join(show(kind) for kind in kinds) + f"  {record.get('file')}{owner}"
 
 
+def _history_line(record: dict) -> str:
+    def ratio(numbers):
+        return f"{numbers['covered']}/{numbers['total']}" if numbers else "-"
+
+    coverage = record["coverage"] or {}
+    lint = record["steps"].get("lint", {}).get("metrics", {})
+    cases = record["cases"]
+    changes = record["changes"] or {}
+    parts = [
+        record["commit"][:12], record["run"],
+        f"cases {sum(c['ok'] for c in cases.values())}/{len(cases)}" if cases else "cases -",
+        f"line {ratio(coverage.get('line'))}", f"toggle {ratio(coverage.get('toggle'))}",
+        f"new line {ratio(changes.get('new_line'))}",
+        f"lint warnings {lint.get('design_lint_warning_count', '-')}",
+    ]
+    if record.get("partial") or record.get("coverage_status") == "partial":
+        parts.append("(partial)")
+    for name, step in record["steps"].items():
+        if step["state"] != "success":
+            parts.append(f"{name}: {step['state']}")
+    if changes.get("reason"):
+        parts.append(changes["reason"])
+    for key in ("added", "removed"):
+        if changes.get(key):
+            parts.append(f"{key}: " + ", ".join(changes[key]))
+    return "  ".join(parts)
+
+
 def _prune_line(record: dict[str, object]) -> str:
     size = int(record.get("bytes") or 0)
     return (
@@ -209,6 +237,7 @@ _COMPACT_TEXT = {
     "report.failure": _failure_line,
     "runs.list": _run_line,
     "report.compare": _compare_line,
+    "report.history": _history_line,
     "flow.list": _flow_line,
 }
 

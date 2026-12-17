@@ -987,6 +987,21 @@ step `report/` and `analysis/` directories. Each record includes its section,
 absolute path, workspace-relative path, byte size, format, and a shell-safe
 inspection command.
 
+`report history [--record <run> --commit <full-hash>]` lists project-local
+snapshots in insertion order. The two options must be supplied together to
+write to `.ecc-fe/history.sqlite3`. The revision is a caller-supplied 40- or
+64-digit hex label, not proof of checkout identity. Repeating the same run
+and step evidence returns `duplicate`; a conflicting label is an error.
+
+The first record is `history_summary` (`listed`, `recorded` or `duplicate`,
+`runs`, `database`, `advisory_only: true`). Each `history_run` contains the
+revision, run, step metrics and fingerprints, report references, cases and
+available coverage. Adjacent entries for the same design and top compare
+expanded case names only for complete schedules of the same suite.
+`changes.new_line` counts line and branch points on inserted or replaced
+lines, aligned by source path and line hashes from verified coverage inputs.
+Unavailable comparisons are not zeroes. Snapshots never affect handoff.
+
 `report compare <base> <run>` compares two runs of one project. It writes a
 `qor_compare` summary, one `qor_step` record per step, and one `qor_metric`
 record per metric whose value differs (`--all` includes the unchanged ones).

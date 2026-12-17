@@ -10,6 +10,7 @@ import pytest
 
 from fecompiler.cli import main as cli_main
 from fecompiler.cli.handlers.coverage_history import _check_cases
+from fecompiler.cli.handlers.history import _new_coverage, _source_lines
 from fecompiler.cli.workspace_access import load_existing_workspace
 from fecompiler.engine.flow import step_output_fingerprint
 from fecompiler.engine.provenance import build_step_provenance, difftest_inputs
@@ -711,6 +712,27 @@ def test_report_coverage_text_is_one_line_per_file(workspace, capsys) -> None:
 
 
 # --- coverage across project runs ------------------------------------------
+
+
+def test_changed_line_points_exclude_shifted_code_and_ignore_stale_sources(tmp_path):
+    path = tmp_path / "m.sv"
+    source = str(path)
+
+    def snapshot(data, points):
+        path.write_bytes(data)
+        return _source_lines({source: "design"}, points, {source: hashlib.sha256(data).hexdigest()})
+
+    before = snapshot(b"module m;\ninitial f();\nendmodule\n", {_key(source, "line", "old", 2): 1})
+    after = snapshot(b"module m;\ninitial if (c) g();\ninitial f();\nendmodule\n", {
+        _key(source, "branch", "then", 2): 1, _key(source, "branch", "else", 2): 0,
+        _key(source, "toggle", "c", 2): 1, _key(source, "line", "old", 3): 1,
+    })
+    assert _new_coverage(before, after) == {"covered": 1, "total": 2, "percent": 50.0}
+    assert _new_coverage(after, after) == {"covered": 0, "total": 0, "percent": None}
+    assert _new_coverage(before, {"other": after[source]}) is None
+    assert _source_lines({source: "design"}, {}, {source: "different"}) is None
+    path.unlink()
+    assert _source_lines({source: "design"}, {}, {source: "missing"}) is None
 
 
 @pytest.fixture
