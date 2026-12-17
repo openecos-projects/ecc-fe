@@ -1011,6 +1011,31 @@ ecc-fe run --project pico-rvfi --run-id extended --set sim.cases=all \
 uv run --frozen --group test --python 3.11 python test/cross_core_regression.py
 ```
 
+### 新核接入时先检查指令提交
+
+若 CPU 已能接入 ysyxSoC 并提供差分信号，可先运行[寄存器和分支测试](../test/cpu_adapter_regression.py)。
+从 ECC-FE 源码根目录执行，工具要求同下节。第一条命令跑仓库中的两款核，第二条使用你自己的文件清单和 CPU 顶层。
+
+```bash
+uv run --frozen --group test --python 3.11 python test/cpu_adapter_regression.py
+uv run --frozen --group test --python 3.11 python test/cpu_adapter_regression.py \
+  --cpu-filelist /path/to/filelist.cpu.f --cpu-top-module my_cpu
+```
+
+文件清单需定义 `ECOS_DIFFTEST`，包含适配器和 `difftest_step` 或 `difftest_rvfi_step` 监视器。
+脚本在临时目录复用 ysyxSoC、启动代码、编译脚本和 Spike。[短程序](../test/riscv/registers.c)
+自带入口，直接在寄存器中累加 5 到 1，最后向平台退出地址写入结果与 15 的差值。
+它不需要 C 运行库的栈和数据区，适合把指令提交问题和存储器映射问题分开排查。
+
+看到 `20 compared, smoke handoff blocked` 表示脚本已核对程序指令编码、累加结果、分支去向和差分记录。
+退出写操作触发仿真结束，不计入这 20 条。短测试只运行了一个程序，因此正常交接仍会被拦截。
+可加 `--fault-filelist /path/to/fault.f`，让另一个监视器副本将 `0x80000000` 处的 `x8` 写回值从 0 报成 1。
+脚本要求两次程序映像一致，并检查首次差异和交接拦截。未提供故障清单时，外部核只跑正常测试。
+
+若短测试通过而标准 `add.soc` 在第一次写栈时失败，请核对核内允许的数据地址范围和
+[`linker.ld`](../fecompiler/thirdparty/SoC/tests/common/linker.ld) 中的栈位置。
+复位后能取到指令，只说明取指路径可用。运行完整 C 程序还需要读写栈和数据区。
+
 ### CPU 全套差分与交接
 
 在 ECC-FE 源码根目录运行下列命令。先将 Slang、Verilator、RISC-V 交叉编译器、
