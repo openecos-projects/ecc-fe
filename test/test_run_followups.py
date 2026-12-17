@@ -207,3 +207,33 @@ def test_a_step_no_run_of_the_project_would_have_keeps_the_plain_reason(project,
     assert exit_code == 2
     assert records[0]["reason"] == "this design's flow does not include the step"
     assert "new_run_cmd" not in records[0]
+
+
+@pytest.mark.parametrize("source", ["project", "cli", "disable"])
+def test_to_sim_uses_effective_new_run_settings(project, capsys, monkeypatch, source):
+    from types import SimpleNamespace
+
+    from fecompiler.cli import commands
+
+    calls = []
+
+    def execute(selection, directory, context):
+        params = json.loads((Path(directory) / "home/parameters.json").read_text())
+        calls.append((selection.to_step, params["testbench_stimulus"]))
+        return SimpleNamespace(response="success", data={}, message=[])
+
+    monkeypatch.setattr(commands, "_execute_selection", execute)
+    if source != "cli":
+        assert _call(capsys, "param", "set", "testbench.stimulus", "auto", "--project", str(project))[0] == 0
+    options = {
+        "project": [],
+        "cli": ["--set", "testbench.stimulus=auto", "--set", "testbench.gate=true"],
+        "disable": ["--set", "testbench.stimulus=off"],
+    }
+    code, records, _ = _call(capsys, "run", "--project", str(project), "--to", "sim", *options[source])
+    if source == "disable":
+        assert code == 2 and records[0]["error"] == "step_not_in_flow"
+        assert not calls and not (project / "runs/default").exists()
+    else:
+        assert code == 0, records
+        assert calls == [("sim", "auto")]

@@ -1005,9 +1005,10 @@ def _run_project(command_input: RunInput, context: CommandContext) -> CommandRes
     selection = _run_selection(command_input)
     if isinstance(selection, CommandResult):
         return selection
-    outside = _step_outside_flow(selection, context)
-    if outside is not None:
-        return outside
+    if selection.in_place:
+        outside = _step_outside_flow(selection, context)
+        if outside is not None:
+            return outside
     try:
         config = load_project_config(context.config_dir)
     except (OSError, TypeError, ValueError) as error:
@@ -1035,17 +1036,27 @@ def _run_project(command_input: RunInput, context: CommandContext) -> CommandRes
             exit_code=2,
         )
     # Hand-edited [params] and --set must obey the same rules as param set.
-    if config.overrides or overrides:
+    if config.overrides or overrides or selection.to_step:
         loaded = load_parameters(context)
         if isinstance(loaded, CommandResult):
             return loaded
         _, parameters, _ = loaded
-        for key in {**config.overrides, **overrides}:
+        for key, value in {**config.overrides, **overrides}.items():
             schema = lookup_parameter(key)
             assert schema is not None  # Both sources have already been parsed.
             refused = check_applicability(schema, parameters)
             if refused is not None:
                 return refused
+            parameters[schema.parameter_key] = value
+        # A new run can gain or lose sim through project settings or --set.
+        if selection.to_step:
+            try:
+                steps = tuple(name for name, _ in profile_flow_steps(parameters))
+            except ValueError as error:
+                return CommandResult.err([error_record("invalid_project_config", reason=str(error))], exit_code=2)
+            outside = _step_outside_flow(selection, context, steps)
+            if outside is not None:
+                return outside
     run_dir = context.workspace_dir
     run_name = context.run_id or "default"
     if is_protected_run_target(run_dir, context.project_dir):
@@ -2259,10 +2270,10 @@ def _doctor_settings(context: CommandContext) -> dict[str, object]:
 
 
 def _step_outside_flow(
-    selection: "_RunSelection", context: CommandContext
+    selection: "_RunSelection", context: CommandContext, new_steps: tuple[str, ...] | None = None,
 ) -> CommandResult | None:
     """Refuse a selector that names a step this design's flow does not have."""
-    flow_steps = _flow_step_names(context)
+    flow_steps = new_steps if new_steps is not None else _flow_step_names(context)
     for step in (selection.only, selection.from_step, selection.to_step):
         if step and step not in flow_steps:
             return CommandResult.err(
@@ -2271,7 +2282,7 @@ def _step_outside_flow(
                         "step_not_in_flow",
                         step=step,
                         expected=list(flow_steps),
-                        **_step_outside_reason(step, context),
+                        **_step_outside_reason(step, context, new_run=new_steps is not None),
                     )
                 ],
                 exit_code=2,
@@ -2279,10 +2290,10 @@ def _step_outside_flow(
     return None
 
 
-def _step_outside_reason(step: str, context: CommandContext) -> dict[str, object]:
+def _step_outside_reason(step: str, context: CommandContext, *, new_run: bool) -> dict[str, object]:
     """Say why a run lacks a step, and what to do when a new run would have it."""
     fields: dict[str, object] = {"reason": "this design's flow does not include the step"}
-    if context.workspace_mode or not context.template_dir:
+    if new_run or context.workspace_mode or not context.template_dir:
         return fields
     try:
         if not (Path(context.workspace_dir) / "home" / "flow.json").is_file():
