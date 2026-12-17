@@ -43,6 +43,7 @@ from fecompiler.cli.core.records import (
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 from fecompiler.cli.handlers.handoff import clock_port_of
+from fecompiler.cli.handlers.param import check_applicability, load_parameters
 from fecompiler.cli.project.config import (
     ProjectConfig,
     ProjectConfigError,
@@ -65,6 +66,7 @@ from fecompiler.cli.project.layout import (
 )
 from fecompiler.cli.project.relocate import record_project_location
 from fecompiler.cli.project.params import (
+    lookup_parameter,
     parameter_records,
     parse_cli_overrides,
     run_parameter_records,
@@ -1032,6 +1034,18 @@ def _run_project(command_input: RunInput, context: CommandContext) -> CommandRes
             ],
             exit_code=2,
         )
+    # Hand-edited [params] and --set must obey the same rules as param set.
+    if config.overrides or overrides:
+        loaded = load_parameters(context)
+        if isinstance(loaded, CommandResult):
+            return loaded
+        _, parameters, _ = loaded
+        for key in {**config.overrides, **overrides}:
+            schema = lookup_parameter(key)
+            assert schema is not None  # Both sources have already been parsed.
+            refused = check_applicability(schema, parameters)
+            if refused is not None:
+                return refused
     run_dir = context.workspace_dir
     run_name = context.run_id or "default"
     if is_protected_run_target(run_dir, context.project_dir):

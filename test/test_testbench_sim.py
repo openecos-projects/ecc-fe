@@ -392,6 +392,36 @@ def test_rtl_project_refuses_cpu_program_parameters(project, capsys) -> None:
     assert "testbench.*" in records[0]["reason"]
 
 
+@pytest.mark.parametrize("source", ["set", "toml"])
+@pytest.mark.parametrize("kind,setting", [
+    ("cpu", "testbench.gate=true"),
+    ("cpu", "testbench.stimulus=auto"),
+    ("rtl", "sim.compile_preset=speed"),
+])
+def test_new_run_rejects_parameters_from_the_other_flow(tmp_path, sources, capsys, source, kind, setting):
+    root = tmp_path / kind
+    init = _call(capsys, "init", str(root)) if kind == "cpu" else _init(capsys, root, sources)
+    assert init[0] == 0, init
+    key, raw = setting.split("=")
+    options = ["--set", setting]
+    if source == "toml":
+        value = raw if raw == "true" else json.dumps(raw)
+        with (root / "ecc-fe.toml").open("a") as stream:
+            stream.write(f'\n"{key}" = {value}\n')
+        options = []
+    code, records = _call(capsys, "run", "--project", str(root), "--to", "prepare", *options)
+    assert (code, records[0].get("error")) == (2, "parameter_not_applicable"), records
+    assert records[0]["param"] == key
+    assert not (root / "runs/default").exists()
+
+
+def test_legacy_cpu_run_cannot_select_an_rtl_testbench(tmp_path, sources):
+    workspace = _workspace(tmp_path, sources, frontend_design_kind="cpu_core",
+                           testbench_gate=True, testbench_top="", testbench_files=[])
+    with pytest.raises(ValueError, match="SoC harness"):
+        SimStep().run(_sim_step(workspace), workspace)
+
+
 def test_naming_a_testbench_later_adds_the_sim_step(tmp_path, sources, capsys) -> None:
     workspace = tmp_path / "ws"
     exit_code, records = _call(

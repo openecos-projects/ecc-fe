@@ -149,7 +149,7 @@ def _set_parameter(
     if isinstance(loaded, CommandResult):
         return loaded
     _, parameters, config = loaded
-    refused = _not_applicable(schema, parameters)
+    refused = check_applicability(schema, parameters)
     if refused is not None:
         return refused
     if context.workspace_mode:
@@ -451,7 +451,7 @@ def _not_applicable_reason(schema: ParameterSchema) -> str:
     )
 
 
-def _not_applicable(
+def check_applicability(
     schema: ParameterSchema, parameters: dict[str, object]
 ) -> CommandResult | None:
     if schema.group not in _groups_outside_flow(parameters):

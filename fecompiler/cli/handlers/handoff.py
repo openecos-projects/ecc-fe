@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fecompiler.allflow.profile import GENERIC_RTL, user_top_module
+from fecompiler.allflow.profile import GENERIC_RTL, has_testbench, user_top_module
 from fecompiler.allflow.steps import step_definitions, step_directory
 from fecompiler.cli.core.inputs import CommandInput, HandoffInput, ReportCoverageInput
 from fecompiler.cli.core.records import (
@@ -476,6 +476,8 @@ def _partial_suite_blocker(
         return None
     if not any(step["step"] == "sim" for step in steps):
         return None
+    if has_testbench(parameters):
+        return {"step": "sim", "reason": "CPU verification requires the SoC harness without testbench.*"}
     if parameters.get("sim_build_all_programs") or parameters.get("sim_all_tests"):
         return None
     return {"step": "sim", "reason": "ran a selection of the CPU test suite, not all of it"}

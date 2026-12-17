@@ -97,6 +97,14 @@ def has_testbench(parameters: Mapping[str, object]) -> bool:
     )
 
 
+def uses_rtl_testbench(parameters: Mapping[str, object]) -> bool:
+    """Refuse legacy mixed settings before they can replace a CPU simulation."""
+    requested = has_testbench(parameters)
+    if requested and normalize_frontend_design_kind(parameters.get("frontend_design_kind")) != GENERIC_RTL:
+        raise ValueError("CPU simulation requires the SoC harness. Remove testbench.* settings.")
+    return requested
+
+
 def user_top_module(parameters: Mapping[str, object]) -> str:
     """The top module of the user's own design.
 
