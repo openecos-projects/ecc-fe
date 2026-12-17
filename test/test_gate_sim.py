@@ -94,6 +94,9 @@ def test_comparison_uses_round_vectors_and_elaborated_parameters(comparison):
     result = gate.compare(workspace, info)
     assert result["status"] == "passed", result
     assert len(calls) == 5
+    lines = (folder / "gate_synth.ys").read_text().splitlines()
+    assert "synth -noabc -top top" in lines
+    assert lines.count("check -assert") == 2
     for bench in ("rtl_tb.sv", "gate_tb.sv"):
         assert '"%b"' in (folder / bench).read_text()
     assert "top dut" in (folder / "gate_tb.sv").read_text()

@@ -31,7 +31,7 @@ def run(path: str, name: str, *flags: str, failed: bool = False, rtl: bool = Fal
     if rtl:
         settings.extend(("testbench.samples=32", "testbench.reset=reset:high"))
     result = subprocess.run(
-        ["ecc-fe", "run", "--project", path, "--run-id", name,
+        ["ecc-fe", "run", "--project", path, "--run-id", name, "--to", "sim",
          *(arg for item in settings for arg in ("--set", item)), "--json"],
         text=True, capture_output=True,
     )
@@ -68,6 +68,12 @@ def main() -> None:
         "assign y = a + b;",
     ))
     run(good, "adder_pass")
+    handoff = cli("handoff", "--project", good, "--run-id", "adder_pass", "--bundle")[-1]
+    assert handoff["status"] == "complete" and handoff["standalone_check"] == "pass"
+    bundle = Path(handoff["path"]).parent / "rtl"
+    assert {p.name: p.read_bytes() for p in bundle.rglob("*") if p.is_file()} == {
+        "adder.sv": (root / "adder.sv").read_bytes()
+    }
     faulty = project(root, "adder_fault", ADDER)
     failed = run(faulty, "adder_mismatch", failed=True)
     replay = cli(*shlex.split(failed["feedback"]["replay_cmd"])[1:], fail="gate_equivalence")

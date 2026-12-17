@@ -86,7 +86,10 @@ def compare(workspace: dict[str, Any], info: dict[str, Any]) -> dict[str, Any]:
     try:
         result["vectors_sha256"] = _sha256(Path(info["vectors"]))
         script.write_text("\n".join([
-            *lines, "proc", "flatten", "opt", "check -assert", f"synth -top {top}",
+            *lines, "proc", "flatten", "opt", "check -assert",
+            # Techmap produces generic gates. Avoid an unnecessary ABC subprocess
+            # that can hang with long temporary paths on some Yosys builds.
+            f"synth -noabc -top {top}",
             "check -assert", f'write_verilog -noattr "{netlist}"', "",
         ]), encoding="utf-8")
         for stale in (netlist, rtl_trace, gate_trace):

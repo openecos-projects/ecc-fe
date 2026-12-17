@@ -253,6 +253,8 @@ ecc-fe run --project add --run-id gate --set testbench.stimulus=auto --set testb
 
 检查 `sim` 用例中的 `gate_equivalence.status`、`compared` 和 `first_difference`。通过表示本轮样本在 RTL 与零延迟网表上逐项一致，不代表设计满足规格，也不覆盖标准单元延时、SDF 反标或芯片工艺。综合失败、工具缺失、样本不完整和任一输出差异都会令该仿真失败。启用后，交接也要求本轮门级对照通过。逐轮对照记录和重放命令保存在 `feedback.json`，重放保留门级开关。
 
+通用综合使用 `synth -noabc`，保留 Yosys 的门级展开，省去额外的 ABC 优化。这个网表只供仿真，交接包仍使用原 RTL。工艺映射与面积估算采用独立流程。
+
 门级对照以二进制逐位保留 X 与 Z，双方相同的未知值仍可能意味着未初始化，不能据此确认复位完整。`testbench.reference` 可同时启用，用独立规则补充规格验证。
 
 ### 用覆盖率反馈补测和重放
