@@ -325,6 +325,37 @@ def test_unfinished_or_failed_run_is_refused(project, capsys) -> None:
     assert not (project / "handoff").exists()
 
 
+@pytest.mark.parametrize("state", [StateEnum.Incomplete, StateEnum.Unstart, StateEnum.Ongoing])
+def test_blocked_rerun_retires_its_previous_manifest_without_policy(project, capsys, state):
+    args = ["handoff", "--project", str(project)]
+    assert _call(capsys, *args)[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    assert manifest.is_file()
+    _finish(project / "runs/default", lint=state)
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[0]["error"] == "handoff_not_ready"
+    assert not manifest.exists()
+    _finish(project / "runs/default")
+    assert _call(capsys, *args)[0] == 0
+    assert _manifest(project, "handoff", "default")["flow"]["status"] == "complete"
+
+
+def test_failed_rerun_does_not_retire_linked_or_foreign_manifest(project, tmp_path, capsys):
+    args = ["handoff", "--project", str(project)]
+    assert _call(capsys, *args)[0] == 0
+    _finish(project / "runs/default", lint=StateEnum.Incomplete)
+    path = project / "handoff/default/handoff.json"
+    outside = path.rename(tmp_path / "previous.json")
+    path.symlink_to(outside)
+    assert _call(capsys, *args)[0] == 1
+    assert path.is_symlink() and outside.exists()
+    other = tmp_path / "other"
+    previous = {"kind": HANDOFF_KIND, "source": {"workspace": str(tmp_path / "elsewhere")}}
+    foreign = _write(other / "handoff.json", json.dumps(previous))
+    assert _call(capsys, *args, "--output", str(other))[0] == 1
+    assert json.loads(foreign.read_text()) == previous
+
+
 def test_stale_run_is_refused(project, monkeypatch, capsys) -> None:
     assert _call(capsys, "handoff", "--project", str(project))[0] == 0
     manifest = project / "handoff/default/handoff.json"

@@ -24,6 +24,7 @@ from typing import Any
 from fecompiler.allflow.profile import GENERIC_RTL, has_testbench, user_top_module
 from fecompiler.allflow.steps import step_definitions, step_directory
 from fecompiler.cli.core.inputs import CommandInput, HandoffInput, ReportCoverageInput
+from fecompiler.cli.core.locking import with_workspace_lock
 from fecompiler.cli.core.records import (
     FAILED_STATES,
     disclosure_cmd,
@@ -106,6 +107,10 @@ def _gate_passed(case: object) -> bool:
 
 def handoff(command_input: CommandInput, context: CommandContext) -> CommandResult:
     assert isinstance(command_input, HandoffInput)
+    return with_workspace_lock(context.workspace_dir, lambda: _handoff(command_input, context))
+
+
+def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandResult:
     try:
         workspace = load_existing_workspace(context.workspace_dir)
         if workspace is None:
@@ -217,8 +222,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             }
         elif check_report:
             advice["remediation_cmd"] = invoked("ecc-fe run --from sim")
-        retire = bool(policy) or check_report or any(step["stale"] for step in steps)
-        return _not_ready(context, destination, blockers, advice, retire=retire)
+        return _not_ready(context, destination, blockers, advice)
 
     try:
         design_inputs = _design_inputs(parameters)
@@ -265,7 +269,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
         if blockers and not command_input.allow_incomplete:
             return _not_ready(context, destination, blockers, {
                 "reason": "project approvals required", "policy": policy, "evidence": evidence,
-            }, retire=True)
+            })
 
     try:
         destination.mkdir(parents=True, exist_ok=True)
@@ -383,13 +387,12 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
 
 
 def _not_ready(
-    context: CommandContext, destination: Path, blockers: list, advice: dict, *, retire: bool,
+    context: CommandContext, destination: Path, blockers: list, advice: dict,
 ) -> CommandResult:
-    if retire:
-        try:
-            _retire_previous_manifest(destination, context.workspace_dir)
-        except (OSError, TypeError, ValueError) as error:
-            return CommandResult.err([failure_record("handoff_write_failed", error, path=str(destination))])
+    try:
+        _retire_previous_manifest(destination, context.workspace_dir)
+    except (OSError, TypeError, ValueError) as error:
+        return CommandResult.err([failure_record("handoff_write_failed", error, path=str(destination))])
     return CommandResult.err([error_record(
         "handoff_not_ready", workspace=context.workspace_dir, blockers=blockers,
         override="--allow-incomplete", **advice,

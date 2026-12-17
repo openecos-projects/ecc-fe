@@ -191,6 +191,21 @@ def test_cli_run_reports_busy_workspace_without_touching_it(
     assert list(directory.iterdir()) == []
 
 
+def test_handoff_does_not_publish_or_retire_while_run_is_busy(tmp_path, capsys):
+    directory = _workspace(tmp_path)
+    _mark_first_step_ongoing(directory)
+    manifest = directory / "handoff/handoff.json"
+    manifest.parent.mkdir()
+    manifest.write_text(json.dumps({"kind": "ecc-fe-handoff", "source": {"workspace": str(directory)}}))
+    with _held_by_another_process(directory) as holder:
+        for extra in ([], ["--allow-incomplete"]):
+            code = cli_main.run(["handoff", "--workspace", str(directory), "--json", *extra])
+            record, = json.loads(capsys.readouterr().out)["records"]
+            assert code == 1 and record["error"] == "workspace_busy"
+            assert record["owner_pid"] == holder.pid
+            assert manifest.is_file()
+
+
 def test_load_recovers_running_steps_only_when_no_owner_is_alive(tmp_path) -> None:
     directory = _workspace(tmp_path)
     flow_path = _mark_first_step_ongoing(directory)
