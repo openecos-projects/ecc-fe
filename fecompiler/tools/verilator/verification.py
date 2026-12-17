@@ -112,18 +112,54 @@ def compare_parameters(
     return None
 
 
+def _simulator_line(line: str, four_state: bool) -> bool:
+    if four_state:
+        return (line.startswith("VCD info: dumpfile ")
+                or bool(re.fullmatch(r".+:\d+: \$finish called at \d+ \(.+\)", line)))
+    return (line.startswith(("- Verilator: $finish at ", "- Verilator: cpu ",
+                             "- S i m u l a t i o n   R e p o r t:"))
+            or bool(re.fullmatch(r"- .+:\d+: Verilog \$finish", line)))
+
+
 def verdict_output(output: str, *, four_state: bool) -> str:
     """Keep simulator file names and statistics out of testbench pattern matching."""
-    def simulator_line(line: str) -> bool:
-        if four_state:
-            return (line.startswith("VCD info: dumpfile ")
-                    or bool(re.fullmatch(r".+:\d+: \$finish called at \d+ \(.+\)", line)))
-        return (line.startswith(("- Verilator: $finish at ", "- Verilator: cpu ",
-                                 "- S i m u l a t i o n   R e p o r t:"))
-                or bool(re.fullmatch(r"- .+:\d+: Verilog \$finish", line)))
-
     return "".join(line for line in output.splitlines(keepends=True)
-                   if not simulator_line(line.rstrip("\r\n")))
+                   if not _simulator_line(line.rstrip("\r\n"), four_state))
+
+
+def large_log_evidence(path: Path, settings: dict) -> str:
+    """Scan the complete log, retaining only the lines needed by the verdict."""
+    passed, failed = settings["pass_pattern"], settings["fail_pattern"]
+    for key in ("pass_pattern", "fail_pattern"):
+        rule = settings[key]
+        if rule is None or (key == "fail_pattern" and settings["fail_pattern_is_default"]):
+            continue
+        # Only stream expressions known to be local to a line. A missing
+        # cross-line failure could otherwise turn a failed test into a pass.
+        if any(token in rule.pattern for token in ("\n", "\r", "\\", "[", "(?")):
+            raise ValueError(f"cannot safely stream testbench.{key} on a large log; "
+                             "use a simple single-line marker or reduce simulation output")
+    marker = ""
+    if "stimulus" in settings:
+        marker = f"ECC_FE_STIMULUS_DONE {settings['stimulus']['expected_samples']}"
+    if not (passed or failed or marker):
+        return ""
+    success = done = ""
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        while line := stream.readline(1024 * 1024 + 1):
+            if len(line) > 1024 * 1024:
+                raise ValueError("cannot verify a large simulation log with lines over 1 MiB")
+            text = line.rstrip("\n")
+            if _simulator_line(text, "four_state" in settings):
+                continue
+            if failed and failed.search(line):
+                return line
+            if passed and not success and passed.search(line):
+                if not settings["strict"] or positive_evidence(line, passed) is None:
+                    success = line
+            if marker and text == marker:
+                done = line
+    return success + done
 
 
 def positive_evidence(output: str, pattern: re.Pattern[str] | None) -> dict[str, str] | None:

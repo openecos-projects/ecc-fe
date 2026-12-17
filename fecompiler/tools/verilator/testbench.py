@@ -761,6 +761,7 @@ class TestbenchSimStep(BaseStep):
         if settings["goals"]:
             case["assertions_requested"] = True
         launch_error = None
+        truncated = False
         command = [str(program), *settings["plusargs"], *coverage_args]
         if "four_state" in settings:
             command = [tool_executable("vvp") or "vvp", "-N", *command]
@@ -773,18 +774,27 @@ class TestbenchSimStep(BaseStep):
                 cwd=cwd,
             )
             returncode, output, timed_out = result.returncode, result.output, result.timed_out
+            truncated = result.truncated
         except OSError as error:
             launch_error = f"%Error: failed to run {program}: {error}"
             returncode, output, timed_out = 127, launch_error, False
-        verdict_text = verification.verdict_output(output, four_state="four_state" in settings)
-        failure = judge_run(
-            returncode,
-            verdict_text,
-            timed_out=timed_out,
-            pass_pattern=settings["pass_pattern"],
-            fail_pattern=settings["fail_pattern"],
-            fail_pattern_is_default=settings["fail_pattern_is_default"],
-        )
+        verdict_text = ""
+        try:
+            if not timed_out and not returncode:
+                if truncated:
+                    verdict_text = verification.large_log_evidence(Path(case["log"]), settings)
+                else:
+                    verdict_text = verification.verdict_output(output, four_state="four_state" in settings)
+            failure = judge_run(
+                returncode,
+                verdict_text,
+                timed_out=timed_out,
+                pass_pattern=settings["pass_pattern"],
+                fail_pattern=settings["fail_pattern"],
+                fail_pattern_is_default=settings["fail_pattern_is_default"],
+            )
+        except (OSError, ValueError) as error:
+            failure = {"kind": "unverified", "message": str(error)}
         if "four_state" in settings and not timed_out and not launch_error:
             sample_error = four_state.evidence(cwd, case)
             if sample_error and (failure is None or sample_error["kind"] == "four_state"):
@@ -797,7 +807,7 @@ class TestbenchSimStep(BaseStep):
             if failure is None and info.get("reference", "off") != "off":
                 board = scoreboard.Scoreboard(info, settings["expectations"])
             try:
-                comparison = stimulus.check_trace(info, output, board)
+                comparison = stimulus.check_trace(info, verdict_text, board)
                 if failure is None and comparison:
                     failure = comparison
                 if failure is None and info["activity"] == "no_transfers":
@@ -856,10 +866,10 @@ class TestbenchSimStep(BaseStep):
                 + " ".join(settings["parameters_not_applied"])
                 + f"; module {settings['top']} declares no parameter of that name to pass on"
             )
-        Path(case["log"]).write_text(
-            output.rstrip("\n") + "".join(f"\necc-fe: {note}" for note in notes) + "\n",
-            encoding="utf-8",
-        )
+        with Path(case["log"]).open("a" if truncated else "w", encoding="utf-8") as log:
+            if not truncated:
+                log.write(output.rstrip("\n"))
+            log.write("".join(f"\necc-fe: {note}" for note in notes) + "\n")
         case["judged_by"] = [
             "exit_status",
             *(["stimulus_trace"] if "stimulus" in settings else []),

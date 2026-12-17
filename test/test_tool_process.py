@@ -197,6 +197,7 @@ def test_huge_output_keeps_head_and_tail_in_memory_and_everything_on_disk(
         "H" * 20 + "\n[ecc-fe] 1000 bytes of output omitted; see the log file\n" + "T" * 20
     )
     assert log_path.stat().st_size == 1040
+    assert result.truncated
 
 
 @pytest.mark.parametrize(

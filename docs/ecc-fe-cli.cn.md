@@ -303,6 +303,8 @@ ecc-fe log sim --project ./counter
 2. 输出不能匹配失败规则 `testbench.fail_pattern`。
 3. 设置了 `testbench.pass_pattern` 时，输出必须匹配它。
 
+规则匹配会排除仿真器的结束位置和运行统计。测试台的原始输出保留在用例日志里。日志超过 32 MiB 时，工具逐行读取完整日志，仍检查默认失败规则和 `^PASS$` 这样的简单单行规则。自定义规则含换行符、反斜杠、`[` 或 `(?` 时无法保证逐行匹配等价，返回 `unverified`。需要检查的长日志中，单行超过 1 MiB 也会返回 `unverified`。此时请减少打印或使用简单的单行标记。
+
 失败规则不用设置就有一条默认的：某一行以大写的 `FAIL`、`FAILED` 或 `ERROR` 开头
 （前面可以有 `TEST ` 或方括号），或者是 Verilator 自己报的 `%Error`，就判为失败。
 所以 testbench 打印 `FAIL q=3` 再正常 `$finish`，会被判为失败。计数为零的汇总行

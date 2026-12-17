@@ -771,6 +771,37 @@ def test_simulator_messages_are_not_testbench_verdicts(tmp_path, sources, monkey
     assert output in Path(case["log"]).read_text()
 
 
+@pytest.mark.parametrize("middle,pattern,expected", [
+    ("FAIL mismatch\nPASS", "^PASS$", "fail_pattern"),
+    ("PASS", "^PASS$", None),
+    ("- PASS.sv:1: Verilog $finish", "PASS", "pass_pattern_missing"),
+    ("not a verdict", "output omitted", "pass_pattern_missing"),
+    ("first\nsecond", r"first\nsecond", "unverified"),
+])
+def test_large_simulation_checks_middle_and_keeps_log(tmp_path, sources, monkeypatch, middle, pattern, expected):
+    from fecompiler.tools.common import process
+
+    workspace = _workspace(tmp_path, sources, testbench_pass_pattern=pattern, testbench_strict=True)
+    monkeypatch.setattr(process, "_CAPTURE_LIMIT_BYTES", 100)
+    monkeypatch.setattr(verification, "compare_parameters", lambda *args: None)
+    _fake_tools(monkeypatch)
+    compile_tool = testbench.run_tool
+    output = "start\n" * 20 + middle + "\n" + "end\n" * 20
+
+    def run(command, **options):
+        if "--binary" in command:
+            return compile_tool(command, **options)
+        return process.run_tool([sys.executable, "-c", f"print({output!r}, end='')"], **options)
+
+    monkeypatch.setattr(testbench, "run_tool", run)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    case = _report(step)["cases"][0]
+    assert (case["failure"] or {}).get("kind") == expected
+    assert case["ok"] is (expected is None)
+    assert Path(case["log"]).read_text().startswith(output)
+
+
 def test_a_testbench_that_prints_fail_and_finishes_is_failed_by_default(
     tmp_path, sources, monkeypatch
 ) -> None:

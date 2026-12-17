@@ -53,6 +53,7 @@ class ToolResult:
     returncode: int
     output: str
     timed_out: bool = False
+    truncated: bool = False
 
 
 def tool_timeout(kind: str) -> float | None:
@@ -134,10 +135,10 @@ def run_tool(
                 f"\n[ecc-fe] {Path(cmd[0]).name} exceeded the {timeout:g}s wall-clock "
                 "limit; its process group was terminated\n".encode()
             )
-        output = _read_bounded(stream)
+        output, truncated = _read_bounded(stream)
 
     returncode = TIMEOUT_RETURNCODE if timed_out else int(process.returncode)
-    return ToolResult(returncode=returncode, output=output, timed_out=timed_out)
+    return ToolResult(returncode=returncode, output=output, timed_out=timed_out, truncated=truncated)
 
 
 def _open_output(log_path: str | Path | None) -> IO[bytes]:
@@ -148,13 +149,13 @@ def _open_output(log_path: str | Path | None) -> IO[bytes]:
     return path.open("w+b")
 
 
-def _read_bounded(stream: IO[bytes]) -> str:
+def _read_bounded(stream: IO[bytes]) -> tuple[str, bool]:
     """Return the captured output, keeping only its head and tail when huge."""
     stream.flush()
     size = stream.seek(0, os.SEEK_END)
     stream.seek(0)
     if size <= _CAPTURE_LIMIT_BYTES:
-        return stream.read().decode("utf-8", errors="replace")
+        return stream.read().decode("utf-8", errors="replace"), False
     half = _CAPTURE_LIMIT_BYTES // 2
     head = stream.read(half)
     stream.seek(size - half)
@@ -164,7 +165,7 @@ def _read_bounded(stream: IO[bytes]) -> str:
         head.decode("utf-8", errors="replace")
         + f"\n[ecc-fe] {omitted} bytes of output omitted; see the log file\n"
         + tail.decode("utf-8", errors="replace")
-    )
+    ), True
 
 
 def _terminate_group(process: subprocess.Popen[bytes]) -> None:
