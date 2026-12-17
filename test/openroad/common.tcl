@@ -1,10 +1,9 @@
 # Read the external OpenROAD test platform. Write only in the case directory.
-set fixtures $::env(ECC_FE_FIXTURES)
 set platform $::env(SKY130HD)
 read_lef $platform/sky130hd.tlef
 read_lef $platform/sky130_fd_sc_hd_merged.lef
 read_liberty $platform/sky130_fd_sc_hd__tt_025C_1v80.lib
-read_verilog [file join $fixtures $design.v]
+read_verilog $design.v
 link_design top
 set block [ord::get_db_block]
 

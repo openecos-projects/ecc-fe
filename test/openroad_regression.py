@@ -14,6 +14,11 @@ FIXTURES = Path(__file__).resolve().parent / "openroad"
 def check(root: Path, design: str, fault: str = "") -> dict:
     folder = root / (fault.lower() or design)
     folder.mkdir()
+    netlist = (FIXTURES / f"{design}.v").read_text()
+    if fault == "UNCONTROLLABLE_CLOCK":
+        netlist = netlist.replace("wire mid;", """wire mid, stuck;
+  sky130_fd_sc_hd__conb_1 tie(.LO(stuck));""").replace("ff1(.CLK(clk)", "ff1(.CLK(stuck)")
+    (folder / f"{design}.v").write_text(netlist)
     if design == "power":
         upf = (FIXTURES / "power.upf").read_text()
         if fault:
@@ -41,6 +46,7 @@ def main() -> None:
     print("artifacts", root, flush=True)
     version = subprocess.check_output(["openroad", "-version"], text=True, timeout=10).strip()
     cases = [check(root, "power"), check(root, "power", "MISSING_ISOLATION")]
+    cases.extend([check(root, "scan"), check(root, "scan", "UNCONTROLLABLE_CLOCK")])
     data = json.dumps({"version": version, "platform": os.environ["SKY130HD"], "cases": cases},
                       indent=2)
     (root / "report.json").write_text(data + "\n")
