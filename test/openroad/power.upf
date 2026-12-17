@@ -1,0 +1,4 @@
+create_power_domain PD_TOP -elements {.}
+create_power_domain PD_SW -elements {switched}
+set_isolation isolate -domain PD_SW -applies_to outputs -clamp_value 0 -isolation_signal iso_n -isolation_sense low -location parent
+use_interface_cell -domain PD_SW -strategy isolate -lib_cells {sky130_fd_sc_hd__lpflow_inputiso0n_1}
