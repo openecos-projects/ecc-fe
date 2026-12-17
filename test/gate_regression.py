@@ -82,6 +82,11 @@ def main() -> None:
     assert replay_case["failure"]["kind"] == "gate_equivalence"
     records = cli("handoff", "--project", faulty, "--run-id", "adder_mismatch", fail="gate")
     assert records[0]["error"] == "handoff_not_ready", records
+    switched = project(root, "switched", ADDER.replace(
+        "assign y = a + b;", 'assign y = $test$plusargs("fault") ? a + b : a - b;',
+    ))
+    run(switched, "switch_off")
+    run(switched, "switch_on", 'testbench.plusargs=["+fault"]', failed=True)
     counter = project(root, "counter", COUNTER)
     run(counter, "counter_pass", rtl=True)
     falling = project(root, "falling", COUNTER.replace("posedge clk", "negedge clk or posedge reset"))

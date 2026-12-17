@@ -81,7 +81,7 @@ def comparison(tmp_path, monkeypatch):
         if command[0] == "yosys":
             (folder / "gate_netlist.v").write_text(source.read_text())
         if command[0] == "vvp":
-            trace = "rtl_samples.tsv" if command[-1] == "rtl.vvp" else "gate_samples.tsv"
+            trace = "rtl_samples.tsv" if command[2] == "rtl.vvp" else "gate_samples.tsv"
             (folder / trace).write_text("0\t00\n")
         return SimpleNamespace(returncode=0, timed_out=False, output="ECC_FE_STIMULUS_DONE 1")
 
@@ -91,9 +91,13 @@ def comparison(tmp_path, monkeypatch):
 
 def test_comparison_uses_round_vectors_and_elaborated_parameters(comparison):
     workspace, info, folder, calls = comparison
-    result = gate.compare(workspace, info)
+    args = ["+fault", "+label=two words"]
+    result = gate.compare(workspace, info, plusargs=args)
     assert result["status"] == "passed", result
     assert len(calls) == 5
+    assert [command for command, _ in calls if command[0] == "vvp"] == [
+        ["vvp", "-N", "rtl.vvp", *args], ["vvp", "-N", "gate.vvp", *args],
+    ]
     lines = (folder / "gate_synth.ys").read_text().splitlines()
     assert "synth -noabc -top top" in lines
     assert lines.count("check -assert") == 2
@@ -107,7 +111,7 @@ def test_comparison_uses_round_vectors_and_elaborated_parameters(comparison):
 def test_missing_tool_is_incomplete(comparison, monkeypatch):
     workspace, info, _, calls = comparison
     monkeypatch.setattr(gate, "_resolve_yosys", lambda: None)
-    result = gate.compare(workspace, info)
+    result = gate.compare(workspace, info, plusargs=[])
     assert result["status"] == "incomplete" and "required" in result["reason"]
     assert not calls
 
@@ -124,18 +128,18 @@ def test_tool_failure_never_passes(comparison, monkeypatch, stage, timeout):
         return original(command, **kwargs)
 
     monkeypatch.setattr(gate, "run_tool", run)
-    assert gate.compare(workspace, info)["status"] == "incomplete"
+    assert gate.compare(workspace, info, plusargs=[])["status"] == "incomplete"
 
 
 def test_unsafe_yosys_input_is_rejected(comparison):
     workspace, info, _, calls = comparison
     workspace["top_module"] = "top; shell touch bad"
-    assert "control characters" in gate.compare(workspace, info)["reason"]
+    assert "control characters" in gate.compare(workspace, info, plusargs=[])["reason"]
     assert not calls
 
 
 def test_missing_vectors_is_incomplete(comparison):
     workspace, info, _, calls = comparison
     info["vectors"] += ".absent"
-    assert gate.compare(workspace, info)["status"] == "incomplete"
+    assert gate.compare(workspace, info, plusargs=[])["status"] == "incomplete"
     assert not calls

@@ -36,7 +36,9 @@ def _rows(path: Path, columns: list[str]) -> list[list[str]]:
     return rows
 
 
-def compare(workspace: dict[str, Any], info: dict[str, Any]) -> dict[str, Any]:
+def compare(
+    workspace: dict[str, Any], info: dict[str, Any], *, plusargs: list[str],
+) -> dict[str, Any]:
     """Synthesize this workspace and compare Icarus traces using the same bench."""
     folder = Path(info["vectors"]).parent
     netlist = folder / "gate_netlist.v"
@@ -145,7 +147,7 @@ def compare(workspace: dict[str, Any], info: dict[str, Any]) -> dict[str, Any]:
             ("rtl.vvp", rtl_trace, "RTL"), ("gate.vvp", gate_trace, "gate netlist"),
         ):
             simulation = run_tool(
-                [vvp, "-N", program], log_path=folder / f"{label.replace(' ', '_')}_sim.log",
+                [vvp, "-N", program, *plusargs], log_path=folder / f"{label.replace(' ', '_')}_sim.log",
                 cwd=folder, timeout=tool_timeout("sim_case"),
                 session_dir=folder / "tool_session",
             )

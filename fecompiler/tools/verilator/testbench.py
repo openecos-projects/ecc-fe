@@ -816,7 +816,7 @@ class TestbenchSimStep(BaseStep):
             if settings.get("gate") and failure is None:
                 from fecompiler.tools.verilator.gate import compare
 
-                gate_result = compare(settings["gate_workspace"], info)
+                gate_result = compare(settings["gate_workspace"], info, plusargs=settings["plusargs"])
                 case["gate_equivalence"] = gate_result
                 if gate_result["status"] != "passed":
                     difference = gate_result.get("first_difference") or {}
