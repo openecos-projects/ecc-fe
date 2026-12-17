@@ -9,7 +9,7 @@ from typing import Any
 
 from fecompiler.allflow.profile import GENERIC_RTL, normalize_frontend_design_kind
 from fecompiler.application.sim_config import (
-    DEFAULT_FRONTEND_COREMARK_CASES,
+    _available_cpu_test_cases,
     _default_cpu_test_cases,
 )
 from fecompiler.application.values import (
@@ -1055,7 +1055,7 @@ def _build_frontend_sim_payload(step: Any) -> dict[str, Any]:
     history = history_data.get("runs", []) if isinstance(history_data, dict) else []
     return {
         "cases": cases,
-        **{key: data[key] for key in ("verification", "functional", "reference", "preflight_error")
+        **{key: data[key] for key in ("verification", "functional", "reference", "preflight_error", "program_selection")
            if isinstance(data, dict) and key in data},
         "regression": data.get("regression", {}) if isinstance(data, dict) and isinstance(data.get("regression"), dict) else {},
         "history": history if isinstance(history, list) else [],
@@ -1102,17 +1102,3 @@ def _sim_cpu_test_mode(workspace: dict[str, Any], cases: list[dict[str, Any]] | 
     if _normalize_str_list(workspace.get("sim_program_names", [])):
         return "selected"
     return ""
-
-
-def _available_cpu_test_cases(workspace: dict[str, Any]) -> list[str]:
-    programs_dir = _resolve_optional_path(workspace.get("sim_programs_dir", ""))
-    if not programs_dir:
-        return []
-    path = Path(programs_dir)
-    if not path.is_dir():
-        return []
-    return [
-        source.stem
-        for source in sorted(path.glob("*.c"))
-        if source.stem not in DEFAULT_FRONTEND_COREMARK_CASES
-    ]

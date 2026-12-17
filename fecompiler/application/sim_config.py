@@ -31,6 +31,8 @@ from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.json import json_read_strict
 from fecompiler.allflow.profile import has_testbench
 from fecompiler.tools.common.tool_config import tool_config
+from fecompiler.tools.verilator.coremark import _program_compile_settings
+from fecompiler.tools.verilator.programs import cpu_programs
 
 
 DEFAULT_FRONTEND_SMOKE_TEST_CASES = ["add"]
@@ -391,9 +393,9 @@ def _apply_workspace_create_test_suite_defaults(workspace: dict[str, Any], test_
 def _apply_default_sim_smoke_suite(workspace: dict[str, Any]) -> None:
     _validate_workspace_test_suite_supported(workspace, "cpu-tests")
     cases = _default_cpu_test_cases(workspace)
+    _validate_cpu_test_cases(workspace, cases)
     if not cases:
         return
-    _validate_cpu_test_cases(workspace, cases)
     _update_workspace_parameters(
         workspace,
         {
@@ -406,6 +408,18 @@ def _apply_default_sim_smoke_suite(workspace: dict[str, Any]) -> None:
     )
 
 
+def _available_cpu_test_cases(workspace: dict[str, Any]) -> list[str]:
+    directory = _resolve_optional_path(workspace.get("sim_programs_dir", ""))
+    if not directory:
+        return []
+    try:
+        available, _ = cpu_programs(Path(directory), _program_compile_settings(workspace)["march"])
+    except (OSError, ValueError):
+        # Keep step details readable. The simulator reports the preflight error.
+        return []
+    return list(available)
+
+
 def _default_cpu_test_cases(workspace: dict[str, Any]) -> list[str]:
     preferred = list(DEFAULT_FRONTEND_SMOKE_TEST_CASES)
     programs_dir = _resolve_optional_path(workspace.get("sim_programs_dir", ""))
@@ -416,11 +430,7 @@ def _default_cpu_test_cases(workspace: dict[str, Any]) -> list[str]:
     if not path.is_dir():
         return preferred
 
-    available = [
-        source.stem
-        for source in sorted(path.glob("*.c"))
-        if source.stem not in DEFAULT_FRONTEND_COREMARK_CASES
-    ]
+    available = _available_cpu_test_cases(workspace)
     if not available:
         return []
 
@@ -445,10 +455,17 @@ def _validate_cpu_test_cases(workspace: dict[str, Any], cases: list[str]) -> Non
     if not programs_dir:
         return
 
-    missing = [
-        name for name in cases
-        if not (Path(programs_dir) / f"{name}.c").is_file()
-    ]
+    march = _program_compile_settings(workspace)["march"]
+    try:
+        available, excluded = cpu_programs(Path(programs_dir), march)
+    except (OSError, ValueError) as error:
+        raise WorkspaceCliError("run_step", "failed", str(error)) from error
+    if not cases and excluded and not available:
+        raise WorkspaceCliError("run_step", "failed", f"no applicable CPU programs for {march}: {excluded}")
+    for name in cases:
+        if name in excluded:
+            raise WorkspaceCliError("run_step", "failed", f"{name}: {excluded[name]}")
+    missing = [name for name in cases if name not in available and not (Path(programs_dir) / f"{name}.c").is_file()]
     if missing:
         raise WorkspaceCliError("run_step", "failed", f"CPU test case not found: {', '.join(missing)}")
 

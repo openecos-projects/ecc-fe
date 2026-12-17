@@ -988,9 +988,24 @@ ecc-fe run --project pico-rvfi --run-id smoke --set sim.cases=smoke \
 - `skipped` 按原因汇总跳过的提交。发生差异时，`first_mismatch` 包含序号、指令地址、字段、预期值和实际值。
   若只有旧版 SoC 资源，需一并更新仿真驱动才能使用 RVFI 和记录开关。
 
-要同时检验两款核，运行下列专项回归。脚本在临时目录中用同一套编译参数构建 35 个程序，
-先分别与 Spike 比对，再逐项核对两份程序映像摘要和提交记录的共同字段。最后只修改临时监视器副本，
+要在上面的 PicoRV32 工程中验证 M 扩展（整数乘除法），运行
+
+```bash
+ecc-fe run --project pico-rvfi --run-id extended --set sim.cases=all \
+  --set sim.compile_march=rv32im_zicsr --set sim.commit_trace=true --set sim.dump_waveform=false
+```
+
+在 `runs/extended/sim_verilator/report/cases.json` 中查看 `program_selection`。
+`march` 来自编译目标，`selected` 列出本次计划运行的程序。使用本版 ysyxSoC 时，
+`rv32im_zicsr` 选中 36 项，包含 `mul-div.soc`。改用 `rv32i_zicsr` 跑全套会选中 35 项，
+`not_applicable` 中的 `mul-div.soc` 会注明 `lacks m`。这表示编译目标没有启用 M，
+不能据此推断 CPU 硬件是否实现了 M。普通 C 程序中的除法也可能由软件计算。
+
+要同时检验两款核，运行下列专项回归。脚本先以 `rv32i_zicsr` 构建 35 个共同程序，
+分别与 Spike 比对，再逐项核对程序映像摘要和提交记录的共同字段。脚本只修改临时监视器副本，
 让第一条程序指令报告错误写回。预期看到 `35 matching images and ordered traces` 和两条 `blocked`。
+最后用 PicoRV32 跑 36 项，检查 `mul-div.soc` 中三种指令的编码和比对状态。
+看到 `RV32M mul, div and rem compared` 表示乘法、除法和求余指令均已执行并与 Spike 核对了结果。
 
 ```bash
 uv run --frozen --group test --python 3.11 python test/cross_core_regression.py
@@ -1200,13 +1215,18 @@ CLI 会根据现有 workspace 生成这份基线文件；只读命令不会修�
 | `sim.dump_waveform` | `true` | 每个用例是否写出 `wave.vcd`（CoreMark 始终不写） |
 | `sim.commit_trace` | `false` | 为差分仿真的每个用例保存 `commits.jsonl`。未启用差分时显式请求会报错。 |
 | `sim.coverage` | `false` | 是否收集行覆盖率和翻转覆盖率，见下文"覆盖率" |
-| `sim.cases` | `smoke` | CPU 工程跑哪些用例：`smoke` 只跑一个快速用例，`all` 跑整套用例。CPU 只有整套用例都通过后才能交接 |
+| `sim.cases` | `smoke` | `smoke` 跑一个快速用例，`all` 跑当前编译目标适用的全部 CPU 用例。交接还需满足项目指定的必跑清单。 |
 | `sim.history_limit` | `20` | `report/runs/` 下保留最近多少次运行 |
 
 几点说明：
 
 - 仿真程序是增量构建的：编译参数和源文件列表没变时，只重编变了的部分。
-- 整套 cpu-tests 的时间主要花在编译 35 个测试程序上。它们并行编译，并且没变的不再
+- ysyxSoC 的 `tests/programs/*.c` 是共同用例，CoreMark 单独运行。
+  扩展用例放在 `tests/programs/isa/<最低指令集>/*.c`，例如 `isa/rv32im/mul-div.c`。
+  选取规则按 `sim.compile_march` 声明的扩展匹配，文件名须唯一。
+  显式点名不适用的程序会报错。列在 `handoff.required_cases` 中的 `mul-div.soc`
+  即使被列为不适用，缺跑也会阻止交接。所选程序的源码或清单改变后需重新仿真。
+- 整套 cpu-tests 的时间主要花在编译测试程序上。它们并行编译，并且没变的不再
   重编：程序源文件、公共运行库、编译选项、编译器都没变时直接用上次的镜像，
   `report/build_programs.log.txt` 里记为 `up to date`。
 - 想不复用任何东西、全部从头构建时加 `--clean`：

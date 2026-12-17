@@ -58,6 +58,7 @@ from fecompiler.tools.verilator.parallel import (
 from fecompiler.tools.verilator.programs import (
     _prepare_sim_images,
     _sim_case_program,
+    program_plan,
 )
 from fecompiler.tools.verilator.regression import (
     _case_image_sha256,
@@ -110,6 +111,7 @@ class VerilatorSimStep(BaseStep):
         self._clear_previous_run_outputs(step)
         try:
             reference = reference_contract(workspace, _sim_run_args(workspace))
+            sources, selection = program_plan(workspace)
         except (OSError, ValueError) as error:
             message = f"CPU simulation preflight failed: {error}"
             for directory in (step.log["dir"], step.report["dir"]):
@@ -122,7 +124,7 @@ class VerilatorSimStep(BaseStep):
             self._write_report(step)
             return
         compiled = self._run_compile(step, workspace)
-        self._run_simulate(step, workspace, compiled, reference)
+        self._run_simulate(step, workspace, compiled, reference, sources, selection)
         self._write_report(step)
 
     def check_result(self, step: WorkspaceStep) -> bool:
@@ -274,7 +276,8 @@ class VerilatorSimStep(BaseStep):
         return cases if isinstance(cases, list) else []
 
     def _run_simulate(self, step: WorkspaceStep, workspace: dict[str, Any],
-                      compiled: bool, reference: dict[str, str]) -> None:
+                      compiled: bool, reference: dict[str, str], sources: list[Path],
+                      selection: dict[str, Any]) -> None:
         sim_bin = Path(step.output["dir"]) / f"{workspace['design']}_sim"
         sim_log = Path(step.report["dir"]) / "log.txt"
         build_log = Path(step.report["dir"]) / "build_programs.log.txt"
@@ -307,6 +310,7 @@ class VerilatorSimStep(BaseStep):
 
         images, build_ok = _prepare_sim_images(
             workspace,
+            sources=sources,
             build_log_path=build_log,
             case_output_root=output_cases_root,
         )
@@ -431,7 +435,7 @@ class VerilatorSimStep(BaseStep):
                 "suite": suite,
                 "image": image,
                 "image_sha256": _case_image_sha256(image),
-                "program": _sim_case_program(workspace, image),
+                "program": _sim_case_program(workspace, image, sources),
                 "returncode": rc,
                 "ok": case_ok,
                 "log": str(logs["output_log"]),
@@ -486,6 +490,8 @@ class VerilatorSimStep(BaseStep):
         }
         if reference:
             cases_payload["reference"] = reference
+        if selection:
+            cases_payload["program_selection"] = selection
         report_dir = Path(step.report["dir"])
         if collect_coverage:
             ownership = rtl_ownership_map(workspace)

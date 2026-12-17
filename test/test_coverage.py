@@ -1033,6 +1033,22 @@ def test_cpu_handoff_rejects_unverified_reference(cpu_evidence, tmp_path):
         _check_cases(*cpu_evidence)
 
 
+def test_cpu_handoff_never_counts_excluded_or_missing_programs(cpu_evidence):
+    report, policy, workspace, provenance = cpu_evidence
+    selection = {"mode": "all", "selected": ["add.soc", "bit.soc"],
+                 "not_applicable": {"hardware.soc": "lacks m"}}
+    provenance["configuration"] = {"program_selection": selection}
+    report["program_selection"] = selection
+    assert _check_cases(*cpu_evidence)["difftest"]["cases"] == 2
+    policy["required_cases"] = ["hardware.soc"]
+    with pytest.raises(ValueError, match="required cases missing: hardware.soc"):
+        _check_cases(*cpu_evidence)
+    policy["required_cases"] = []
+    report["cases"].pop()
+    with pytest.raises(ValueError, match="differs from executed"):
+        _check_cases(*cpu_evidence)
+
+
 def test_cpu_handoff_rejects_disabled_and_ambiguous_inputs(cpu_evidence):
     _, _, workspace, _ = cpu_evidence
     workspace["cpu_supports_difftest"] = False

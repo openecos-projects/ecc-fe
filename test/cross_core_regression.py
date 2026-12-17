@@ -46,24 +46,35 @@ def fault_inputs(directory, filelist, source):
     return patched
 
 
-def simulate(directory, source, *, fault=False):
+def simulate(directory, source, *, fault=False, march="rv32i_zicsr"):
     top, filelist = CONFIGS[source]
     run = "fault" if fault else "all"
     if fault:
         filelist = fault_inputs(directory, filelist, source)
-    project = directory / f"{source}-{run}"
+    project = directory / f"{source}-{run}-{march}"
     cli("init", str(project), "--design", top, "--cpu-filelist", str(filelist),
         "--cpu-top-module", top, "--soc-harness-id", "ysyx-am-soc")
     policy = (FIXTURES / "ysyx-handoff.toml").read_text()
+    if march == "rv32im_zicsr":
+        policy = policy.replace("required_cases = [", 'required_cases = ["mul-div.soc",')
     with (project / "ecc-fe.toml").open("a") as stream:
         stream.write("\n" + policy)
     options = ("--project", str(project), "--run-id", run)
     cli("run", *options, "--set", "sim.cases=smoke" if fault else "sim.cases=all",
-        "--set", "sim.compile_march=rv32i_zicsr", "--set", "sim.case_jobs=4",
+        "--set", f"sim.compile_march={march}", "--set", "sim.case_jobs=4",
         "--set", "sim.commit_trace=true", "--set", "sim.dump_waveform=false",
         fail="sim" if fault else "")
     report = project / "runs" / run / "sim_verilator/report/cases.json"
-    cases = json.loads(report.read_text())["cases"]
+    payload = json.loads(report.read_text())
+    cases = payload["cases"]
+    assert payload["reference"]["march"] == march
+    assert all(case["metrics"]["difftest"]["register_round_trip"] for case in cases)
+    selection = payload["program_selection"]
+    assert selection["selected"] == [case["name"] for case in cases]
+    if march == "rv32i_zicsr" and not fault:
+        assert "lacks m" in selection["not_applicable"]["mul-div.soc"]
+    else:
+        assert not selection["not_applicable"]
     if fault:
         case, = cases
         data = case["metrics"]["difftest"]
@@ -117,6 +128,13 @@ def main():
             assert a == b, (name, a, b)
     print(len(left), "matching images and ordered traces", flush=True)
     assert simulate(directory, first, fault=True) == simulate(directory, second, fault=True)
+    extended = simulate(directory, second, march="rv32im_zicsr")
+    assert extended.keys() - right.keys() == {"mul-div.soc"}
+    # R-type integer instructions with funct7=1. Require actual comparisons.
+    operations = {(insn >> 12) & 7 for _, _, insn, _, _, _, result in records(extended["mul-div.soc"], second)
+                  if (insn & 0xfe00007f) == 0x02000033 and result == "compared"}
+    assert {0, 4, 6} <= operations, operations
+    print("RV32M mul, div and rem compared", flush=True)
 
 
 if __name__ == "__main__":

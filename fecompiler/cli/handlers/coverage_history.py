@@ -144,6 +144,9 @@ def _check_cases(cases: dict, policy: dict, workspace: dict, provenance: dict) -
     missing = sorted(set(policy.get("required_cases", [])) - names)
     if missing:
         raise ValueError("required cases missing: " + ", ".join(missing))
+    selection = provenance.get("configuration", {}).get("program_selection")
+    if selection and (cases.get("program_selection") != selection or set(selection["selected"]) != names):
+        raise ValueError("CPU program selection differs from executed cases")
     if policy.get("require_strict") and cases.get("verification", {}).get("strict") is not True:
         raise ValueError("project requires testbench.strict")
     functional = cases.get("functional")

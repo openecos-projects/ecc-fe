@@ -9,11 +9,18 @@ from pathlib import Path
 
 import pytest
 
+from fecompiler.application.result import WorkspaceCliError
+from fecompiler.application.sim_config import (
+    _apply_default_sim_smoke_suite,
+    _available_cpu_test_cases,
+    _validate_cpu_test_cases,
+)
 from fecompiler.engine.provenance import build_step_provenance
 from fecompiler.tools.fe.builder import build_step, build_step_space
 from fecompiler.tools.verilator import cases as verilator_cases
 from fecompiler.tools.verilator import parallel as verilator_parallel
 from fecompiler.tools.verilator import regression as verilator_regression
+from fecompiler.tools.verilator.programs import program_plan
 from fecompiler.tools.verilator.riscv import REFERENCE_ABI, reference_contract
 from fecompiler.tools.verilator.runner import VerilatorSimStep
 from fecompiler.tools.verilator.sim_settings import _sim_run_args
@@ -167,3 +174,61 @@ def test_reference_requires_exactly_one_matching_library(tmp_path, model):
     model.write_bytes(b"other library")
     with pytest.raises(ValueError, match="sha256"):
         reference_contract(ws, args)
+
+
+def test_cpu_program_selection_follows_extensions_and_invalidates_old_runs(tmp_path):
+    directory = tmp_path / "programs"
+    extension = directory / "isa/rv32im"
+    extension.mkdir(parents=True)
+    common = directory / "div.c"
+    common.write_text("int main(void) { return 0; }")
+    (directory / "coremark.c").touch()
+    ws = {"sim_programs_dir": str(directory), "sim_compile_march": "rv32i_zicsr",
+          "sim_build_all_programs": True}
+    before = _signature(tmp_path, **ws)
+    multiply = extension / "hardware.c"
+    multiply.touch()
+    assert _signature(tmp_path, **ws) != before
+    sources, selection = program_plan(ws)
+    assert sources == [common]
+    assert selection["selected"] == ["div.soc"]
+    assert "lacks m" in selection["not_applicable"]["hardware.soc"]
+    assert _available_cpu_test_cases(ws) == ["div"]
+    with pytest.raises(WorkspaceCliError, match="lacks m"):
+        _validate_cpu_test_cases(ws, ["hardware"])
+    with pytest.raises(ValueError, match="lacks m"):
+        program_plan({**ws, "sim_program_names": ["hardware"]})
+    ws["sim_compile_march"] = "rv32im_zicsr"
+    assert _available_cpu_test_cases(ws) == ["div", "hardware"]
+    assert program_plan(ws)[0] == [common, multiply]
+    _validate_cpu_test_cases(ws, ["hardware"])
+    assert program_plan({**ws, "sim_program_names": ["hardware"], "sim_build_all_programs": False})[0] == [multiply]
+    before = _signature(tmp_path, **ws)
+    multiply.write_text("int main(void) { return 1; }")
+    assert _signature(tmp_path, **ws) != before
+
+
+def test_extension_selection_rejects_empty_suite_duplicates_and_escaping_paths(tmp_path):
+    directory = tmp_path / "programs"
+    extension = directory / "isa/rv32ic"
+    extension.mkdir(parents=True)
+    (extension / "compressed.c").touch()
+    ws = {"sim_programs_dir": str(directory), "sim_compile_march": "rv32im_zicsr",
+          "sim_build_all_programs": True, "sim_images": ["stale.soc.bin"]}
+    with pytest.raises(ValueError, match="no applicable"):
+        program_plan(ws)
+    with pytest.raises(WorkspaceCliError, match="no applicable"):
+        _apply_default_sim_smoke_suite({**ws, "sim_build_all_programs": False})
+    (directory / "compressed.c").touch()
+    with pytest.raises(ValueError, match="duplicate"):
+        program_plan(ws)
+    (extension / "bad.c").symlink_to(tmp_path / "outside.c")
+    with pytest.raises(ValueError, match="outside programs directory"):
+        program_plan(ws)
+
+
+def test_cpu_programs_reject_collisions_in_case_directory_names(tmp_path):
+    (tmp_path / "a+b.c").touch()
+    (tmp_path / "a_b.c").touch()
+    with pytest.raises(ValueError, match="duplicate CPU program output names"):
+        program_plan({"sim_programs_dir": str(tmp_path), "sim_build_all_programs": True})

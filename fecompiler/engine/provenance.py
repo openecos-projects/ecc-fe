@@ -180,6 +180,18 @@ def _step_configuration(
         core = workspace_core(merged)
         configuration["effective_difftest_support"] = supports_difftest(merged)
         configuration["program_entry_offset"] = core.program_entry_offset if core else ""
+        configuration["cpu_isa"] = core.isa if core else []
+    if step_name == "sim" and (
+        merged.get("sim_build_all_programs") or merged.get("sim_program_names") or merged.get("sim_program_sources")
+    ):
+        from fecompiler.tools.verilator.programs import program_plan
+
+        try:
+            sources, selection = program_plan(merged)
+            configuration["program_selection"] = selection
+            configuration["program_sha256"] = {str(path): _file_sha256(path) for path in sources}
+        except (OSError, ValueError) as error:
+            configuration["program_selection_error"] = str(error)
     # A setting that names files also depends on what is in them.
     for field in definition.config_files if definition is not None else ():
         if field in {"testbench_suite", "testbench_coverage_plan", "testbench_expected",
