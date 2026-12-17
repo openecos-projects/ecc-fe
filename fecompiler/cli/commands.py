@@ -97,6 +97,7 @@ from fecompiler.resources import (
     read_resource_manifest,
     resource_manifest_path,
     tool_entry_health,
+    tool_executable,
 )
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.json import json_read
@@ -1375,11 +1376,9 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         if not any(check[0] == "make" for check in relevant):
             relevant += (("make", "Make", ("make",), True),)
     for check_id, label, candidates, required in relevant:
-        if (library or equivalence or timing or power or gate) and check_id == "yosys":
-            from fecompiler.tools.review.yosys_env import _resolve_yosys
-
-            required = True
-            candidates = (_resolve_yosys(),)
+        if check_id == "yosys":
+            required = required or bool(library or equivalence or timing or power or gate)
+            candidates = (tool_executable("yosys") or "",)
         path = _find_executable(candidates)
         version = _tool_version(path, check_id) if path else None
         if check_id == "sta" and not version:

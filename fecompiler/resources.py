@@ -78,6 +78,10 @@ _CROSSING_TOOL_ENV = {"clockcross": "ECOS_CLOCKCROSS", "rtl-buddy-cdc": "ECOS_RT
 
 def tool_executable(name: str) -> str | None:
     """Resolve the same tool for execution and the run's provenance."""
+    if name == "yosys":
+        from fecompiler.tools.review.yosys_env import _resolve_yosys
+
+        return _resolve_yosys() or None
     command = os.getenv(_CROSSING_TOOL_ENV[name], "").strip() if name in _CROSSING_TOOL_ENV else ""
     return shutil.which(os.path.expanduser(command) if command else name)
 

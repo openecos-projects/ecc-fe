@@ -145,6 +145,20 @@ def test_disabled_advisory_does_not_affect_tool_identity() -> None:
     assert "rtl-buddy-cdc" not in provenance._tool_identity("review", "fe", settings)["executables"]
 
 
+@pytest.mark.parametrize("step,tool", [("review", "fe"), ("sim", "verilator")])
+def test_yosys_identity_follows_execution_override(tmp_path, monkeypatch, step, tool):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for name in ("yosys", "first", "second"):
+        binary = tmp_path / name
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+    for name in ("first", "second"):
+        monkeypatch.setenv("YOSYS", f"./{name}")
+        identity = provenance._tool_identity(step, tool, {"testbench_gate": True})
+        assert identity["executables"]["yosys"]["path"] == str(tmp_path / name)
+
+
 def test_tool_identity_follows_the_registry() -> None:
     for definition in step_definitions():
         settings = {"review_sdc": "clocks.sdc", "review_equivalence": True, "review_timing": True}

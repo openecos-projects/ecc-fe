@@ -302,6 +302,9 @@ def test_unfinished_or_failed_run_is_refused(project, capsys) -> None:
 
 
 def test_stale_run_is_refused(project, monkeypatch, capsys) -> None:
+    assert _call(capsys, "handoff", "--project", str(project))[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    assert manifest.is_file()
     monkeypatch.setattr(
         cli_commands, "_stale_step_reasons", lambda workspace, steps: {"lint": "step inputs changed"}
     )
@@ -310,6 +313,18 @@ def test_stale_run_is_refused(project, monkeypatch, capsys) -> None:
 
     assert exit_code == 1
     assert records[0]["blockers"] == [{"step": "lint", "reason": "stale: step inputs changed"}]
+    assert not manifest.exists()
+
+
+def test_doctor_and_handoff_use_selected_yosys(project, tmp_path, monkeypatch, capsys):
+    binary = _write(tmp_path / "custom-yosys", "#!/bin/sh\nexit 0\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("YOSYS", str(binary))
+    _, records = _call(capsys, "doctor", "--project", str(project), "--step", "review")
+    check = next(r for r in records if r.get("check") == "yosys")
+    assert check["path"] == str(binary) and check["required"] is False
+    assert _call(capsys, "handoff", "--project", str(project))[0] == 0
+    assert _manifest(project, "handoff", "default")["tools"]["yosys"]["path"] == str(binary)
 
 
 def test_allow_incomplete_writes_a_manifest_that_says_so(project, capsys) -> None:

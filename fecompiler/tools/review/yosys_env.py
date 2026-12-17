@@ -17,10 +17,13 @@ from fecompiler.tools.review.probe_common import (
 
 
 def _resolve_yosys() -> str:
+    # Resolve before the tool switches to the review or gate simulation directory.
     for candidate in _yosys_candidate_paths():
-        if candidate and Path(candidate).exists():
-            return candidate
-    return shutil.which("yosys") or ""
+        path = Path(candidate).expanduser()
+        if path.is_file():
+            return str(path.absolute())
+    found = shutil.which("yosys")
+    return str(Path(found).absolute()) if found else ""
 
 
 def _yosys_candidate_paths() -> list[str]:

@@ -211,7 +211,8 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             }
         elif check_report:
             advice["remediation_cmd"] = invoked("ecc-fe run --from sim")
-        return _not_ready(context, destination, blockers, advice, retire=bool(policy) or check_report)
+        retire = bool(policy) or check_report or any(step["stale"] for step in steps)
+        return _not_ready(context, destination, blockers, advice, retire=retire)
 
     try:
         design_inputs = _design_inputs(parameters)
