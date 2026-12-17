@@ -191,7 +191,12 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
 
     try:
         design_inputs = _design_inputs(parameters)
-    except ValueError as error:
+    except (OSError, ValueError) as error:
+        if not rtl and parameters.get("soc_filelist"):
+            try:
+                _retire_previous_manifest(destination, context.workspace_dir)
+            except (OSError, TypeError, ValueError) as write_error:
+                return CommandResult.err([failure_record("handoff_write_failed", write_error, path=str(destination))])
         return CommandResult.err(
             [failure_record("handoff_inputs_unavailable", error, workspace=context.workspace_dir)]
         )
@@ -361,7 +366,7 @@ def _not_ready(
 
 
 def _retire_previous_manifest(destination: Path, workspace: str) -> None:
-    """A stricter project policy can invalidate an earlier export of this run."""
+    """Invalidate only this workspace's previous manifest when its checks fail."""
     path = destination / MANIFEST_NAME
     if not path.is_file() or path.is_symlink():
         return
@@ -517,21 +522,70 @@ def _tools(steps: list[dict[str, Any]], parameters: dict[str, Any], flow: dict) 
 # ── what is handed off ────────────────────────────────────────────────────────
 
 
+def _library_files(directory: Path, extensions: Sequence[str]) -> list[Path]:
+    return [
+        path for path in sorted(directory.iterdir())
+        if path.is_file() and path.suffix.lower() in (*RTL_SUFFIXES, *extensions)
+    ]
+
+
+def _include_dirs(parsed: Filelist) -> list[Path]:
+    # Match the frontend's implicit search beside listed headers and sources.
+    return list(dict.fromkeys([
+        *parsed.incdirs, *(path.parent for path in parsed.headers),
+        *(path.parent for path in parsed.sources),
+    ]))
+
+
+def _scope_files(parsed: Filelist, headers: list[Path], incdirs: list[Path]) -> set[Path]:
+    files = set(parsed.files).union(headers)
+    for directory in parsed.libdirs:
+        if directory.is_dir():
+            library = _library_files(directory, parsed.libexts)
+            included, _ = _include_closure(library, incdirs)
+            files.update(path.resolve() for path in library)
+            files.update(included)
+    return files
+
+
+def _check_cpu_scope(
+    parameters: dict[str, Any], cpu: Filelist, soc: Filelist,
+    headers: list[Path], incdirs: list[Path],
+) -> None:
+    """Do not let the simulation harness become a CPU input, even via -y or includes."""
+    harness_top = str(parameters.get("soc_wrapper_top") or "").strip() or "ecos_sim_top"
+    if user_top_module(parameters) == harness_top:
+        raise ValueError(f"CPU top must not be the SoC simulation top: {harness_top}")
+    missing = (*soc.missing, *soc.missing_incdirs)
+    if missing or not soc.sources:
+        raise ValueError(f"cannot verify SoC filelist: {missing[0] if missing else soc.path}")
+
+    # Filelist entries and include targets are already resolved. A library
+    # search, however, can also pick up a symlink to an environment file.
+    soc_dirs = _include_dirs(soc)
+    soc_headers, _ = _include_closure(list(soc.files), soc_dirs)
+    harness = _scope_files(soc, soc_headers, soc_dirs)
+    overlap = sorted(_scope_files(cpu, headers, incdirs) & harness)
+    if overlap:
+        raise ValueError("CPU inputs also used by the SoC simulation harness: "
+                         + ", ".join(map(str, overlap)))
+
+
 def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
     """Collect the user's design from the filelist it was created with.
 
     A CPU project hands off the CPU filelist; the SoC harness around it is a
-    simulation environment and is only counted. An RTL project hands off its
+    simulation environment and must stay separate. An RTL project hands off its
     one filelist.
     """
     is_cpu = str(parameters.get("frontend_design_kind", "")).strip() != "generic_rtl"
     cpu_filelist = str(parameters.get("cpu_filelist", "") or "").strip()
+    soc_filelist = str(parameters.get("soc_filelist", "") or "").strip()
+    source = str(parameters.get("input_filelist", "") or "").strip()
     if is_cpu and cpu_filelist:
-        source, field = cpu_filelist, "cpu_filelist"
-    else:
-        source, field = str(parameters.get("input_filelist", "") or "").strip(), "input_filelist"
+        source = cpu_filelist
     origin = str(parameters.get("origin_verilog", "") or "").strip()
-    if source and field == "input_filelist" and is_cpu:
+    if is_cpu and not cpu_filelist and (source or soc_filelist):
         # A CPU workspace points input_filelist at the merged CPU+SoC list.
         raise ValueError("this workspace has no CPU filelist to hand off")
     if source:
@@ -553,25 +607,16 @@ def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
     if not parsed.sources:
         raise ValueError("the filelist lists no .v or .sv source file")
 
-    # The frontend also searches the directory of every source and listed
-    # header. That is written out here, so a consumer needs no such rule.
-    incdirs = list(
-        dict.fromkeys(
-            [
-                *parsed.incdirs,
-                *(path.parent for path in parsed.headers),
-                *(path.parent for path in parsed.sources),
-            ]
-        )
-    )
+    incdirs = _include_dirs(parsed)
     headers, unresolved = _include_closure([*parsed.sources, *parsed.headers], incdirs)
     headers = list(dict.fromkeys([*parsed.headers, *headers]))
-    soc_filelist = str(parameters.get("soc_filelist", "") or "").strip()
     excluded: dict[str, Any] = {}
     if is_cpu and soc_filelist:
+        soc = parse_filelist(soc_filelist)
+        _check_cpu_scope(parameters, parsed, soc, headers, incdirs)
         excluded["soc_harness"] = {
             "filelist": soc_filelist,
-            "rtl_files": len(parse_filelist(soc_filelist).sources),
+            "rtl_files": len(soc.sources),
             "reason": "simulation environment of a CPU project, not part of the design",
         }
     return {
@@ -882,10 +927,7 @@ def _library_digests(rtl: dict, root: Path) -> list:
     result = []
     incdirs = [root / directory for directory in rtl["incdirs"]]
     for directory in rtl["libdirs"]:
-        files = [
-            path for path in sorted((root / directory).iterdir())
-            if path.is_file() and path.suffix.lower() in (*RTL_SUFFIXES, *rtl["libexts"])
-        ]
+        files = _library_files(root / directory, rtl["libexts"])
         headers, unresolved = _include_closure(files, incdirs)
         if unresolved:
             raise ValueError("unresolved library includes cannot establish approval scope")
@@ -949,8 +991,8 @@ def _bundle(inputs: dict[str, Any], destination: Path) -> dict[str, Any]:
     headers = [copy(path) for path in inputs["headers"]]
     for directory in inputs["libdirs"]:
         # A library directory is searched by module name: take its RTL along.
-        for candidate in sorted(directory.iterdir()) if directory.is_dir() else []:
-            if candidate.is_file() and candidate.suffix.lower() in {".v", ".sv", ".vh", ".svh"}:
+        if directory.is_dir():
+            for candidate in _library_files(directory, ()):
                 copy(candidate)
     for directory in (*inputs["incdirs"], *inputs["libdirs"]):
         (destination / placed(directory)).mkdir(parents=True, exist_ok=True)

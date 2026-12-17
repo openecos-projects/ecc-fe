@@ -1898,8 +1898,16 @@ ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可�
 目录里有 `handoff.json`（清单）和 `design.f`（同一份设计的 filelist，带 `+incdir+`
 和 `+define+`）。
 
-- 只交接你自己的设计。CPU 工程交接的是 CPU 本身，top 是 CPU 的顶层；仿真用的 SoC
-  外壳不在其中。
+- CPU 工程在仿真时使用 ysyxSoC，交接时从原始 `cpu_filelist` 读取设计，
+  保留 CPU 顶层、源码、头文件和宏。CPU 清单中显式列出的适配器和差分监视器也会保留。
+  例如 `ysyx_00000000` 示例保留 `ECOS_DIFFTEST`，仿真顶层 `ecos_sim_top`
+  和外设只参与前端验证。可查看 `handoff.json` 的 `design.top`、`rtl.files`
+  和 `excluded.soc_harness` 核对交接范围。
+- 配置了 SoC 外壳时，请分别提供 CPU 与外壳清单。交接会展开嵌套清单，
+  追踪可解析的字面量 `include` 引用和 `-y` 库文件，并解析符号链接。
+  两边指向同一文件、CPU 顶层选成仿真顶层、缺少 CPU 清单或外壳清单缺文件时，
+  会报 `handoff_inputs_unavailable`。即使用 `--allow-incomplete --no-check`
+  也无法绕过。请按报错路径拆分输入，再重新验证。
 - 默认要求所有步骤都成功、且结果没有过期，否则报 `handoff_not_ready` 并列出原因。
 - CPU 工程还要求仿真跑的是整套用例（`sim.cases` 为 `all`）。默认的运行只跑一个
   快速用例，说明不了 CPU 是否正确，所以同样报 `handoff_not_ready`。工程里的运行

@@ -92,6 +92,15 @@ def simulate(directory, source, *, fault=False, march="rv32i_zicsr", adapter=Non
     manifest = json.loads((project / "handoff/all/handoff.json").read_text())
     assert manifest["flow"]["status"] == "complete" and manifest["standalone_check"]["status"] == "pass"
     assert manifest["design"]["top"] == top and manifest["design"]["clock_port"] == "clock"
+    inputs = read_complete_filelist(filelist)
+    assert manifest["excluded"]["soc_harness"]["rtl_files"] > 0
+    assert manifest["rtl"]["defines"] == list(inputs.defines)
+    bundle = project / "handoff/all"
+    files = [bundle / entry["path"] for entry in manifest["rtl"]["files"]]
+    for exported, original in zip(files, inputs.sources, strict=True):
+        assert exported.name == original.name and exported.read_bytes() == original.read_bytes()
+    headers = {bundle / entry["path"] for entry in manifest["rtl"]["headers"]}
+    assert {p for p in (bundle / "rtl").rglob("*") if p.is_file()} == set(files) | headers
     evidence = manifest["flow"]["handoff_policy"]["evidence"]["difftest"]
     print(source, {k: evidence[k] for k in ("cases", "commits", "compared", "skipped")}, flush=True)
     return {c["name"]: c for c in cases}

@@ -409,6 +409,82 @@ def test_cpu_project_hands_off_the_cpu_and_counts_the_harness(tmp_path) -> None:
     )
 
 
+@pytest.mark.parametrize("route", [
+    "nested", "include", "library", "library_include", "alias", "soc_include", "soc_library_include",
+])
+def test_cpu_handoff_rejects_harness_files_even_indirectly(tmp_path, route):
+    sim = _write(tmp_path / "bench" / "model.sv", "module model; endmodule\n")
+    soc = _write(tmp_path / "bench" / "soc.f", "model.sv\n")
+    cpu = _write(tmp_path / "core.sv", "module core; endmodule\n")
+    extra = ""
+    if route == "nested":
+        extra = "-f bench/soc.f"
+    elif route == "include":
+        cpu.write_text('`include "bench/model.sv"\n' + cpu.read_text())
+    elif route == "library":
+        extra = "-y bench"
+    elif route == "library_include":
+        _write(tmp_path / "lib" / "sub.sv", '`include "../bench/model.sv"\n')
+        extra = "-y lib"
+    elif route in ("soc_include", "soc_library_include"):
+        soc.write_text("+incdir+defs\n" + ("model.sv\n" if route == "soc_include" else "shell.sv\n-y .\n"))
+        _write(soc.parent / "shell.sv", "module shell; endmodule\n")
+        sim.write_text('`include "model.svh"\n' + sim.read_text())
+        _write(soc.parent / "defs" / "model.svh", "`define SIM_ONLY 1\n")
+        extra = "bench/defs/model.svh"
+    else:
+        (tmp_path / "alias.sv").symlink_to(sim)
+        extra = "alias.sv"
+    inputs = _write(tmp_path / "cpu.f", f"core.sv\n{extra}\n")
+    with pytest.raises(ValueError, match="SoC.*model.sv"):
+        _design_inputs({"frontend_design_kind": "cpu_core", "cpu_filelist": str(inputs),
+                        "soc_filelist": str(soc), "required_cpu_top_module": "core"})
+
+
+def test_cpu_handoff_rejects_harness_top_and_unverifiable_scope(tmp_path):
+    _write(tmp_path / "core.sv", "module core; endmodule\n")
+    cpu = _write(tmp_path / "cpu.f", "core.sv\n")
+    _write(tmp_path / "shell.sv", "module shell; endmodule\n")
+    soc = _write(tmp_path / "soc.f", "shell.sv\n")
+    params = {"frontend_design_kind": "cpu_core", "cpu_filelist": str(cpu),
+              "soc_filelist": str(soc), "soc_wrapper_top": "shell",
+              "required_cpu_top_module": "shell"}
+    with pytest.raises(ValueError, match="SoC.*shell"):
+        _design_inputs(params)
+    params["required_cpu_top_module"] = "core"
+    assert _design_inputs(params)["sources"] == [tmp_path / "core.sv"]
+    with pytest.raises(ValueError, match="no CPU filelist"):
+        _design_inputs({**params, "cpu_filelist": "", "origin_verilog": str(tmp_path / "shell.sv")})
+    soc.write_text("-f missing.f\n")
+    with pytest.raises(ValueError, match="SoC.*missing.f"):
+        _design_inputs(params)
+
+
+@pytest.mark.parametrize("bundle", [False, True])
+def test_cpu_scope_failure_cannot_be_overridden_or_leave_a_manifest(project, tmp_path, capsys, bundle):
+    args = ["handoff", "--project", str(project), "--no-check", "--allow-incomplete"]
+    if bundle:
+        args.append("--bundle")
+    params_path = project / "runs/default/home/parameters.json"
+    params = json.loads(params_path.read_text())
+    cpu = _write(tmp_path / "cpu.f", "core.sv\n")
+    _write(tmp_path / "core.sv", "module core(input clk); endmodule\n")
+    _write(tmp_path / "shell.sv", "module shell; endmodule\n")
+    soc = _write(tmp_path / "soc.f", "shell.sv\n")
+    params.update(frontend_design_kind="cpu_core", cpu_filelist=str(cpu),
+                  required_cpu_top_module="core", soc_filelist=str(soc), soc_wrapper_top="shell")
+    params_path.write_text(json.dumps(params))
+    assert _call(capsys, *args)[0] == 0
+    dest = project / "handoff/default"
+    assert (dest / "handoff.json").is_file()
+    cpu.write_text("core.sv shell.sv\n")
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[0]["error"] == "handoff_inputs_unavailable"
+    assert "shell.sv" in records[0]["message"]
+    assert not (dest / "handoff.json").exists()
+    assert not list(dest.rglob("shell.sv"))
+
+
 def test_a_cpu_is_handed_off_only_on_its_whole_test_suite() -> None:
     blocker = handoff_handler._partial_suite_blocker
     steps = [{"step": "lint"}, {"step": "sim"}]

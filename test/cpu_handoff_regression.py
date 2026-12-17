@@ -58,6 +58,17 @@ def blocked(path, run, reason):
     print(path.name, run, "blocked", records[0]["blockers"], flush=True)
 
 
+def assert_cpu_only(directory, *, imported=False):
+    # Compare the actual tree too: a clean manifest can still sit next to stray RTL.
+    expected = {source.name: source.read_bytes() for source in (CPU / "rtl").glob("*.sv")}
+    actual = {
+        str(path.relative_to(directory)): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file() and not (imported and path == directory / "design.f")
+    }
+    assert actual == expected
+
+
 def export(path):
     options, cases = simulate(path, "all")
     cli("handoff", *options, "--bundle", "--sdc", str(TIMING))
@@ -67,8 +78,14 @@ def export(path):
     assert data["design"]["top"] == TOP and data["design"]["clock_port"] == "clock"
     assert data["design"]["frequency_mhz"] == 100
     assert (manifest.parent / data["constraints"]["sdc"]["path"]).read_bytes() == TIMING.read_bytes()
-    files = {Path(f["path"]).name for f in data["rtl"]["files"]}
-    assert files == {f.name for f in (CPU / "rtl").glob("*.sv")} and not data["rtl"]["headers"]
+    assert data["design"]["kind"] == "cpu"
+    assert data["excluded"]["soc_harness"]["rtl_files"] > 0
+    assert data["rtl"]["defines"] == ["ECOS_DIFFTEST"]
+    assert not data["rtl"]["headers"]
+    assert {f["path"] for f in data["rtl"]["files"]} == {
+        f"rtl/{source.name}" for source in (CPU / "rtl").glob("*.sv")
+    }
+    assert_cpu_only(manifest.parent / "rtl")
     result = data["flow"]["handoff_policy"]["evidence"]["difftest"]
     assert result["cases"] == len(cases)
     for key in ("compared", "commits"):
@@ -87,8 +104,7 @@ def import_bundle(ecc, root, manifest):
     assert (backend / design["sdc"]).read_bytes() == TIMING.read_bytes()
     assert design["rtl"] == ["rtl/design.f"]
     assert "+define+ECOS_DIFFTEST" in (backend / "rtl/design.f").read_text().splitlines()
-    for source in (CPU / "rtl").glob("*.sv"):
-        assert (backend / "rtl" / source.name).read_bytes() == source.read_bytes()
+    assert_cpu_only(backend / "rtl", imported=True)
     print("ECC import verified", backend, flush=True)
 
 
