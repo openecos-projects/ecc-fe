@@ -34,12 +34,13 @@ from fecompiler.cli.core.records import (
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.core.version_info import ecc_fe_version
+from fecompiler.cli.handlers.approvals import check_approvals
 from fecompiler.cli.handlers.coverage_history import check_verification, coverage_history
 from fecompiler.cli.project.config import load_project_config, run_setting_differences
 from fecompiler.cli.project.layout import enclosing_project
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
 from fecompiler.resources import tool_executable
-from fecompiler.tools.common.filelist import Filelist, parse_filelist
+from fecompiler.tools.common.filelist import RTL_SUFFIXES, Filelist, parse_filelist
 from fecompiler.tools.common.sv_module import (
     macro_names,
     module_port_contract_from_files,
@@ -146,11 +147,6 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
     if skipped_required:
         blockers.append({"step": "handoff", "reason": "standalone elaboration required: --no-check"})
     if blockers and not command_input.allow_incomplete:
-        if policy:
-            try:
-                _retire_previous_manifest(destination, context.workspace_dir)
-            except (OSError, TypeError, ValueError) as error:
-                return CommandResult.err([failure_record("handoff_write_failed", error, path=str(destination))])
         advice = (
             {
                 "reason": "the CPU passed a selection of its test suite, not all of it",
@@ -191,17 +187,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             }
         elif check_report:
             advice["remediation_cmd"] = invoked("ecc-fe run --from sim")
-        return CommandResult.err(
-            [
-                error_record(
-                    "handoff_not_ready",
-                    workspace=context.workspace_dir,
-                    blockers=blockers,
-                    override="--allow-incomplete",
-                    **advice,
-                )
-            ]
-        )
+        return _not_ready(context, destination, blockers, advice, retire=bool(policy))
 
     try:
         design_inputs = _design_inputs(parameters)
@@ -228,6 +214,23 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             ]
         )
 
+    design = _design(parameters, workspace, design_inputs, top, clock)
+    tools = _tools(steps, parameters, flow)
+    approval_inputs = None
+    if config and policy.get("require_approvals") and not blockers:
+        try:
+            approval_inputs = _approval_design(design_inputs, design, constraints, tools)
+            audit = check_approvals(config.path.parent, workspace, flow["steps"], policy, approval_inputs)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            audit = {"failures": [f"approval inputs: {error}"]}
+        evidence["approvals"] = audit
+        evidence["failures"].extend(audit["failures"])
+        blockers.extend({"step": "handoff", "reason": reason} for reason in audit["failures"])
+        if blockers and not command_input.allow_incomplete:
+            return _not_ready(context, destination, blockers, {
+                "reason": "project approvals required", "policy": policy, "evidence": evidence,
+            }, retire=True)
+
     try:
         destination.mkdir(parents=True, exist_ok=True)
         # A manifest from an earlier call must not outlive a failed one.
@@ -239,7 +242,6 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
         )
         (destination / FILELIST_NAME).write_text(_filelist_text(rtl), encoding="utf-8")
         rtl["filelist"] = FILELIST_NAME
-        design = _design(parameters, workspace, design_inputs, top, clock)
         handed_constraints = {
             "sdc": _handed_off_constraints(
                 constraints, destination, bundle=command_input.bundle
@@ -271,6 +273,13 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             )
         if check["status"] == "fail":
             blockers.append({"step": "handoff", "reason": "standalone elaboration failed"})
+        if approval_inputs and not blockers:
+            # Compare against the files actually exported, not just the paths
+            # inspected before copying and standalone elaboration.
+            if not _matches_approval(approval_inputs, destination, rtl, handed_constraints["sdc"]):
+                return CommandResult.err([error_record(
+                    "handoff_not_ready", reason="approved inputs changed during export",
+                )])
         manifest = {
             "schema_version": HANDOFF_SCHEMA_VERSION,
             "kind": HANDOFF_KIND,
@@ -296,7 +305,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
                 "steps": steps,
                 "lint": _lint_conclusion(Path(context.workspace_dir)),
             },
-            "tools": _tools(steps, parameters, flow),
+            "tools": tools,
             "conventions": {
                 "frontend_defines": list(FRONTEND_DEFINES),
                 "default_timescale": FRONTEND_TIMESCALE,
@@ -335,6 +344,20 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
 
 
 # ── readiness ─────────────────────────────────────────────────────────────────
+
+
+def _not_ready(
+    context: CommandContext, destination: Path, blockers: list, advice: dict, *, retire: bool,
+) -> CommandResult:
+    if retire:
+        try:
+            _retire_previous_manifest(destination, context.workspace_dir)
+        except (OSError, TypeError, ValueError) as error:
+            return CommandResult.err([failure_record("handoff_write_failed", error, path=str(destination))])
+    return CommandResult.err([error_record(
+        "handoff_not_ready", workspace=context.workspace_dir, blockers=blockers,
+        override="--allow-incomplete", **advice,
+    )])
 
 
 def _retire_previous_manifest(destination: Path, workspace: str) -> None:
@@ -852,6 +875,49 @@ def _reference(inputs: dict[str, Any]) -> dict[str, Any]:
         "not_passed_on": inputs["not_passed_on"],
         "source_filelist": inputs["source_filelist"],
     }
+
+
+def _library_digests(rtl: dict, root: Path) -> list:
+    # Preserve search order and file names, but allow a bundle to relocate.
+    result = []
+    incdirs = [root / directory for directory in rtl["incdirs"]]
+    for directory in rtl["libdirs"]:
+        files = [
+            path for path in sorted((root / directory).iterdir())
+            if path.is_file() and path.suffix.lower() in (*RTL_SUFFIXES, *rtl["libexts"])
+        ]
+        headers, unresolved = _include_closure(files, incdirs)
+        if unresolved:
+            raise ValueError("unresolved library includes cannot establish approval scope")
+        result.append([(path.name, _sha256(path)) for path in [*files, *headers]])
+    return result
+
+
+def _approval_design(inputs: dict, design: dict, constraints: Path | None, tools: dict) -> dict:
+    """Bind the actual export, including choices made after the flow ran."""
+    if inputs["unresolved_includes"]:
+        raise ValueError("unresolved includes cannot establish approval scope")
+    return {
+        **design, "rtl": _reference(inputs), "tools": tools, "ecc_fe": ecc_fe_version(),
+        "libraries": _library_digests(inputs, Path()),
+        "sdc": _sha256(constraints) if constraints else None,
+    }
+
+
+def _matches_approval(approved: dict, destination: Path, rtl: dict, sdc: dict | None) -> bool:
+    if (sdc or {}).get("sha256") != approved["sdc"]:
+        return False
+    if sdc and _sha256(destination / sdc["path"]) != approved["sdc"]:
+        return False
+    for key in ("files", "headers"):
+        for source, exported in zip(approved["rtl"][key], rtl[key], strict=True):
+            if (exported["sha256"] != source["sha256"]
+                    or _sha256(destination / exported["path"]) != source["sha256"]):
+                return False
+    try:
+        return _library_digests(rtl, destination) == approved["libraries"]
+    except ValueError:
+        return False
 
 
 def _bundle(inputs: dict[str, Any], destination: Path) -> dict[str, Any]:

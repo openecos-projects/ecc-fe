@@ -84,6 +84,8 @@ including for a direct `--workspace` inside a project. Each setting is optional.
 | `require_strict` | Require RTL verification with `testbench.strict`. |
 | `require_plan` | Require a passing functional coverage plan. |
 | `allow_waivers` | Set to false to reject waived functional goals. Defaults to true. |
+| `require_approvals` | Verify all supported waivers against an external decision ledger. Defaults to false. Does not override other gates. |
+| `external_checks` | Unique check names (same syntax as run IDs). A nonempty list requires `require_approvals=true` and a passing, approved report for each check on the exported run. |
 | `require_standalone` | Require successful standalone elaboration, including when the tool is missing or the caller requests `--no-check`. |
 
 A failed verification gate returns `handoff_not_ready` and retires an earlier
@@ -108,6 +110,49 @@ The manifest records `cases`, `commits`, `compared`, the aggregated `skipped` co
 thresholds or merged runs, each entry of `flow.handoff_policy.evidence.trend`
 carries its own `difftest` evidence. Some commits may be excluded by the
 adapter, so the two instruction counts can differ.
+
+#### Approval evidence
+
+In approval mode the full flow must be successful, current and fingerprinted.
+The caller must protect the policy, run artifacts, environment and ledger.
+ECC-FE trusts the issuing system to authenticate reviewers, maintain grants
+and verify the origin and meaning of third-party results. This is not a
+signature verifier. Local history, project-supplied reviewer labels and
+diagnostic exports are not proof of approval.
+
+`flow.handoff_policy.evidence.approvals` (or `evidence.approvals` on a blocked
+request) contains:
+
+- `bindings`: run IDs to SHA-256 digests of export inputs, effective clock and
+  constraints, tool identities, project handoff requirements and recorded flow
+  signatures/output hashes. The current run also binds all merged run digests.
+  These are local, path-sensitive identities, not portable design IDs.
+- `requests`: exact `run`, `scope` (design top), `binding`, `rule`, `target`,
+  `rule_version`, `evidence` and their context-specific `fingerprint`.
+  Internal rules are `review:<category>` (issue fingerprint), `functional`
+  (goal), `lint:file` (whole waiver file) and `lint:<disabled-rule>`.
+  Internal versions are step tool fingerprints, including runner sources;
+  `output_fingerprint` identifies the recorded step output. Merged runs
+  require separate decisions for their own waivers.
+- `approved`: matched requests plus `owner`, `reviewer`, `reason` and `expires`.
+  `ledger_sha256` identifies the exact ledger read when requests exist.
+  `failures` must be empty for complete handoff.
+
+Each external report is a regular, non-symlinked project file at
+`evidence/<run>/<name>.json`. Required nonempty string fields are `rule` (the
+configured name), `rule_version`, `scope`, `binding`, `tool`, `tool_version`,
+`status` (must be `pass`) and `result` (inline check output). The request rule
+is `external:<name>`; it carries the tool, version and full-file `report_sha256`.
+Changing even formatting requires reapproval. A missing report still returns
+the binding needed by the external checker.
+
+`ECOS_FE_APPROVALS` names an absolute JSON file outside the project. It contains
+`schema_version: 1`, `grants` (exact `reviewer`, `rule`, `scope` triples) and
+`approvals` (one decision per `fingerprint`, with the four fields above).
+The reviewer must differ from the owner and hold a current grant. Expiration
+is exclusive and requires a timezone-aware ISO 8601 timestamp. Check at export
+time; rerun handoff to evaluate revocation or expiration again.
+See the [worked example](../ecc-fe-cli.cn.md#交接审批与外部检查).
 
 ## Schema (version 1)
 

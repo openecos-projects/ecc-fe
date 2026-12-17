@@ -1559,6 +1559,55 @@ require_standalone = true
   使用 `--allow-incomplete` 导出的诊断清单会标为 `incomplete`。使用清单前应检查本次命令成功
   且 `flow.status` 为 `complete`。
 
+### 交接审批与外部检查
+
+默认不启用。需要逐项审批时，在工程的 `ecc-fe.toml` 中设置：
+
+```toml
+[handoff]
+require_approvals = true
+external_checks = ["structure"]  # 可省略；只要求本次交接的外部报告
+```
+
+1. 在工程目录运行 `ecc-fe handoff --run-id full --json`。若报告或批准缺失，退出码为 1。
+   查看 `records[0].evidence.approvals`。其中 `bindings.full` 是本次交接依据的摘要，
+   `requests` 列出待审核项，`failures` 说明缺什么。先解决流程失败、过期或覆盖率不足等问题。
+2. 如果指定了外部检查，用对应工具检查同一配置，把结果写入 `evidence/full/structure.json`。
+   示例中的摘要、版本和结果须来自实际运行。这里的 `scope` 是交付的顶层模块，不是仿真外壳。
+
+   ```json
+   {
+     "rule": "structure", "rule_version": "check-assert-v1", "scope": "bridge",
+     "binding": "<bindings.full>", "tool": "yosys", "tool_version": "<yosys -V 的输出>",
+     "status": "pass", "result": "<check -assert 的检查输出>"
+   }
+   ```
+
+3. 再次运行交接，把 `requests` 和对应报告交给审核人。由受控审批系统确认身份、授权和理由，
+   在工程**外**提供台账。下面只示范一项；每个待审核指纹都要有唯一记录。
+
+   ```json
+   {
+     "schema_version": 1,
+     "grants": [{"reviewer": "dv", "rule": "external:structure", "scope": "bridge"}],
+     "approvals": [{
+       "fingerprint": "<对应 request 的 fingerprint>", "owner": "rtl", "reviewer": "dv",
+       "reason": "已核对默认配置下的结构检查输出", "expires": "2027-03-01T00:00:00Z"
+     }]
+   }
+   ```
+
+4. 在受控环境运行 `ECOS_FE_APPROVALS=/trusted/approvals.json ecc-fe handoff --run-id full --json`。
+   核对 `handoff/full/handoff.json` 的 `flow.status` 和 `flow.handoff_policy.evidence.approvals.approved`。
+   过期、权限撤销、变更报告或重新生成不同的运行结果后，需要重新核对。没有待审批项时无需台账。
+
+检查范围包括已应用的 RTL Review 豁免、功能覆盖豁免、`lint.waiver_files`（按文件）、
+`lint.rules_off`（按规则）和指定的外部报告。合并覆盖率时，逐轮核对内部豁免。
+覆盖计划里的 `reviewer` 不等于已获批准。`allow_waivers=false` 仍禁止功能覆盖豁免。
+本功能不扫描源码内的抑制注释或任意工具参数，也不会重新解释第三方工具的原生报告。
+外部报告的真实性、审批人身份及策略和台账的写权限须由交付环境保证。
+仅在本机自行指定一个文件不能证明已获团队批准。详见[交接格式](specification/handoff-manifest.md#approval-evidence)。
+
 ### RTL 功能覆盖计划
 
 假设要验证 FIFO 满时再次写入。测试平台用参考队列记录已写入、尚未读出的数据。
