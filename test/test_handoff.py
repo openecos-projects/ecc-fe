@@ -927,9 +927,14 @@ def test_external_approval_is_bound_to_current_export(external, project, rtl):
     for file in (rtl / "inc/defs.svh", rtl.parent / "lib/helper.v"):
         previous = file.read_bytes()
         file.write_bytes(previous + b"\n")
+        assert "stale approval inputs: step inputs changed" in check()["failures"][0]
+        assert not manifest.exists()
+        # Even after rerunning the flow, the old external approval cannot be reused.
+        _tracked(project / "runs/default")
         assert "binding" in check()["failures"][0]
         assert not manifest.exists()
         file.write_bytes(previous)
+        _tracked(project / "runs/default")
         check(code=0)
     assert "binding" in check("--clock", "rst_n")["failures"][0]
     assert "binding" in check("--sdc", str(_sdc(project)))["failures"][0]

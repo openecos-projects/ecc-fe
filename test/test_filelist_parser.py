@@ -187,6 +187,41 @@ def test_fingerprint_covers_nested_filelists_headers_and_every_entry(tmp_path) -
         seen.add(current)
 
 
+@pytest.mark.parametrize("field", ["input_filelist", "cpu_filelist", "soc_filelist", "filelist"])
+def test_fingerprint_follows_unlisted_headers_and_library_files(tmp_path, field):
+    filelist = _write(tmp_path / "top.f", "+incdir+inc\n-y lib\n+libext+.rtl\ntop.sv\n")
+    _write(tmp_path / "top.sv", '`include "outer.svh"\n// `include "unused.svh"\n')
+    _write(tmp_path / "inc/outer.svh", '`include "sub/inner.svh"\n')
+    nested = _write(tmp_path / "inc/sub/inner.svh", "`define OFFSET 1\n")
+    library = _write(tmp_path / "lib/helper.rtl", '`include "width.svh"\n')
+    width = _write(tmp_path / "inc/width.svh", "`define WIDTH 2\n")
+    workspace = {"frontend_design_kind": "generic_rtl", field: str(filelist)}
+
+    def fingerprint():
+        return workspace_input_fingerprint(workspace)[f"{field}_content_sha256"]
+
+    baseline = fingerprint()
+    _write(tmp_path / "inc/unused.svh")
+    _write(tmp_path / "lib/README.md")
+    assert fingerprint() == baseline
+    for path in (nested, library, width):
+        original = path.read_text()
+        path.write_text(original + "// edit\n")
+        assert fingerprint() != baseline, path
+        path.unlink()
+        assert fingerprint() != baseline, path
+        path.write_text(original)
+        assert fingerprint() == baseline
+
+
+def test_origin_verilog_fingerprint_tracks_local_include(tmp_path):
+    source = _write(tmp_path / "top.sv", '`include "defs.svh"\n')
+    workspace = {"origin_verilog": str(source)}
+    missing = workspace_input_fingerprint(workspace)
+    _write(tmp_path / "defs.svh", "`define OFFSET 1\n")
+    assert workspace_input_fingerprint(workspace) != missing
+
+
 def test_workspace_creation_keeps_incdirs_defines_and_colliding_names(tmp_path) -> None:
     source = tmp_path / "src"
     _write(source / "a" / "core.sv", "module core_a; endmodule\n")

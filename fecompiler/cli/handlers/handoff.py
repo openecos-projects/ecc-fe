@@ -40,7 +40,7 @@ from fecompiler.cli.project.config import load_project_config, run_setting_diffe
 from fecompiler.cli.project.layout import enclosing_project
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
 from fecompiler.resources import tool_executable
-from fecompiler.tools.common.filelist import RTL_SUFFIXES, Filelist, parse_filelist
+from fecompiler.tools.common.filelist import Filelist, include_dirs, library_files, parse_filelist
 from fecompiler.tools.common.sv_module import (
     macro_names,
     module_port_contract_from_files,
@@ -549,26 +549,11 @@ def _tools(steps: list[dict[str, Any]], parameters: dict[str, Any], flow: dict) 
 # ── what is handed off ────────────────────────────────────────────────────────
 
 
-def _library_files(directory: Path, extensions: Sequence[str]) -> list[Path]:
-    return [
-        path for path in sorted(directory.iterdir())
-        if path.is_file() and path.suffix.lower() in (*RTL_SUFFIXES, *extensions)
-    ]
-
-
-def _include_dirs(parsed: Filelist) -> list[Path]:
-    # Match the frontend's implicit search beside listed headers and sources.
-    return list(dict.fromkeys([
-        *parsed.incdirs, *(path.parent for path in parsed.headers),
-        *(path.parent for path in parsed.sources),
-    ]))
-
-
 def _scope_files(parsed: Filelist, headers: list[Path], incdirs: list[Path]) -> set[Path]:
     files = set(parsed.files).union(headers)
     for directory in parsed.libdirs:
         if directory.is_dir():
-            library = _library_files(directory, parsed.libexts)
+            library = library_files(directory, parsed.libexts)
             included, _ = _include_closure(library, incdirs)
             files.update(path.resolve() for path in library)
             files.update(included)
@@ -589,7 +574,7 @@ def _check_cpu_scope(
 
     # Filelist entries and include targets are already resolved. A library
     # search, however, can also pick up a symlink to an environment file.
-    soc_dirs = _include_dirs(soc)
+    soc_dirs = include_dirs(soc)
     soc_headers, _ = _include_closure(list(soc.files), soc_dirs)
     harness = _scope_files(soc, soc_headers, soc_dirs)
     overlap = sorted(_scope_files(cpu, headers, incdirs) & harness)
@@ -634,7 +619,7 @@ def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
     if not parsed.sources:
         raise ValueError("the filelist lists no .v or .sv source file")
 
-    incdirs = _include_dirs(parsed)
+    incdirs = include_dirs(parsed)
     headers, unresolved = _include_closure([*parsed.sources, *parsed.headers], incdirs)
     headers = list(dict.fromkeys([*parsed.headers, *headers]))
     excluded: dict[str, Any] = {}
@@ -954,7 +939,7 @@ def _library_digests(rtl: dict, root: Path) -> list:
     result = []
     incdirs = [root / directory for directory in rtl["incdirs"]]
     for directory in rtl["libdirs"]:
-        files = _library_files(root / directory, rtl["libexts"])
+        files = library_files(root / directory, rtl["libexts"])
         headers, unresolved = _include_closure(files, incdirs)
         if unresolved:
             raise ValueError("unresolved library includes cannot establish approval scope")
@@ -1019,7 +1004,7 @@ def _bundle(inputs: dict[str, Any], destination: Path) -> dict[str, Any]:
     for directory in inputs["libdirs"]:
         # A library directory is searched by module name: take its RTL along.
         if directory.is_dir():
-            for candidate in _library_files(directory, ()):
+            for candidate in library_files(directory, ()):
                 copy(candidate)
     for directory in (*inputs["incdirs"], *inputs["libdirs"]):
         (destination / placed(directory)).mkdir(parents=True, exist_ok=True)
