@@ -38,7 +38,9 @@ from fecompiler.tools.slang.runner import (
     parse_slang_diagnostics,
     scan_rtl_structure,
 )
-from fecompiler.tools.verilator.cases import _sim_cases_from_images, _sim_case_metrics, _sim_output_ok
+from fecompiler.tools.verilator.cases import (
+    _case_output_ok, _sim_cases_from_images, _sim_case_metrics, _sim_output_ok,
+)
 from fecompiler.tools.verilator.programs import _prepare_sim_images
 from fecompiler.tools.verilator.runner import build_lint_summary, parse_verilator_diagnostics
 from fecompiler.tools.verilator.sim_settings import _sim_cflags_args, _sim_cpp_sources, _sim_difftest_supported, _sim_run_args
@@ -99,6 +101,24 @@ def test_generic_simulation_requires_explicit_good_trap():
     assert _sim_output_ok(0, "timeout after 10 cycles\n") is False
     assert _sim_output_ok(0, "HIT GOOD TRAP\nHIT BAD TRAP\n") is False
     assert _sim_output_ok(1, "HIT GOOD TRAP\n") is False
+
+
+@pytest.mark.parametrize("name,success", [
+    ("add.soc", "HIT GOOD TRAP"),
+    ("coremark.soc", "Correct operation validated."),
+])
+@pytest.mark.parametrize("failure", [
+    "[DIFFTEST] GPR mismatch at pc=0x80000014",
+    "[DIFFTEST] reference threw at pc=0x80000014",
+    "[soc-sim][difftest] incomplete: no architectural instruction was compared",
+    "[soc-sim][difftest] fatal: inconsistent retirement counts",
+    "[soc-sim] HIT BAD TRAP, code=1",
+    "[soc-sim] timeout after 100 cycles",
+    "FAILED",
+])
+def test_cpu_failure_overrides_success_text(name, success, failure):
+    output = f"{failure}\n[soc-sim][difftest] passed: commits=10 compared=10\n{success}\n"
+    assert not _case_output_ok(name, "", 0, output)[0]
 
 
 def test_sim_metrics_capture_difftest_mismatch_and_progress():

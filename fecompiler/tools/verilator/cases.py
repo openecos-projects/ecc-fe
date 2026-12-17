@@ -38,6 +38,11 @@ _DIFFTEST_MISMATCH_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+_DIFFTEST_ERROR_RE = re.compile(
+    r"\[difftest\]\s+(?:incomplete:|fatal:|missing symbol|reference threw|invalid DPI array)",
+    re.IGNORECASE,
+)
+
 
 _DIFFTEST_PROGRESS_RE = re.compile(
     r"\[soc-sim\]\[difftest\]\s+progress:.*?\blast_pc=(?P<last_pc>0x[0-9a-fA-F]+)"
@@ -120,7 +125,7 @@ def _case_output_ok(case_name: str, image: str, returncode: int, output: str) ->
             "validated": has_validated,
             "errors_detected": has_error,
         }
-        ok = returncode == 0 and has_validated and not has_error and "%Error" not in output
+        ok = has_validated and not has_error and _clean_simulation(returncode, output)
         return ok, validation
 
     return _sim_output_ok(returncode, output), {}
@@ -167,15 +172,17 @@ def _sim_case_metrics(
 
     if mismatch:
         termination = "difftest_mismatch"
-    elif difftest_enabled and not difftest_pass_counts and returncode == 0 and has_good_trap:
-        termination = "difftest_incomplete"
     elif bad_trap:
         termination = "bad_trap"
     elif timed_out:
         termination = "timeout"
+    elif _DIFFTEST_ERROR_RE.search(output) or (
+        difftest_enabled and not difftest_pass_counts and returncode == 0 and has_good_trap
+    ):
+        termination = "difftest_incomplete"
     elif returncode != 0:
         termination = "process_error"
-    elif has_good_trap or ok:
+    elif ok:
         termination = "good_trap"
     else:
         termination = "unknown"
@@ -248,6 +255,8 @@ def _first_sim_error(output: str) -> str:
         "difftest] incomplete",
         "difftest] fatal",
         "difftest] missing symbol",
+        "reference threw",
+        "invalid DPI array",
         "HIT BAD TRAP",
         "timeout after",
         "image not found",
@@ -387,15 +396,21 @@ def _apply_case_wave_arg(
     return _apply_wave_arg(args, default_wave)
 
 
-def _sim_output_ok(returncode: int, output: str) -> bool:
+def _clean_simulation(returncode: int, output: str) -> bool:
+    """A success marker cannot override a simulator or reference failure."""
     return (
         returncode == 0
-        and "HIT GOOD TRAP" in output
-        and "HIT BAD TRAP" not in output
+        and not _SIM_BAD_TRAP_RE.search(output)
         and "FAILED" not in output
         and "%Error" not in output
         and "timeout after" not in output
+        and not _DIFFTEST_MISMATCH_RE.search(output)
+        and not _DIFFTEST_ERROR_RE.search(output)
     )
+
+
+def _sim_output_ok(returncode: int, output: str) -> bool:
+    return "HIT GOOD TRAP" in output and _clean_simulation(returncode, output)
 
 
 def _case_logs(case_root: Path, run_case_root: Path, output_cases_root: Path,
