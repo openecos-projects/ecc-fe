@@ -220,7 +220,11 @@ def test_review_maps_hierarchy_tracks_library_and_clears_failed_retry(tmp_path, 
     engine.create_step_workspaces()
     _mock_successful_yosys_precheck(monkeypatch)
 
-    def fake_map(cmd, cwd):
+    monkeypatch.setenv("TMPDIR", str(tmp_path / ("long-temporary-directory-" * 3)))
+
+    def fake_map(cmd, cwd, env):
+        assert env["TMPDIR"] == "."
+        assert cwd.parent == directory / "review_fe/output"
         assert (cwd / "cells.lib").read_text() == "library snapshot"
         script = (cwd / "mapping.ys").read_text()
         assert "-chparam W 6" in script
