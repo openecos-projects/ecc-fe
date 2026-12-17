@@ -39,6 +39,7 @@ from fecompiler.cli.core.inputs import (
     ResourceUninstallInput,
     RunInput,
     RunsDeleteInput,
+    SocRegistersInput,
     StatusInput,
     output_mode,
 )
@@ -63,6 +64,7 @@ from fecompiler.cli.handlers import history as history_handlers
 from fecompiler.cli.handlers import param as param_handlers
 from fecompiler.cli.handlers import report as report_handlers
 from fecompiler.cli.handlers import runs as runs_handlers
+from fecompiler.cli.handlers import soc as soc_handlers
 
 
 def _version_callback(value: bool) -> None:
@@ -94,6 +96,11 @@ def build_app() -> typer.Typer:
     catalog_app = typer.Typer(
         name="catalog",
         help="Inspect and validate frontend catalog entries.",
+        no_args_is_help=True,
+        add_completion=False,
+    )
+    soc_app = typer.Typer(
+        help="Generate SoC integration artifacts.",
         no_args_is_help=True,
         add_completion=False,
     )
@@ -876,6 +883,27 @@ def build_app() -> typer.Typer:
             param_handlers.diff_parameters,
         )
 
+    @soc_app.command("registers", help="Generate APB4 RTL, C, UVM and HTML from SystemRDL.")
+    def soc_registers_command(
+        source: Annotated[str, typer.Argument(help="Single static .rdl file")],
+        top: Annotated[str, typer.Option("--top", help="SystemRDL addrmap name")],
+        output: Annotated[str, typer.Option("--output", "-o", help="New output directory")],
+        json_output: JsonOption = False,
+        jsonl: JsonlOption = False,
+        plain: PlainOption = False,
+    ) -> None:
+        execute_command(
+            "soc.registers",
+            SocRegistersInput(
+                workspace=None,
+                output_mode=output_mode(json_output=json_output, jsonl=jsonl, plain=plain),
+                source=source,
+                top=top,
+                output=output,
+            ),
+            soc_handlers.registers,
+        )
+
     @catalog_app.command("list", help="List the CPU, SoC, toolchain, and test-suite entries.")
     def catalog_list_command(
         kind: Annotated[
@@ -1356,6 +1384,7 @@ def build_app() -> typer.Typer:
     app.add_typer(resource_app, name="resource")
     app.add_typer(param_app, name="param")
     app.add_typer(catalog_app, name="catalog")
+    app.add_typer(soc_app, name="soc")
     app.add_typer(report_app, name="report")
     app.add_typer(runs_app, name="runs")
     app.add_typer(flow_app, name="flow")

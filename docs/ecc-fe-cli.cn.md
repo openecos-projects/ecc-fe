@@ -1369,6 +1369,53 @@ ecc-fe catalog validate --core-id picorv32 --test-suite-id smoke
 工具链和测试套件组合，并输出归一化后的配置和支持级别，不会启动编译或仿真。
 如何判断能否与参考模型比对，见[判断 CPU 能否做差分验证](#判断-cpu-能否做差分验证)。
 
+## 从寄存器规格生成外设
+
+`ecc-fe soc registers` 单独运行，不要求创建工程，也不改变现有仿真流程。
+SystemRDL 用一份规格描述寄存器的偏移、字段、权限和复位值。ECC-FE 调用
+可选外部工具 PeakRDL，分别生成硬件、软件接口、验证模型和文档。
+从 ECC-FE 源码目录试跑，以下命令只给本次调用提供工具：
+
+```bash
+work=$(mktemp -d)
+uv venv --python 3.11 "$work/tools"
+uv pip install --python "$work/tools/bin/python" peakrdl==1.5.0 \
+  peakrdl-regblock==1.3.1 peakrdl-cheader==1.2.0 peakrdl-uvm==2.4.0 peakrdl-html==2.12.2
+PATH="$work/tools/bin:$PATH" uv run --frozen --python 3.11 ecc-fe soc registers \
+  test/registers/demo.rdl --top demo -o "$work/v1" --json
+sed 's/@ 0x10/@ 0x20/' test/registers/demo.rdl > "$work/moved.rdl"
+PATH="$work/tools/bin:$PATH" uv run --frozen --python 3.11 ecc-fe soc registers \
+  "$work/moved.rdl" --top demo -o "$work/v2" --json
+```
+
+`--top` 指定规格里的地址表（`addrmap`），`-o` 必须是新目录。只使用可信的单个
+静态 `.rdl` 文件，不支持 Perl 片段和外部包含文件。工具从 PATH 查找，
+使用空配置，不加载本地 PeakRDL 配置。导出失败时不会发布半套产物。
+
+| 示例产物 | 使用方式 |
+| --- | --- |
+| `rtl/demo_pkg.sv`、`rtl/demo.sv` | 按此顺序编译。APB4 接口使用独立端口和 32 位字节地址，传入相对外设基址的偏移。未映射地址、非法读写返回总线错误。 |
+| `demo.h` | C 代码用 `offsetof(demo_t, control)` 取得偏移，第二版应为 `0x20`。 |
+| `demo_uvm.sv` | UVM 验证环境使用的寄存器模型。查看 `add_reg(this.control, 'h20)`；生成不等于执行 UVM 仿真。 |
+| `html/index.html` | 网页文档入口，保留整个 `html/` 目录。可用 `python3 -m http.server --bind 127.0.0.1 --directory "$work/v2/html"` 启动本地浏览。 |
+| `source.rdl`、`registers.json` | 导出用的输入快照、SHA-256 摘要、工具与插件版本、产物路径。 |
+
+确认安装了 C 编译器、Verilator 和仓库里的 ysyxSoC 后，运行：
+
+```bash
+PATH="$work/tools/bin:$PATH" uv run --frozen --group test --python 3.11 \
+  pytest -q -ra test/test_soc_registers.py
+```
+
+检查有无跳过的测试。两版样例均通过 ysyxSoC 的 `APBFanout` 第 7 路读写，
+测试台借用 GPIO0 窗口（基址 `0x10100000`），不改原 SoC。第二版仅允许在
+`0x10100020` 访问 `control`，读写旧地址 `0x10100010` 均须报错。
+这不是整机启动测试，也不能独立证明用户规格正确。
+
+已知限制：PeakRDL-regblock 1.3.1 生成的多字段寄存器可能由不同过程分别写入
+同一结构体的不同成员。在双字段样例上 Slang 通过，Verilator 5.050 严格检查报
+`MULTIDRIVEN`。需逐设计核对，命令不自动豁免警告。
+
 ## 前端报告
 
 汇总流程状态和各步骤的 `frontend_detail.json`：

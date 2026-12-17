@@ -154,6 +154,13 @@ class CatalogValidateInput(CommandInput):
 
 
 @dataclass(frozen=True, slots=True)
+class SocRegistersInput(CommandInput):
+    source: str = ""
+    top: str = ""
+    output: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class ReportQorInput(CommandInput):
     output_path: str | None = None
 
