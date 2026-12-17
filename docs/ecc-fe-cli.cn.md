@@ -321,6 +321,26 @@ endmodule
 目录加入 include 搜索路径。testbench 通过 `` `include `` 引用到的文件（包括间接
 引用的）会和 testbench 源文件一起被跟踪，改了其中任何一个，sim 的结果就会过期。
 
+### 在 Studio 导入测试清单并用命令行复跑
+
+在支持清单导入的 Studio 中，依次选择 **Frontend Design → New Workspace → General RTL**。
+在 **Choose RTL Files** 中选择设计文件，在 **Choose Suite** 中选择下一节格式的 JSON 清单。
+把测试平台和依赖写进清单，路径相对清单所在目录。清单可以运行测试代码，只选择可信的文件。
+设计参数每行写一个，例如 `WIDTH=8`。选择清单时默认启用严格检查。
+只提供 RTL 时可保留静态检查流程，未选择清单的工程默认运行到 Lint。
+
+运行后打开 **Sim → Cases**，检查每行的种子、实际应用的参数和结果。选中用例后在 **Log** 中切换运行或编译日志，**Problems** 显示所选日志中的错误。进程退出码为 0 但缺少所要求的通过标记时，状态仍为 `UNVERIFIED`。
+
+在加载相同 ECC-FE 版本和工具环境的终端里复制 **Replay suite in a terminal** 下的命令。
+例如工作区是 `/work/counter/ws_0001` 时，运行以下命令。
+
+```bash
+ecc-fe run --workspace /work/counter/ws_0001 --only sim --force
+```
+
+这会使用当前工作区配置重跑整套仿真。复现超时时还要保持 `ECOS_FE_TIMEOUT_SIM_CASE` 一致。
+先记录原来的 `sim_verilator/report/cases.json`，再与新报告中的用例、种子、状态和日志路径核对。
+
 ### 多个 testbench、随机种子和形式验证
 
 在 RTL 工程的 `ecc-fe.toml` 旁放一份 `verify.json`。下例假设有两个测试顶层，
