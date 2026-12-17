@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -119,6 +120,31 @@ def test_generic_simulation_requires_explicit_good_trap():
 def test_cpu_failure_overrides_success_text(name, success, failure):
     output = f"{failure}\n[soc-sim][difftest] passed: commits=10 compared=10\n{success}\n"
     assert not _case_output_ok(name, "", 0, output)[0]
+
+
+@pytest.mark.parametrize("error,expected", [
+    ("", True),
+    ("[DIFFTEST] GPR mismatch at pc=0x80000014", False),
+    ("[soc-sim] HIT BAD TRAP, code=1", False),
+    ("[soc-sim] timeout after 10 cycles", False),
+])
+def test_cpu_large_log_retains_middle_verdict_and_counts(tmp_path, monkeypatch, error, expected):
+    from fecompiler.tools.common import process
+    from fecompiler.tools.verilator.runner import _run_sim_process
+
+    monkeypatch.setattr(process, "_CAPTURE_LIMIT_BYTES", 100)
+    text = ("tick\n" * 50 + error + "\n[soc-sim][difftest] passed: commits=12 compared=9\n"
+            + "tick\n" * 50 + "[soc-sim] HIT GOOD TRAP after 23 cycles\n")
+    raw = tmp_path / "raw.log"
+    rc, output = _run_sim_process(
+        [sys.executable, "-c", f"print({text!r}, end='')"],
+        log_path=tmp_path / "log.txt", session_dir=tmp_path, raw_log=raw,
+    )
+    ok = _case_output_ok("add.soc", "", rc, output)[0]
+    assert ok is expected
+    metrics = _sim_case_metrics(["--diff"], rc, output, ok)
+    assert metrics["difftest"]["compared"] == 9 and metrics["cycles"] == 23
+    assert raw.read_text() == text
 
 
 def test_sim_metrics_capture_difftest_mismatch_and_progress():

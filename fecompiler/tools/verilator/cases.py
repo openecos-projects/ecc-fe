@@ -116,6 +116,31 @@ def _effective_sim_cases(images: list[str], run_args: list[str]) -> list[dict[st
     return [{"name": case_name, "image": image, "args": run_args}]
 
 
+def _large_case_output(path: Path) -> str:
+    """Keep verdicts and metrics from the entire raw log, bounding memory per case."""
+    lines = []
+    limit = remaining = 1024 * 1024
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        while line := stream.readline(limit + 1):
+            if len(line) > limit:
+                lines.append("FAILED: simulation log line too long to verify\n")
+                break
+            if not (
+                "[difftest]" in line.lower() or not _clean_simulation(0, line)
+                or "HIT GOOD TRAP" in line or _sim_cycles_from_output(line) is not None
+                or any(token in line for token in (
+                    "Correct operation validated", "Errors detected", "ERROR!", "Iterations", "CoreMark/MHz",
+                ))
+            ):
+                continue
+            remaining -= len(line)
+            if remaining < 0:
+                lines.append("FAILED: too many simulation verdicts to verify\n")
+                break
+            lines.append(line)
+    return "".join(lines)
+
+
 def _case_output_ok(case_name: str, image: str, returncode: int, output: str) -> tuple[bool, dict[str, Any]]:
     if _is_coremark_case(case_name, image):
         has_validated = "Correct operation validated" in output

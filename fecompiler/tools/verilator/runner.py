@@ -37,6 +37,7 @@ from fecompiler.tools.verilator.cases import (
     _case_terminal_output,
     _difftest_pass_counts,
     _effective_sim_cases,
+    _large_case_output,
     _sim_case_metrics,
     _sim_output_ok,
     _sim_suite_name,
@@ -88,7 +89,7 @@ from fecompiler.utility.json import json_read, json_write
 
 
 def _run_sim_process(
-    cmd: list[str], *, log_path: Path, session_dir: Path
+    cmd: list[str], *, log_path: Path, session_dir: Path, raw_log: Path
 ) -> tuple[int, str]:
     result = run_tool(
         cmd,
@@ -96,6 +97,11 @@ def _run_sim_process(
         timeout=tool_timeout("sim_case"),
         session_dir=session_dir,
     )
+    if result.truncated:
+        # The caller replaces log_path with the case report. Keep the original
+        # alongside the historical run before building the compact report.
+        shutil.move(log_path, raw_log)
+        return result.returncode, _large_case_output(raw_log)
     return result.returncode, result.output
 
 
@@ -396,6 +402,7 @@ class VerilatorSimStep(BaseStep):
                 run_args = [*run_args, "--coverage", str(coverage_data)]
 
             trace = logs["run_log"].with_name("commits.jsonl")
+            raw_log = logs["run_log"].with_name("raw.log")
             if trace_commits and _arg_present(run_args, "--diff"):
                 run_args = [*run_args, "--commit-trace", str(trace)]
 
@@ -409,6 +416,7 @@ class VerilatorSimStep(BaseStep):
                 rc, output = _run_sim_process(
                     [str(sim_bin), *run_args],
                     log_path=logs["output_log"],
+                    raw_log=raw_log,
                     # Side by side, each case needs a session of its own.
                     session_dir=logs["output_dir"] if case_jobs > 1 else Path(step.log["dir"]),
                 )
@@ -448,6 +456,8 @@ class VerilatorSimStep(BaseStep):
                 wave=wave,
                 output=output,
             )
+            if raw_log.is_file():
+                terminal_output += f"Full simulator output: {raw_log}\n"
             for log_path in (logs["latest_log"], logs["run_log"], logs["output_log"]):
                 log_path.write_text(terminal_output, encoding="utf-8")
 
