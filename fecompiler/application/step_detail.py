@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from fecompiler.data.step import StateEnum
 from fecompiler.engine.flow import EngineFlow
 from fecompiler.tools.common.filelist import read_complete_filelist
 from fecompiler.utility.json import json_write
+from fecompiler.utility.program import program_name
 
 
 CLI_LOG_TAIL_BYTES = 24 * 1024
@@ -207,6 +209,11 @@ def _sim_step_detail(workspace: dict[str, Any], step: Any) -> _StepDetail:
     sim = _build_frontend_sim_payload(step)
     cases = sim["cases"]
     rtl = sim.get("suite") == "testbench"
+    if rtl and workspace.get("directory"):
+        sim["replay_cmd"] = shlex.join([
+            *program_name().split(), "run", "--workspace", str(Path(workspace["directory"]).resolve()),
+            "--only", "sim", "--force",
+        ])
     passed = len([case for case in cases if case.get("ok") is True])
     failed = len([case for case in cases if case.get("ok") is False])
     return {"cases": cases, "sim": sim}, {
