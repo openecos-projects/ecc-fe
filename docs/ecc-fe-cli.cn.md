@@ -884,7 +884,7 @@ python test/cdc_protocol_regression.py --output ./protocol-results
 
 ### RISC-V 专项回归
 
-在 ECC-FE 源码根目录运行。仅验证随仓库固定的 PicoRV32 测试配置。普通 RTL 自动仿真无需安装
+在 ECC-FE 源码根目录运行。默认使用仓库固定的 PicoRV32。普通 RTL 自动仿真无需安装
 下列 CPU 专用工具，也不依赖 AI。准备好 `ecc-fe`、Slang、Verilator、主机编译工具和
 前缀为 `riscv64-unknown-elf-` 或 `riscv32-unknown-elf-` 的 GCC、objcopy、objdump。
 确认 `fecompiler/thirdparty/picorv32` 含源码与固件头文件，且当前主机能加载仓库提供的
@@ -916,6 +916,18 @@ uv run --frozen --group test --python 3.11 python test/riscv_regression.py \
 正常模型应各得到 `bounded_pass` 和 `reached`，分别表示 16 步内未发现违例和确实能执行到目标指令。
 故障模型应得到 `counterexample`，可在 `instruction/formal/runs/fault/sim_verilator/report/cases.json`
 查看失败断言与波形路径。测试范围见[路线图](commercial-readiness-roadmap.cn.md#p53-risc-v-专项验证)。
+
+#### 对照计数器候选修正
+
+在临时目录生成候选 RTL，复用原有测试和预期。只对上述固定核使用这份试验补丁。它在译码时保存递增前的完整计数值，供后续读取高低半字。第三方子模块和产品默认核保持原样。
+
+```bash
+candidate=$(mktemp -d)
+patch -o "$candidate/picorv32.v" fecompiler/thirdparty/picorv32/picorv32.v < test/riscv/instret.patch &&
+uv run --frozen --group test --python 3.11 python test/riscv_regression.py --core "$candidate/picorv32.v"
+```
+
+也可向 `--core` 提供兼容的 PicoRV32 源文件。程序、事件、故障注入及可选的形式检查都使用同一份源码快照，固件头文件沿用仓库版本。核对 `results.json` 的 `sha256`，除 RTL 外，程序和预期摘要应相同。候选应返回 0，原版应以计数器错误返回 1。这只验证给定程序的读数，未覆盖全部异常、计数器溢出或硬件开销。
 
 ### 判断 CPU 能否做差分验证
 

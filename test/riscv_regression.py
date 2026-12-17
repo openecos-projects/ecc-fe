@@ -1,4 +1,4 @@
-"""Run a fixed PicoRV32 RV32IM image against the repository's trusted Spike model."""
+"""Run a PicoRV32 RV32IM image against the repository's trusted Spike model."""
 
 from __future__ import annotations
 
@@ -89,12 +89,12 @@ def rejected_handoff(path, run):
     return "blocked"
 
 
-def compare(root, expected, *, bad=False):
+def compare(root, expected, rtl, *, bad=False):
     name = "writeback" if bad else "baseline"
     path = root / name
     source = root / f"{name}.sv"
     bug = "`define PICORV32_TESTBUG_002\n" if bad else ""
-    source.write_text("`define RISCV_FORMAL\n" + bug + CORE.read_text() + "\n" + (FIXTURES / "trace.sv").read_text())
+    source.write_text("`define RISCV_FORMAL\n" + bug + rtl.read_text() + "\n" + (FIXTURES / "trace.sv").read_text())
     cli("init", str(path), "--auto", "--top", "trace_top", "--rtl", str(source))
     step = verify(str(path), "trace", f"testbench.expected={expected}", "testbench.reset=resetn:low",
                   "testbench.edge=posedge", "testbench.samples=1536", bad=bad)
@@ -116,12 +116,12 @@ def compare(root, expected, *, bad=False):
     return board
 
 
-def check_events(root):
+def check_events(root, rtl):
     image = assemble(root, FIXTURES / "events.S")
     (root / "events.svh").write_text(rom(image))
     shutil.copyfile(FIXTURES / "events.sv", root / "events.sv")
     core = root / "picorv32.v"
-    core.write_text("`define RISCV_FORMAL\n" + CORE.read_text())
+    core.write_text("`define RISCV_FORMAL\n" + rtl.read_text())
     path = root / "events"
     cli("init", str(path), "--kind", "rtl", "--top", "picorv32", "--clock", "clk",
         "--rtl", str(core), "--testbench", str(root / "events.sv"), "--testbench-top", "events_tb")
@@ -157,7 +157,7 @@ def check_events(root):
     return results
 
 
-def check_formal(root, checkout):
+def check_formal(root, checkout, rtl):
     template = (FIXTURES / "instruction.sby").read_text()
     jobs = []
     for name, digest in MODELS.items():
@@ -178,7 +178,7 @@ def check_formal(root, checkout):
             dict(name=f"{name}_reach", config=config.name, task="reach", mode="cover", properties=["retired"]),
         ])
     shutil.copyfile(FIXTURES / "instruction.sv", root / "instruction.sv")
-    shutil.copyfile(CORE, root / "picorv32.v")
+    shutil.copyfile(rtl, root / "picorv32.v")
     project = root / "formal"
     cli("init", str(project), "--kind", "rtl", "--top", "picorv32", "--clock", "clk",
         "--rtl", str(root / "picorv32.v"))
@@ -209,33 +209,38 @@ def check_formal(root, checkout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core", type=Path, default=CORE, help="Candidate PicoRV32 RTL (default: pinned source)")
     parser.add_argument("--spike", type=Path, default=SPIKE, help="Trusted RV32 difftest shared library")
     parser.add_argument("--riscv-formal", type=Path, help="Optional checkout of the pinned instruction models")
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix="ecc-fe-riscv-"))
     print(root, flush=True)
-    if not CORE.is_file():
-        sys.exit(f"Missing pinned PicoRV32 source: {CORE}")
+    if not args.core.is_file():
+        sys.exit(f"Missing PicoRV32 source: {args.core}")
     if not args.spike.is_file():
         sys.exit(f"Missing Spike reference model: {args.spike}")
     if not __debug__:
         sys.exit("Test assertions require Python without -O")
+    # Keep one immutable input for the different simulations and formal jobs.
+    rtl = root / "candidate" / "picorv32.v"
+    rtl.parent.mkdir()
+    shutil.copyfile(args.core, rtl)
     image = assemble(root, FIXTURES / "rv32im.S")
     (root / "program.svh").write_text(rom(image))
     expected = spike(root, image, args.spike)
     spike(root, image, root / "absent.so", missing=True)
     report = {"sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                         for p in (CORE, args.spike, image, expected)},
+                         for p in (rtl, args.spike, image, expected)},
               "missing_reference": "detected"}
-    report["baseline"] = compare(root, expected)
-    report["writeback"] = compare(root, expected, bad=True)
-    report.update(check_events(root))
+    report["baseline"] = compare(root, expected, rtl)
+    report["writeback"] = compare(root, expected, rtl, bad=True)
+    report.update(check_events(root, rtl))
     report["sha256"]["events.bin"] = hashlib.sha256((root / "events.bin").read_bytes()).hexdigest()
     report["formal"] = {"status": "not_run"}
     if args.riscv_formal:
         folder = root / "instruction"
         folder.mkdir()
-        report["formal"] = check_formal(folder, args.riscv_formal)
+        report["formal"] = check_formal(folder, args.riscv_formal, rtl)
     (root / "results.json").write_text(json.dumps(report, indent=2))
     if report["counters"]["status"] != "passed":
         sys.exit(f"Counter verification failed. See {root / 'results.json'}")

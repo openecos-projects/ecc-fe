@@ -1,0 +1,13 @@
+175a176,177
+> 	// Capture both halves before dispatch increments the counter.
+> 	reg [63:0] instret_at_dispatch;
+1563a1566
+> 						instret_at_dispatch <= count_instr;
+1634c1637
+< 								reg_out <= count_instr[31:0];
+---
+> 								reg_out <= instret_at_dispatch[31:0];
+1636c1639
+< 								reg_out <= count_instr[63:32];
+---
+> 								reg_out <= instret_at_dispatch[63:32];
