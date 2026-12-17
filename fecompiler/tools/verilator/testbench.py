@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import time
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -687,15 +688,6 @@ class TestbenchSimStep(BaseStep):
                 case["failure"] = failure
                 Path(case["log"]).write_text(failure["message"] + "\n", encoding="utf-8")
                 return None
-        command = [
-            *base, "--binary", *(coverage.BUILD_ARGS if settings["coverage"] else ()),
-            "-j", "0", *simulation,
-            "--Mdir",
-            str(build_dir),
-            "-o",
-            str(program),
-            *sources,
-        ]
         compile_log = Path(case.get("compile_log", Path(step.log["dir"]) / "log.txt"))
         if single and (settings["strict"] or settings["goals"]):
             compile_log = output_dir / "compile.log"
@@ -704,13 +696,24 @@ class TestbenchSimStep(BaseStep):
         timeout = tool_timeout("sim_compile")
         failure_kind = "compile"
         try:
-            result = run_tool(
-                command,
-                log_path=compile_log,
-                timeout=timeout,
-                session_dir=Path(step.log["dir"]),
+            # Verilator passes --Mdir and -o to Make without shell quoting.
+            # Keep the user paths intact for diagnostics and simulation.
+            unsafe_path = re.search(r"[^a-zA-Z0-9_./+-]", str(build_dir)) or re.search(
+                r"[^a-zA-Z0-9_./+-]", str(program)
             )
-            ok = not result.timed_out and result.returncode == 0 and program.is_file()
+            with (tempfile.TemporaryDirectory(prefix="ecc-fe-build-") if unsafe_path else nullcontext()) as tmp:
+                target = Path(tmp) / "simulation" if tmp else program
+                objects = Path(tmp) / "obj_dir" if tmp else build_dir
+                command = [
+                    *base, "--binary", *(coverage.BUILD_ARGS if settings["coverage"] else ()),
+                    "-j", "0", *simulation, "--Mdir", str(objects), "-o", str(target), *sources,
+                ]
+                result = run_tool(
+                    command, log_path=compile_log, timeout=timeout, session_dir=Path(step.log["dir"]),
+                )
+                ok = not result.timed_out and result.returncode == 0 and target.is_file()
+                if ok and tmp:
+                    shutil.move(target, program)
             output = result.output
             if result.timed_out:
                 failure_kind = "timeout"

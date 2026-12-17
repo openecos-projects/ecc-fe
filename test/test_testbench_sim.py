@@ -554,6 +554,19 @@ def _report(step) -> dict:
     return json.loads((Path(step.report["dir"]) / "cases.json").read_text(encoding="utf-8"))
 
 
+def test_verilator_builds_outside_workspace_with_spaces(tmp_path, sources, monkeypatch):
+    workspace = _workspace(tmp_path / "my project", sources)
+    commands = _fake_tools(monkeypatch)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    build, run = commands
+    target = Path(build[build.index("-o") + 1])
+    assert " " not in str(target) and " " not in build[build.index("--Mdir") + 1]
+    assert not target.exists()
+    assert Path(run[0]).is_file() and Path(run[0]).parent == Path(step.output["dir"])
+    assert _report(step)["cases"][0]["ok"]
+
+
 def test_step_builds_the_design_with_its_testbench_and_runs_it(
     tmp_path, sources, monkeypatch
 ) -> None:
