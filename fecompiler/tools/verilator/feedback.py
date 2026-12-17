@@ -85,8 +85,7 @@ def replay_command(workspace: dict, config: dict, folder: Path) -> str:
         return shlex.join([*command, "--workspace", str(root), "--only", "sim", "--force"])
     args = [*command, "--project", str(root.parent.parent), "--run-id", f"replay-{folder.name}"]
     for key, value in config.items():
-        if value != "":
-            args.extend(["--set", f"{key}={value}"])
+        args.extend(["--set", f"{key}={value}"])
     return shlex.join(args)
 
 

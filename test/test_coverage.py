@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -283,6 +284,21 @@ def _feedback(tmp_path):
     workspace = {"directory": str(tmp_path), "origin_verilog": str(design)}
     progress = feedback.Feedback(workspace, info, 5, {"coverage": True, "plusargs": []})
     return progress, {"stimulus": info, "ok": True, "log": "test.log"}, str(design)
+
+
+def test_project_replay_preserves_absent_options_and_quoted_values(tmp_path):
+    from fecompiler.cli.project.params import parse_cli_overrides
+
+    (tmp_path / "ecc-fe.toml").touch()
+    workspace = {"directory": str(tmp_path / "runs" / "original")}
+    config = {"testbench.reset": "", "testbench.expected": "", "testbench.fail_pattern": "",
+              "testbench.plusargs": '["+label=two words"]'}
+    args = shlex.split(feedback.replay_command(workspace, config, tmp_path))
+    values, errors = parse_cli_overrides(tuple(args[i + 1] for i, arg in enumerate(args) if arg == "--set"))
+    assert not errors
+    assert values == {**config, "testbench.plusargs": ["+label=two words"]}
+    for invalid in ("testbench.edge=", "testbench.fail_pattern= ", "testbench.strict=", "testbench.pass_pattern="):
+        assert parse_cli_overrides((invalid,))[1]
 
 
 def test_feedback_deduplicates_hits_excludes_bench_and_stops(tmp_path):

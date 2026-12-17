@@ -281,6 +281,8 @@ ecc-fe report coverage --project add --run-id guided --gaps
 
 复现时查看 `feedback.first_failure` 和 `feedback.replay_cmd`。工程模式下，复制命令会创建新的运行，从第一轮重新计算后续输入。再次运行同一命令需另选未用过的 `--run-id`。直接工作区模式会在原工作区重跑仿真。保持源码、工程设置和工具版本一致，核对各轮的 `vectors_sha256`、采样文件和首次失败种子。输入文件与配置保存在本地，重放不会还原已改动的 RTL。
 
+工程重放会显式保留原运行中未设置的复位、预期文件和失败规则。`--set testbench.reset=` 和 `--set testbench.expected=` 仅清空本次运行的对应值，`--set testbench.fail_pattern=` 使用默认失败规则。工程配置不会被改写。若工程后来启用了严格验证或自带测试平台，仍会检查与自动激励的冲突。
+
 ### 用自己的 testbench 仿真 RTL 设计
 
 RTL 设计用它自带的 SystemVerilog testbench 仿真。建工程时给出 testbench 文件和它的

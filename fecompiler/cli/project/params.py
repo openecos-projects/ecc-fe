@@ -594,6 +594,11 @@ def parse_cli_overrides(
         if schema is None:
             errors.append(f"unknown parameter: {key}")
             continue
+        # A generated replay must be able to restore an absent optional input
+        # even if a project default has been added since the original run.
+        if raw == "" and schema.param in {"testbench.reset", "testbench.expected", "testbench.fail_pattern"}:
+            overrides[schema.param] = schema.default
+            continue
         try:
             overrides[schema.param] = parse_cli_value(raw, schema)
         except ValueError as error:

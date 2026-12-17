@@ -62,6 +62,9 @@ endmodule"""))
     assert failed["first_failure"]["kind"] == "fail_pattern"
     args = shlex.split(failed["replay_cmd"])
     assert args[0] == "ecc-fe" and "--overwrite" not in args
+    cli("param", "set", "testbench.fail_pattern", "none", "--project", faulty)
+    cli("param", "set", "testbench.reset", "rst_n:low", "--project", faulty)
+    cli("param", "set", "testbench.expected", "later.json", "--project", faulty)
     replay = cli(*args[1:], fail="rare input")[-2]["feedback"]
     assert replay["first_failure"] == failed["first_failure"]
     for before, after in zip(failed["rounds"], replay["rounds"], strict=True):
