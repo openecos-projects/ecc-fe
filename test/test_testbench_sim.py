@@ -752,6 +752,25 @@ def test_the_default_rule_leaves_other_lines_alone(line) -> None:
     assert pattern.search(f"starting\n{line}\ndone\n") is None
 
 
+@pytest.mark.parametrize("output, expected", [
+    ("- PASS.sv:1: Verilog $finish\n", "pass_pattern_missing"),
+    ("- Verilator: $finish at 1ps; walltime 0.000 s\n", "pass_pattern_missing"),
+    ("PASS\n- FAIL.sv:1: Verilog $finish\n", None),
+    ("PASS\n- FAIL from checker\n", "fail_pattern"),
+])
+def test_simulator_messages_are_not_testbench_verdicts(tmp_path, sources, monkeypatch, output, expected):
+    workspace = _workspace(tmp_path, sources, testbench_pass_pattern="PASS|walltime",
+                           testbench_fail_pattern="FAIL")
+    _fake_tools(monkeypatch, run=(0, output))
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    case = _report(step)["cases"][0]
+    assert case["ok"] is (expected is None)
+    if expected:
+        assert case["failure"]["kind"] == expected
+    assert output in Path(case["log"]).read_text()
+
+
 def test_a_testbench_that_prints_fail_and_finishes_is_failed_by_default(
     tmp_path, sources, monkeypatch
 ) -> None:

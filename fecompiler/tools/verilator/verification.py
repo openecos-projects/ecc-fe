@@ -112,15 +112,22 @@ def compare_parameters(
     return None
 
 
+def verdict_output(output: str, *, four_state: bool) -> str:
+    """Keep simulator file names and statistics out of testbench pattern matching."""
+    def simulator_line(line: str) -> bool:
+        if four_state:
+            return (line.startswith("VCD info: dumpfile ")
+                    or bool(re.fullmatch(r".+:\d+: \$finish called at \d+ \(.+\)", line)))
+        return (line.startswith(("- Verilator: $finish at ", "- Verilator: cpu ",
+                                 "- S i m u l a t i o n   R e p o r t:"))
+                or bool(re.fullmatch(r"- .+:\d+: Verilog \$finish", line)))
+
+    return "".join(line for line in output.splitlines(keepends=True)
+                   if not simulator_line(line.rstrip("\r\n")))
+
+
 def positive_evidence(output: str, pattern: re.Pattern[str] | None) -> dict[str, str] | None:
-    # Exclude Verilator's own finish location and statistics from positive evidence.
-    lines = [
-        line for line in output.splitlines()
-        if not (line.startswith(("- Verilator:", "- S i m u l a t i o n"))
-                or (line.startswith("- ") and "Verilog $finish" in line))
-    ]
-    text = "\n".join(lines)
-    if pattern is not None and any(match.group().strip() for match in pattern.finditer(text)):
+    if pattern is not None and any(match.group().strip() for match in pattern.finditer(output)):
         return None
     return {
         "kind": "unverified",

@@ -776,13 +776,7 @@ class TestbenchSimStep(BaseStep):
         except OSError as error:
             launch_error = f"%Error: failed to run {program}: {error}"
             returncode, output, timed_out = 127, launch_error, False
-        verdict_text = output
-        if "four_state" in settings:
-            verdict_text = "\n".join(
-                line for line in output.splitlines()
-                if not line.startswith("VCD info: dumpfile ")
-                and not re.fullmatch(r".+:\d+: \$finish called at \d+ \(.+\)", line)
-            )
+        verdict_text = verification.verdict_output(output, four_state="four_state" in settings)
         failure = judge_run(
             returncode,
             verdict_text,
