@@ -621,6 +621,13 @@ def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
 
     incdirs = include_dirs(parsed)
     headers, unresolved = _include_closure([*parsed.sources, *parsed.headers], incdirs)
+    # Library modules stay searchable by name, but their includes must travel
+    # with the design even when the headers live outside the library directory.
+    for directory in parsed.libdirs:
+        if directory.is_dir():
+            included, missing = _include_closure(library_files(directory, parsed.libexts), incdirs)
+            headers.extend(included)
+            unresolved.extend(missing)
     headers = list(dict.fromkeys([*parsed.headers, *headers]))
     excluded: dict[str, Any] = {}
     if is_cpu and soc_filelist:
@@ -1004,7 +1011,7 @@ def _bundle(inputs: dict[str, Any], destination: Path) -> dict[str, Any]:
     for directory in inputs["libdirs"]:
         # A library directory is searched by module name: take its RTL along.
         if directory.is_dir():
-            for candidate in library_files(directory, ()):
+            for candidate in library_files(directory, inputs["libexts"]):
                 copy(candidate)
     for directory in (*inputs["incdirs"], *inputs["libdirs"]):
         (destination / placed(directory)).mkdir(parents=True, exist_ok=True)

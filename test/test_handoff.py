@@ -196,6 +196,27 @@ def test_bundle_is_self_contained_and_keeps_the_layout(project, rtl, tmp_path, c
     assert all(not entry["path"].startswith("/") for entry in design["files"] + design["headers"])
 
 
+def test_bundle_includes_custom_library_extensions_and_nested_headers(project, rtl, capsys):
+    library = rtl.parent / "lib"
+    _write(library / "cell.rtl", '`include "cell.svh"\nmodule cell_impl; endmodule\n')
+    _write(rtl / "inc/cell.svh", '`include "sub/width.svh"\n')
+    _write(rtl / "inc/sub/width.svh", "`define WIDTH_CELL 1\n")
+    _write(library / "ignored.txt", "unrelated")
+    with (rtl / "design.f").open("a") as stream:
+        stream.write("+libext+.rtl\n")
+
+    assert _call(capsys, "handoff", "--project", str(project), "--bundle")[0] == 0
+    out = project / "handoff/default"
+    design = _manifest(out)["rtl"]
+    assert "rtl/lib/cell.rtl" not in {file["path"] for file in design["files"]}
+    assert "rtl/lib" in design["libdirs"] and ".rtl" in design["libexts"]
+    assert (out / "rtl/lib/cell.rtl").read_bytes() == (library / "cell.rtl").read_bytes()
+    assert not (out / "rtl/lib/ignored.txt").exists()
+    for name in ("cell.svh", "sub/width.svh"):
+        assert f"rtl/rtl/inc/{name}" in {header["path"] for header in design["headers"]}
+        assert (out / "rtl/rtl/inc" / name).read_bytes() == (rtl / "inc" / name).read_bytes()
+
+
 def test_bundle_replaces_a_previous_bundle(project, rtl, tmp_path, capsys) -> None:
     out = tmp_path / "out"
     assert _call(capsys, "handoff", "--project", str(project), "--bundle", "-o", str(out))[0] == 0
