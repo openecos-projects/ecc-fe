@@ -108,6 +108,8 @@ ecc-fe run --run-id faster-sim --only sim
 这些选择器在原地继续已有的 run，不会新建；run 不存在时报 `run_not_found`。run 的参数在
 创建时就固定了，之后改 `[params]` 不会影响它，要换参数请用 `--run-id` 新建一个 run。
 
+Linux 上如果主程序被强制终止，可先用 `ecc-fe status --run-id faster-sim` 查看状态，再用 `ecc-fe run --run-id faster-sim --resume` 恢复。将示例运行名换成实际值。`status` 只读。恢复时，ECC-FE 先取得工作区锁，按步骤内的会话记录清理残留工具进程，再重跑未完成的步骤。已占用的工作区会拒绝另一次运行。清理依赖可读取的 `/proc` 与会话记录，不扫描工作区外的自定义程序构建目录。
+
 已存在的 run 默认不会被覆盖；确认替换时显式使用 `--overwrite`。覆盖前 CLI 会
 验证目标确实是 ECC-FE run，并拒绝项目根目录、`runs/` 容器、内部模板及符号链接
 重定向的路径。

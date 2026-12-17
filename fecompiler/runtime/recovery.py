@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fecompiler.analysis import clear_step_qor
 from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import UnsupportedWorkspaceSchemaError, load_workspace
 from fecompiler.engine.flow import EngineFlow
@@ -57,13 +56,7 @@ def _recover_interrupted_operations(
 
         name = str(step.get("name", ""))
         tool = str(step.get("tool", ""))
-        step["state"] = StateEnum.Incomplete.value
-        step.setdefault("runtime", "")
-        step.setdefault("peak memory (mb)", 0)
-        info = step.get("info")
-        if isinstance(info, dict):
-            info.pop("runtime_operation", None)
-        clear_step_qor(Path(directory) / f"{name}_{tool}")
+        engine.recover_interrupted_step(step)
         recovered.append(
             {
                 "step": name,

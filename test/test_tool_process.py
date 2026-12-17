@@ -184,6 +184,47 @@ def test_missing_tool_raises_and_leaves_no_session_record(tmp_path) -> None:
     assert not (tmp_path / ".tool-session").exists()
 
 
+def test_step_cleanup_only_stops_tools_in_original_session(tmp_path):
+    step = tmp_path / "sim_verilator"
+    original = step / "log/case-sessions/1"
+    copied = tmp_path / "copy/log/case-sessions/1"
+    linked = tmp_path / "linked"
+    for directory in (original, copied):
+        directory.mkdir(parents=True)
+        (directory / ".tool-session").write_text("c" * 32)
+    linked.mkdir()
+    (linked / "log").symlink_to(step / "log", target_is_directory=True)
+    env = dict(os.environ, ECOS_FE_TOOL_SESSION="c" * 32, ECOS_FE_TOOL_SESSION_DIR=str(original.resolve()))
+    with subprocess.Popen(_python("import time; time.sleep(30)"), env=env) as process:
+        try:
+            tool_process.stop_step_sessions(linked)
+            tool_process.stop_step_sessions(tmp_path / "copy")
+            assert (original / ".tool-session").exists()
+            assert not (copied / ".tool-session").exists()
+            assert process.poll() is None
+            tool_process.stop_step_sessions(step)
+            assert process.wait(timeout=5) == -signal.SIGKILL
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def test_step_cleanup_batches_owned_markers_and_leaves_unrelated_files(tmp_path, monkeypatch):
+    sessions = ["log", "script", "log/case-sessions/1", "output/cases/demo",
+                "output/cases/demo/.session_demo", "output/stimulus-x/tool_session",
+                "output/stimulus-y/round-2/tool_session"]
+    for name in sessions + ["inputs"]:
+        directory = tmp_path / name
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / ".tool-session").write_text("d" * 32)
+    scans = []
+    monkeypatch.setattr(tool_process, "_process_ids", lambda: scans.append(1) or [])
+    tool_process.stop_step_sessions(tmp_path)
+    tool_process.stop_step_sessions(tmp_path)
+    assert scans == [1]
+    assert list(tmp_path.rglob(".tool-session")) == [tmp_path / "inputs/.tool-session"]
+
+
 def test_huge_output_keeps_head_and_tail_in_memory_and_everything_on_disk(
     tmp_path, monkeypatch
 ) -> None:

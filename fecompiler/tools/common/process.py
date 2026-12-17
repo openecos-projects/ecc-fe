@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import IO
 
 _SESSION_ENV = "ECOS_FE_TOOL_SESSION"
+_SESSION_DIR_ENV = "ECOS_FE_TOOL_SESSION_DIR"
 _SESSION_FILE = ".tool-session"
 _TERMINATE_GRACE_SECONDS = 5.0
 _CAPTURE_LIMIT_BYTES = 32 * 1024 * 1024
@@ -94,10 +95,12 @@ def run_tool(
     """
     session_file = Path(session_dir) / _SESSION_FILE if session_dir else None
     if session_file is not None:
-        _stop_abandoned_session(session_file)
+        _stop_abandoned_sessions([session_file])
     token = uuid.uuid4().hex
     child_env = dict(os.environ if env is None else env)
     child_env[_SESSION_ENV] = token
+    if session_file is not None:
+        child_env[_SESSION_DIR_ENV] = str(session_file.parent.resolve())
 
     with _open_output(log_path) as stream:
         if session_file is not None:
@@ -189,10 +192,29 @@ def _signal_group(group_id: int, signum: int) -> None:
 
 def stop_session(session_dir: str | Path) -> None:
     """Stop the tool processes started for *session_dir* that are still running."""
-    _stop_abandoned_session(Path(session_dir) / _SESSION_FILE)
+    _stop_abandoned_sessions([Path(session_dir) / _SESSION_FILE])
 
 
-def _stop_abandoned_session(session_file: Path) -> None:
+def stop_step_sessions(directory: Path) -> None:
+    """Reap a dead owner's tools under the workspace lock, before changing state."""
+    if directory.is_symlink():
+        return
+    root = directory.resolve()
+    # Only tool-owned locations. Do not search user inputs, linked trees or
+    # custom program build directories that may be shared with other runs.
+    locations = (
+        "log", "script", "log/case-sessions/*", "output/cases/*",
+        "output/cases/*/.session_*", "output/stimulus-*/tool_session",
+        "output/stimulus-*/round-*/tool_session",
+    )
+    files = [
+        path for location in locations for path in root.glob(f"{location}/{_SESSION_FILE}")
+        if path.is_file() and path.resolve() == path
+    ]
+    _stop_abandoned_sessions(files)
+
+
+def _stop_abandoned_sessions(files: list[Path]) -> None:
     """Kill tool processes that outlived the command that started them.
 
     A command killed with SIGKILL cannot clean up, so its tool keeps running
@@ -201,23 +223,42 @@ def _stop_abandoned_session(session_file: Path) -> None:
     for the previous run identifies exactly those processes, with no risk of
     hitting an unrelated process that reused a pid.
     """
-    try:
-        token = session_file.read_text(encoding="utf-8").strip()
-    except OSError:
-        return
-    if token:
-        marker = f"{_SESSION_ENV}={token}".encode()
+    owners: dict[bytes, set[bytes]] = {}
+    recorded = {}
+    for session_file in files:
+        try:
+            token = session_file.read_bytes().strip()
+        except FileNotFoundError:
+            continue
+        recorded[session_file] = token
+        if len(token) == 32 and all(c in b"0123456789abcdef" for c in token):
+            marker = _SESSION_ENV.encode() + b"=" + token
+            owners.setdefault(marker, set()).add(os.fsencode(session_file.parent.resolve()))
+    if owners:
+        prefix = _SESSION_DIR_ENV.encode() + b"="
         for pid in _process_ids():
             try:
-                environ = Path(f"/proc/{pid}/environ").read_bytes()
+                environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
             except OSError:
                 continue
-            if marker in environ.split(b"\0"):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-    session_file.unlink(missing_ok=True)
+            matching = owners.keys() & environ
+            if not matching:
+                continue
+            # Older tools carried just the token. New tools also distinguish
+            # their original session from a copied workspace.
+            directory = next((v[len(prefix):] for v in environ if v.startswith(prefix)), None)
+            if directory is not None and not any(directory in owners[m] for m in matching):
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    for session_file, token in recorded.items():
+        try:
+            if session_file.read_bytes().strip() == token:
+                session_file.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def _process_ids() -> list[int]:
@@ -228,4 +269,4 @@ def _process_ids() -> list[int]:
     return [int(name) for name in names if name.isdigit() and int(name) != os.getpid()]
 
 
-__all__ = ["TIMEOUT_RETURNCODE", "ToolResult", "run_tool", "stop_session", "tool_timeout"]
+__all__ = ["TIMEOUT_RETURNCODE", "ToolResult", "run_tool", "stop_session", "stop_step_sessions", "tool_timeout"]

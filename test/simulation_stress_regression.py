@@ -13,6 +13,8 @@ from pathlib import Path
 from reference_regression import verify
 from stimulus_regression import ADDER, cli, project
 
+from fecompiler.runtime.recovery import recover_interrupted_operations
+
 
 BENCH = """module tb;
   wire [7:0] y;
@@ -52,7 +54,7 @@ def workers(sim: Path) -> set[Path]:
     return result
 
 
-def check_resume(path: Path) -> None:
+def check_resume(path: Path, interrupt: signal.Signals) -> None:
     release = path / "release"
     (path / "tb.sv").write_text(BENCH.replace("RELEASE_FILE", json.dumps(str(release))))
     seeds = list(range(1, 33))
@@ -71,20 +73,38 @@ def check_resume(path: Path) -> None:
             while len(running := workers(sim)) != 4:
                 assert process.poll() is None and time.monotonic() < deadline, log.name
                 time.sleep(0.05)
+            assert recover_interrupted_operations(run, active_operation_ids=set()) == {"recovered": []}
+            assert workers(sim) == running
+            process.send_signal(interrupt)
+            process.wait(timeout=30)
         finally:
             if process.poll() is None:
                 process.send_signal(signal.SIGINT)
-            try:
-                process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                raise
+                try:
+                    process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    raise
+    if interrupt == signal.SIGKILL:
+        try:
+            assert process.returncode == -signal.SIGKILL and workers(sim) == running, log.name
+            recovered = recover_interrupted_operations(run, active_operation_ids=set())["recovered"]
+            assert [step["step"] for step in recovered] == ["sim"]
+            deadline = time.monotonic() + 5
+            while workers(sim) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not workers(sim)
+        finally:
+            # A killed parent cannot enforce the case timeout if recovery fails.
+            for pid in running & workers(sim):
+                os.kill(int(pid.name), signal.SIGKILL)
+    else:
         assert process.returncode == 130, log.name
-    assert not any(pid.exists() for pid in running), running
+        assert not any(pid.exists() for pid in running), running
     assert not list(sim.rglob(".tool-session"))
     steps = json.loads((run / "home/flow.json").read_text())["steps"]
     assert steps[-1]["state"] == "Incomplete", steps[-1]
-    print("Interrupted four workers, all exited, simulation incomplete", flush=True)
+    print(interrupt.name, "four workers exited, simulation incomplete", flush=True)
 
     # Let the same testbench finish on its next invocation without editing sources.
     release.touch()
@@ -110,7 +130,9 @@ def main() -> None:
     with Path(info["trace"]).open() as trace:
         pairs = {(int(a, 16), int(b, 16)) for _, a, b, _ in map(str.split, trace)}
     assert len(pairs) == 65536 and all(a < 256 and b < 256 for a, b in pairs)
-    check_resume(Path(path))
+    check_resume(Path(path), signal.SIGINT)
+    crash = project(root, "crash", ADDER.replace("W=4", "W=8"))
+    check_resume(Path(crash), signal.SIGKILL)
 
 
 if __name__ == "__main__":

@@ -336,8 +336,8 @@ def _typer_handlers() -> WorkspaceTyperHandlers:
         catalog_check=_catalog_check,
         validate_config=_validate_config,
         load=_load,
-        run_flow=_run_flow,
-        run_step=_run_step,
+        run_flow=lambda args: _exclusively(args.directory, "rtl2gds", lambda: _run_flow(args)),
+        run_step=lambda args: _exclusively(args.directory, "run_step", lambda: _run_step(args)),
         get_info=_get_info,
         get_home=_get_home,
     )
@@ -732,6 +732,7 @@ def _run_flow(args: argparse.Namespace) -> CliResult:
                 "valid_steps": step_names,
             },
         )
+    engine.clear_stale_ongoing_states()
     if args.rerun:
         engine.clear_states()
         _clear_frontend_step_details(engine)
@@ -851,6 +852,7 @@ def _run_step(args: argparse.Namespace) -> CliResult:
         directory=workspace["directory"],
         json_output=json_output,
     )
+    engine.clear_stale_ongoing_states()
     _refresh_prepare_if_stale(workspace, engine, step, observer=observer)
     force_rerun = _prepare_step_run(workspace, step, args)
 
@@ -1151,6 +1153,7 @@ def _sync_config_payload(payload: dict[str, Any]) -> CliResult:
 def _reset_flow_payload(payload: dict[str, Any]) -> CliResult:
     directory = _optional_text(payload.get("directory"))
     workspace, engine = _load_runtime(directory, cmd="reset_flow")
+    engine.clear_stale_ongoing_states()
     engine.clear_states()
     _clear_frontend_step_details(engine)
     return CliResult(

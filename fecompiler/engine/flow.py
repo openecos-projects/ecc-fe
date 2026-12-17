@@ -12,6 +12,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 from fecompiler.allflow.profile import flow_steps
+from fecompiler.tools.common.process import stop_step_sessions
 from fecompiler.tools.common.tool_config import tool_config
 from fecompiler.allflow.steps import step_directory_name
 from fecompiler.analysis import (
@@ -117,17 +118,23 @@ class EngineFlow:
         for step in self.flow.get("steps", []):
             if step.get("state") != StateEnum.Ongoing.value:
                 continue
-            step["state"] = StateEnum.Incomplete.value
-            step["runtime"] = step.get("runtime") or ""
-            step["peak memory (mb)"] = step.get("peak memory (mb)", 0)
-            info = step.get("info")
-            if isinstance(info, dict):
-                info.pop("runtime_operation", None)
-            clear_step_qor(self._step_directory(step))
+            self.recover_interrupted_step(step)
             changed = True
         if changed:
             self.save()
         return changed
+
+    def recover_interrupted_step(self, step: dict[str, Any]) -> None:
+        """Recover one stale step after the caller has excluded live owners."""
+        directory = self._step_directory(step)
+        stop_step_sessions(directory)
+        step["state"] = StateEnum.Incomplete.value
+        step["runtime"] = step.get("runtime") or ""
+        step.setdefault("peak memory (mb)", 0)
+        info = step.get("info")
+        if isinstance(info, dict):
+            info.pop("runtime_operation", None)
+        clear_step_qor(directory)
 
     def get_step(self, name: str, tool: str) -> dict[str, Any] | None:
         for step in self.flow.get("steps", []):
