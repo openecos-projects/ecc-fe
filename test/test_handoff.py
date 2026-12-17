@@ -216,6 +216,7 @@ def test_bundle_replaces_a_previous_bundle(project, rtl, tmp_path, capsys) -> No
     ({"testbench_coverage_plan": "plan.json"}, "unavailable"),
     ({"testbench_reference": "adder"}, "unavailable"),
     ({"testbench_expected": "trace.json"}, "unavailable"),
+    ({"testbench_gate": True}, "unavailable"),
 ])
 def test_incomplete_rtl_evidence_blocks_handoff(project, capsys, settings, reason):
     path = project / "runs" / "default" / "home" / "parameters.json"

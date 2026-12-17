@@ -1296,6 +1296,14 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
     relevant = _doctor_requirements(command_input.step, steps)
     if command_input.step == "sim" and rtl.get("testbench_stimulus") in ("auto", "fifo"):
         relevant = _doctor_requirements("elab") + relevant
+    gate = (command_input.step in (None, "", "sim")
+            and str(rtl.get("testbench_gate", "")).lower() in {"true", "1", "yes", "on"})
+    if gate:
+        relevant = tuple(item for item in relevant if item[0] not in {"yosys", "iverilog", "vvp"}) + (
+            ("yosys", "Yosys", ("yosys",), True),
+            ("iverilog", "Icarus Verilog", ("iverilog",), True),
+            ("vvp", "Icarus Verilog runtime", ("vvp",), True),
+        )
     if rtl:
         relevant = tuple(item for item in relevant if item[0] != "riscv")
     if rtl.get("testbench_suite") and command_input.step in (None, "", "sim"):
@@ -1342,7 +1350,7 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         if not any(check[0] == "make" for check in relevant):
             relevant += (("make", "Make", ("make",), True),)
     for check_id, label, candidates, required in relevant:
-        if (library or equivalence or timing or power) and check_id == "yosys":
+        if (library or equivalence or timing or power or gate) and check_id == "yosys":
             from fecompiler.tools.review.yosys_env import _resolve_yosys
 
             required = True

@@ -206,6 +206,10 @@ PARAMETERS = (
         choices=("off", "adder", "fifo", "trace"),
     ),
     ParameterSchema(
+        "testbench.gate", "testbench_gate", "boolean", False, "sim",
+        "Compare the generated stimulus trace against a synthesized zero-delay Yosys netlist.",
+    ),
+    ParameterSchema(
         "testbench.expected", "testbench_expected", "string", "", "sim",
         "Independent JSON expectations for testbench.reference=trace.",
     ),

@@ -61,6 +61,9 @@ class StepDefinition:
         """Track optional tools only for steps configured to use them."""
         if self.name == "sim" and settings.get("testbench_suite:tools"):
             return tuple(settings["testbench_suite:tools"])
+        if (self.name == "sim" and
+                str(settings.get("testbench_gate", "")).lower() in {"true", "1", "yes", "on"}):
+            return ("slang", "yosys", "iverilog", "vvp", *self.executables)
         if self.name == "sim" and settings.get("testbench_stimulus") in ("auto", "fifo"):
             return ("slang", *self.executables)
         if self.name == "review":

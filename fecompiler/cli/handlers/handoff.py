@@ -78,6 +78,18 @@ def _reference_passed(case: object, model: str) -> bool:
             and result["compared"] > 0 and result.get("mismatches") == 0)
 
 
+def _gate_passed(case: object) -> bool:
+    if not isinstance(case, dict) or case.get("ok") is not True:
+        return False
+    evidence = case.get("gate_equivalence")
+    return (isinstance(evidence, dict) and evidence.get("status") == "passed"
+            and type(evidence.get("samples_rtl")) is int
+            and evidence["samples_rtl"] > 0
+            and all(type(evidence.get(key)) is int and evidence[key] == evidence["samples_rtl"]
+                    for key in ("samples_gate", "compared", "expected_samples"))
+            and evidence.get("first_difference") is None)
+
+
 def handoff(command_input: CommandInput, context: CommandContext) -> CommandResult:
     assert isinstance(command_input, HandoffInput)
     try:
@@ -116,9 +128,10 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
     selected = rtl and str(parameters.get("testbench_case") or "").strip()
     strict = str(parameters.get("testbench_strict")).lower() in {"true", "1"}
     reference = parameters.get("testbench_reference") or "off"
+    gate = str(parameters.get("testbench_gate") or "").lower() in {"true", "1", "yes", "on"}
     check_report = rtl and not blockers and (
         strict or parameters.get("testbench_required") or parameters.get("testbench_coverage_plan")
-        or reference != "off" or parameters.get("testbench_expected")
+        or reference != "off" or parameters.get("testbench_expected") or gate
     )
     if selected:
         blockers.append({"step": "sim", "reason": "diagnostic testbench.case selection, run the full suite"})
@@ -133,6 +146,10 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
                 if (reference == "off" or not isinstance(evidence, list) or not evidence
                         or not all(_reference_passed(case, reference) for case in evidence)):
                     blockers.append({"step": "sim", "reason": "required reference comparison incomplete"})
+            if gate:
+                evidence = read_json_object(report / "cases.json").get("cases")
+                if not isinstance(evidence, list) or not evidence or not all(_gate_passed(case) for case in evidence):
+                    blockers.append({"step": "sim", "reason": "required RTL-to-gate comparison incomplete"})
         except (OSError, ValueError, TypeError):
             blockers.append({"step": "sim", "reason": "verification results unavailable"})
     partial = None if blockers else _partial_suite_blocker(parameters, steps)

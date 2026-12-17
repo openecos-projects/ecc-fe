@@ -302,10 +302,21 @@ class TestbenchSimStep(BaseStep):
         data: list[Path] = []
         sources: set[str] = set()
         mode = config_text(workspace, "testbench_stimulus", "off")
+        gate_enabled = config_text(workspace, "testbench_gate").lower() in {"true", "1", "yes", "on"}
         reference = config_text(workspace, "testbench_reference", "off")
         expected = config_text(workspace, "testbench_expected")
         generated = None
         rounds = 1
+        if gate_enabled and mode == "off":
+            case = _settings_failure(
+                "testbench.gate", report_dir / "log.txt",
+                ValueError("testbench.gate requires testbench.stimulus=auto or fifo"),
+            )
+            update_substep_ok(step, SimSubFlowEnum.compile.value, False, info={"error": case["failure"]["message"]})
+            self._report(step, {
+                "schema_version": 1, "kind": REPORT_KIND, "suite": REPORT_KIND, "cases": [case],
+            }, "")
+            return
         if (mode != "off" or config_text(workspace, "testbench_rounds", "1") != "1"
                 or reference != "off" or expected):
             setting = "testbench.stimulus"
@@ -370,6 +381,8 @@ class TestbenchSimStep(BaseStep):
                     })
                     settings["stimulus"] = generated
                     settings["expectations"] = expectations
+                    settings["gate"] = gate_enabled
+                    settings["gate_workspace"] = workspace
                     settings["coverage"] |= rounds > 1
                 else:
                     settings = _case_settings(workspace, entry) if suite_path else testbench_settings(workspace)
@@ -800,6 +813,20 @@ class TestbenchSimStep(BaseStep):
             except (OSError, ValueError) as error:
                 if failure is None:
                     failure = {"kind": "stimulus_incomplete", "message": str(error)}
+            if settings.get("gate") and failure is None:
+                from fecompiler.tools.verilator.gate import compare
+
+                gate_result = compare(settings["gate_workspace"], info)
+                case["gate_equivalence"] = gate_result
+                if gate_result["status"] != "passed":
+                    difference = gate_result.get("first_difference") or {}
+                    failure = {
+                        "kind": "gate_equivalence",
+                        "message": gate_result.get("reason") or (
+                            f"RTL and zero-delay netlist differ at sample "
+                            f"{difference.get('sample')}, signal {difference.get('signal')}"
+                        ),
+                    }
         if launch_error:
             failure = {"kind": "tool_error", "message": launch_error}
         # Say how the run was judged where the run output and `log` show it.
@@ -811,6 +838,9 @@ class TestbenchSimStep(BaseStep):
                 verdict += f"Reference {info['reference']} matched {info['scoreboard']['compared']} events."
             else:
                 verdict += "No reference comparison performed."
+            if "gate_equivalence" in case:
+                verdict += (f" RTL and zero-delay netlist matched "
+                            f"{case['gate_equivalence']['compared']} samples.")
         elif "four_state" not in settings and settings["pass_pattern"] is None and settings["fail_pattern"] is None:
             verdict = (
                 "simulation passed on its exit status alone; set testbench.pass_pattern "
@@ -840,6 +870,7 @@ class TestbenchSimStep(BaseStep):
             "exit_status",
             *(["stimulus_trace"] if "stimulus" in settings else []),
             *(["reference"] if "scoreboard" in case.get("stimulus", {}) else []),
+            *(["gate_equivalence"] if "gate_equivalence" in case else []),
             *(["four_state"] if "four_state" in settings else []),
             *(name for name in ("pass_pattern", "fail_pattern") if settings[name] is not None),
         ]

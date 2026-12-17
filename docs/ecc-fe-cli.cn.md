@@ -243,6 +243,18 @@ ecc-fe run --project add --run-id external --set testbench.stimulus=auto --set t
 
 `scoreboard.first_difference` 记录从 0 开始的采样号、事件号、信号、预期和实际值。若仿真结束仍缺事件，采样号为末行序号加一。多轮内置模型每轮重新初始化，逐轮结果见 `feedback.rounds`。外部文件内容摘要为 `expected_sha256`，修改文件会使旧仿真结果过期。重放前需保留原文件。
 
+### RTL 与通用门级网表对照
+
+`testbench.gate=true` 可选地用 Yosys 对当前 RTL 做不依赖工艺库的通用综合，再让 Icarus Verilog 分别运行原 RTL 和综合网表。两次运行使用同一份自动生成的 testbench 与向量，逐样本比较所有输出。它要求 `testbench.stimulus=auto` 或 `fifo`，并且需要 Yosys、Icarus Verilog 和 VVP。未配置此项时，既有仿真流程不变。
+
+```bash
+ecc-fe run --project add --run-id gate --set testbench.stimulus=auto --set testbench.gate=true --json
+```
+
+检查 `sim` 用例中的 `gate_equivalence.status`、`compared` 和 `first_difference`。通过表示本轮样本在 RTL 与零延迟网表上逐项一致，不代表设计满足规格，也不覆盖标准单元延时、SDF 反标或芯片工艺。综合失败、工具缺失、样本不完整和任一输出差异都会令该仿真失败。启用后，交接也要求本轮门级对照通过。逐轮对照记录和重放命令保存在 `feedback.json`，重放保留门级开关。
+
+门级对照以二进制逐位保留 X 与 Z，双方相同的未知值仍可能意味着未初始化，不能据此确认复位完整。`testbench.reference` 可同时启用，用独立规则补充规格验证。
+
 ### 用覆盖率反馈补测和重放
 
 接着上面的加法器工程，在同一目录运行以下命令。第一条最多运行 5 轮，第二条检查合并后仍未命中的覆盖点。

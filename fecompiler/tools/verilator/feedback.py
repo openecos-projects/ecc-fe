@@ -105,6 +105,7 @@ class Feedback:
         config = {
             "testbench.stimulus": "fifo" if info["strategy"] == "fifo" else "auto",
             "testbench.reference": info.get("reference", "off"),
+            "testbench.gate": str(settings.get("gate", False)).lower(),
             "testbench.expected": config_text(workspace, "testbench_expected"),
             "testbench.seed": info["seed"], "testbench.samples": info["budget"],
             "testbench.rounds": limit, "testbench.fifo_depth": info["fifo_depth"],
@@ -130,6 +131,8 @@ class Feedback:
             row["vectors_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
         row.update(new_points=None, log=case["log"])
         row["reference_check"] = info.get("reference_check", "not_performed")
+        if "gate_equivalence" in case:
+            row["gate_equivalence"] = case["gate_equivalence"]
         self.summary["reference_check"] = row["reference_check"]
         for key in ("scoreboard", "expected_sha256"):
             if key in info:

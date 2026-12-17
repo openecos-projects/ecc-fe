@@ -102,6 +102,7 @@ jobs:
             test/test_handoff.py \
             test/test_program_name.py \
             test/test_testbench_sim.py \
+            test/test_gate_sim.py \
             test/test_scoring_rules.py \
             test/test_flow_document.py \
             test/test_sim_run_settings.py \

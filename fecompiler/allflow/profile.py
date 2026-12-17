@@ -85,6 +85,7 @@ def has_testbench(parameters: Mapping[str, object]) -> bool:
     """Whether an RTL design requests a user-supplied or generated testbench."""
     if (str(parameters.get("testbench_stimulus") or "off") != "off"
             or str(parameters.get("testbench_reference") or "off") != "off"
+            or str(parameters.get("testbench_gate") or "").lower() in {"true", "1", "yes", "on"}
             or parameters.get("testbench_expected")
             or str(parameters.get("testbench_rounds", 1)) != "1"):
         return True
