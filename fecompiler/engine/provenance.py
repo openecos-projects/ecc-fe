@@ -62,6 +62,10 @@ def build_step_provenance(
         "source": source,
         "upstream": upstream_identity,
     }
+    if step_name == "sim" and workspace.get("sim_run_args"):
+        models = difftest_inputs(workspace)
+        if models:
+            inputs["difftest_inputs"] = models
     record = {
         "schema_version": _SCHEMA_VERSION,
         "step": step_name,
@@ -85,10 +89,8 @@ def build_step_provenance(
     # signature comparable with runs recorded before coverage source tracking.
     if step_name == "sim" and (configuration.get("testbench_coverage") or configuration.get("sim_coverage")):
         record["coverage_sources"] = coverage_sources(workspace)
-    if step_name == "sim" and workspace.get("sim_run_args"):
-        models = difftest_inputs(workspace)
-        if models:
-            record["difftest_inputs"] = models
+    if "difftest_inputs" in inputs:
+        record["difftest_inputs"] = inputs["difftest_inputs"]
     return record
 
 
@@ -97,17 +99,22 @@ def difftest_inputs(workspace: dict[str, Any]) -> dict[str, Any]:
     from fecompiler.tools.verilator.sim_settings import _option_value, _sim_run_args, sim_cpp_sources
 
     args = _sim_run_args(workspace)
-    if "--diff" not in args or any(a.startswith("-r") for a in args):
+    if "--diff" not in args:
         return {}
     if sum(a == "--ref" or a.startswith("--ref=") for a in args) != 1:
         return {}
     reference = Path(_option_value(args, "--ref"))
     if not reference.is_absolute():
         return {}
-    return {
+    from fecompiler.tools.verilator.riscv import SPIKE_SHA256
+
+    inputs = {
         "reference_sha256": _file_sha256(reference),
         "harness_sha256": {name: _file_sha256(Path(name)) for name in sim_cpp_sources(workspace)},
     }
+    if inputs["reference_sha256"] != SPIKE_SHA256:
+        inputs["reference_manifest_sha256"] = _file_sha256(Path(f"{reference.resolve()}.json"))
+    return inputs
 
 
 def output_fingerprint(paths: list[str]) -> str:

@@ -1055,7 +1055,8 @@ def _build_frontend_sim_payload(step: Any) -> dict[str, Any]:
     history = history_data.get("runs", []) if isinstance(history_data, dict) else []
     return {
         "cases": cases,
-        **{key: data[key] for key in ("verification", "functional") if isinstance(data, dict) and key in data},
+        **{key: data[key] for key in ("verification", "functional", "reference", "preflight_error")
+           if isinstance(data, dict) and key in data},
         "regression": data.get("regression", {}) if isinstance(data, dict) and isinstance(data.get("regression"), dict) else {},
         "history": history if isinstance(history, list) else [],
         "run_id": str(data.get("run_id", "")) if isinstance(data, dict) else "",

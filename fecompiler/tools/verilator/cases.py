@@ -211,13 +211,15 @@ def _sim_case_metrics(
             first_mismatch.update(detail.groupdict(), seq=int(detail["seq"]), rd=int(detail["rd"]))
 
     commit_info = {}
+    if "[soc-sim][difftest] register round trip passed" in output:
+        commit_info["register_round_trip"] = True
     source = _DIFFTEST_SOURCE_RE.search(output)
     if source:
-        commit_info = {
+        commit_info.update({
             "source": source[1],
             "checked": ["pc", "next_pc", "gpr"],
             "unchecked": ["insn", "memory", "trap", "interrupt", "csr"],
-        }
+        })
         if difftest_pass_counts:
             commit_info["skipped"] = {k: int(v) for k, v in _DIFFTEST_SKIP_RE.findall(output)}
 
@@ -244,6 +246,8 @@ def _first_sim_error(output: str) -> str:
     markers = (
         "mismatch",
         "difftest] incomplete",
+        "difftest] fatal",
+        "difftest] missing symbol",
         "HIT BAD TRAP",
         "timeout after",
         "image not found",

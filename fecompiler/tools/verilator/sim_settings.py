@@ -104,7 +104,17 @@ def _sim_run_args(workspace: dict[str, Any]) -> list[str]:
     args = [str(arg) for arg in workspace.get("sim_run_args", []) or []]
     if not _sim_difftest_supported(workspace):
         return _strip_difftest_args(args)
-    return args
+    result = []
+    for arg in args:
+        if arg == "-d":
+            result.append("--diff")
+        elif arg == "-r":
+            result.append("--ref")
+        elif arg.startswith("-r"):
+            result.append("--ref=" + arg[2:])
+        else:
+            result.append(arg)
+    return result
 
 
 def _strip_difftest_args(args: list[str]) -> list[str]:

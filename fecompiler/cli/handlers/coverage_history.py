@@ -105,6 +105,7 @@ def _difftest_evidence(cases: dict, workspace: dict, provenance: dict) -> dict:
         commits, compared = diff.get("commits"), diff.get("compared")
         if (
             diff.get("status") != "passed" or diff.get("first_mismatch") is not None
+            or diff.get("register_round_trip") is not True
             or type(commits) is not int or type(compared) is not int or not 0 < compared <= commits
         ):
             raise ValueError(f"{name}: difftest incomplete or inconsistent")
@@ -125,7 +126,13 @@ def _difftest_evidence(cases: dict, workspace: dict, provenance: dict) -> dict:
         raise ValueError("difftest needs an explicit absolute --ref and readable harness sources")
     if provenance.get("difftest_inputs") != inputs:
         raise ValueError("difftest reference or harness changed or lacks hashes, rerun simulation")
-    return {**totals, "skipped": dict(skipped_totals), **inputs}
+    from fecompiler.tools.verilator.riscv import reference_contract
+    from fecompiler.tools.verilator.sim_settings import _sim_run_args
+
+    reference = reference_contract(workspace, _sim_run_args(workspace))
+    if cases.get("reference") != reference:
+        raise ValueError("difftest reference contract changed or missing, rerun simulation")
+    return {**totals, "skipped": dict(skipped_totals), "reference": reference, **inputs}
 
 
 def _check_cases(cases: dict, policy: dict, workspace: dict, provenance: dict) -> dict:

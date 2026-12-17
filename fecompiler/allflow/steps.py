@@ -200,6 +200,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/verilator/sim.py",
             "tools/verilator/runner.py",
             "tools/verilator/sim_settings.py",
+            "tools/verilator/riscv.py",
             "catalog/capabilities.py",
             "catalog/registry.py",
             "catalog/compatibility.py",

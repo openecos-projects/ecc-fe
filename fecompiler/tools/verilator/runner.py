@@ -67,6 +67,7 @@ from fecompiler.tools.verilator.regression import (
     _simulation_history,
     _simulation_regression,
 )
+from fecompiler.tools.verilator.riscv import reference_contract
 from fecompiler.tools.verilator.sim_settings import (
     _arg_present,
     _bool_workspace_value,
@@ -107,8 +108,21 @@ class VerilatorSimStep(BaseStep):
     def run(self, step: WorkspaceStep, workspace: dict[str, Any]) -> None:
         init_sim_subflow(step)
         self._clear_previous_run_outputs(step)
+        try:
+            reference = reference_contract(workspace, _sim_run_args(workspace))
+        except (OSError, ValueError) as error:
+            message = f"CPU simulation preflight failed: {error}"
+            for directory in (step.log["dir"], step.report["dir"]):
+                (Path(directory) / "log.txt").write_text(message + "\n", encoding="utf-8")
+            json_write(Path(step.report["dir"]) / "cases.json", {
+                "schema_version": 1, "suite": _sim_suite_name(workspace),
+                "run_id": "", "cases": [], "preflight_error": str(error),
+            })
+            update_substep_ok(step, SimSubFlowEnum.compile.value, False, info={"error": message})
+            self._write_report(step)
+            return
         compiled = self._run_compile(step, workspace)
-        self._run_simulate(step, workspace, compiled)
+        self._run_simulate(step, workspace, compiled, reference)
         self._write_report(step)
 
     def check_result(self, step: WorkspaceStep) -> bool:
@@ -260,7 +274,7 @@ class VerilatorSimStep(BaseStep):
         return cases if isinstance(cases, list) else []
 
     def _run_simulate(self, step: WorkspaceStep, workspace: dict[str, Any],
-                      compiled: bool) -> None:
+                      compiled: bool, reference: dict[str, str]) -> None:
         sim_bin = Path(step.output["dir"]) / f"{workspace['design']}_sim"
         sim_log = Path(step.report["dir"]) / "log.txt"
         build_log = Path(step.report["dir"]) / "build_programs.log.txt"
@@ -387,6 +401,11 @@ class VerilatorSimStep(BaseStep):
             ):
                 case_ok = False
             metrics = _sim_case_metrics(run_args, rc, output, case_ok)
+            if reference and case_ok and not metrics["difftest"].get("register_round_trip"):
+                output += "\nFAILED: missing reference ABI check, update the SoC driver\n"
+                case_ok = False
+                metrics["difftest"]["status"] = "incomplete"
+                metrics["termination"] = "difftest_incomplete"
             if trace_commits and trace.is_file():
                 metrics["difftest"]["trace"] = str(trace)
             if metrics["difftest"]["status"] == "disabled":
@@ -465,6 +484,8 @@ class VerilatorSimStep(BaseStep):
             "cases": cases_report,
             "regression": regression,
         }
+        if reference:
+            cases_payload["reference"] = reference
         report_dir = Path(step.report["dir"])
         if collect_coverage:
             ownership = rtl_ownership_map(workspace)

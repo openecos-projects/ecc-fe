@@ -16,6 +16,7 @@ from fecompiler.engine.provenance import build_step_provenance, difftest_inputs
 from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.fe.builder import build_step, build_step_space
 from fecompiler.tools.verilator import coverage, feedback, functional, testbench
+from fecompiler.tools.verilator.riscv import REFERENCE_ABI
 from fecompiler.tools.verilator.sim import SimStep
 
 
@@ -953,15 +954,19 @@ def cpu_evidence(tmp_path):
     model = tmp_path / "reference.so"
     driver = tmp_path / "dpi_mem.cpp"
     model.write_bytes(b"reference")
+    reference = {"sha256": hashlib.sha256(model.read_bytes()).hexdigest(), "abi": REFERENCE_ABI,
+                 "isa": "rv32im_zicsr"}
+    Path(f"{model}.json").write_text(json.dumps(reference))
     driver.write_bytes(b"harness")
     workspace = {
         "sim_build_all_programs": True, "sim_cpp_sources": [str(driver)],
         "sim_run_args": ["--diff", "--ref", str(model)],
     }
     policy = {"require_difftest": True, "required_cases": ["add.soc", "bit.soc"]}
-    report = {"suite": "cpu_tests", "cases": [
+    report = {"suite": "cpu_tests", "reference": {**reference, "march": "rv32im_zicsr", "mabi": "ilp32"}, "cases": [
         {"name": name, "ok": True, "metrics": {"difftest": dict(
             enabled=True, status="passed", commits=20, compared=18, skipped={"boot": 2}, first_mismatch=None,
+            register_round_trip=True,
         )}} for name in policy["required_cases"]
     ]}
     return report, policy, workspace, {"difftest_inputs": difftest_inputs(workspace)}
@@ -969,6 +974,7 @@ def cpu_evidence(tmp_path):
 
 @pytest.mark.parametrize("bad", [
     {"enabled": False}, {"status": "disabled"}, {"status": "mismatch"},
+    {"register_round_trip": False}, {"register_round_trip": 1},
     {"first_mismatch": {"pc": "0x80000004"}}, {"compared": 0}, {"compared": True},
     {"compared": 21}, {"commits": "20"}, {"commits": None}, {"compared": -1},
     {"skipped": {}}, {"skipped": {"adapter": 2}}, {"skipped": {"boot": 1}},
@@ -993,7 +999,8 @@ def test_cpu_handoff_explains_unavailable_adapter(cpu_evidence):
 def test_cpu_handoff_records_counts_and_rejects_missing_evidence(cpu_evidence):
     report, policy, workspace, provenance = cpu_evidence
     assert _check_cases(*cpu_evidence)["difftest"] == {
-        "cases": 2, "commits": 40, "compared": 36, "skipped": {"boot": 4}, **provenance["difftest_inputs"],
+        "cases": 2, "commits": 40, "compared": 36, "skipped": {"boot": 4},
+        "reference": report["reference"], **provenance["difftest_inputs"],
     }
     with pytest.raises(ValueError, match="lacks hashes"):
         _check_cases(report, policy, workspace, {})
@@ -1013,6 +1020,16 @@ def test_cpu_handoff_rechecks_inputs(cpu_evidence, tmp_path, file):
         _check_cases(*cpu_evidence)
     path.unlink()
     with pytest.raises(ValueError, match="readable"):
+        _check_cases(*cpu_evidence)
+
+
+def test_cpu_handoff_rejects_unverified_reference(cpu_evidence, tmp_path):
+    report, policy, workspace, provenance = cpu_evidence
+    report.pop("reference")
+    with pytest.raises(ValueError, match="reference contract"):
+        _check_cases(*cpu_evidence)
+    (tmp_path / "reference.so.json").write_text("{}")
+    with pytest.raises(ValueError, match="changed"):
         _check_cases(*cpu_evidence)
 
 

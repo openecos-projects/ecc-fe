@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 from pathlib import Path
 
 import pytest
 
 from fecompiler.engine.provenance import build_step_provenance
+from fecompiler.tools.fe.builder import build_step, build_step_space
 from fecompiler.tools.verilator import cases as verilator_cases
 from fecompiler.tools.verilator import parallel as verilator_parallel
 from fecompiler.tools.verilator import regression as verilator_regression
+from fecompiler.tools.verilator.riscv import REFERENCE_ABI, reference_contract
+from fecompiler.tools.verilator.runner import VerilatorSimStep
+from fecompiler.tools.verilator.sim_settings import _sim_run_args
 
 
 def _wave(tmp_path: Path, args: list[str], *, name: str = "add.soc", dump: bool = True):
@@ -109,3 +115,55 @@ def test_how_the_step_runs_is_not_part_of_its_signature(tmp_path) -> None:
     # Whether waveforms exist is part of what the step produces.
     assert _signature(tmp_path, sim_dump_waveform=False) != baseline
     assert _signature(tmp_path, sim_commit_trace=True) != baseline
+
+
+@pytest.fixture
+def model(tmp_path):
+    library = tmp_path / "spike.so"
+    library.write_bytes(b"test metadata only")
+    data = {"sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+            "isa": "rv32im_zicsr", "abi": REFERENCE_ABI}
+    Path(f"{library}.json").write_text(json.dumps(data))
+    return library
+
+
+@pytest.mark.parametrize("params,reason", [
+    ({"sim_compile_march": "rv64im"}, "RV32I"),
+    ({"sim_compile_march": "rv32imm"}, "duplicate"),
+    ({"sim_compile_march": "rv32imc_zicsr"}, "lacks c"),
+    ({"sim_compile_march": "rv32i_zbc"}, "lacks zbc"),
+    ({"sim_compile_mabi": "ilp32e"}, "requires ilp32"),
+    ({"sim_compile_extra_cflags": ["-march=rv64im"]}, "extra target flags"),
+])
+def test_reference_preflight_blocks_compilation(tmp_path, model, params, reason, monkeypatch):
+    ws = {"directory": str(tmp_path), "design": "cpu", "sim_run_args": ["-d", f"-r{model}"], **params}
+    step = build_step(workspace=ws, step_name="sim", tool="verilator")
+    build_step_space(step)
+    runner = VerilatorSimStep()
+    monkeypatch.setattr(runner, "_run_compile", lambda *_: pytest.fail("compiled invalid configuration"))
+    runner.run(step, ws)
+    report = json.loads((Path(step.report["dir"]) / "cases.json").read_text())
+    assert reason in report["preflight_error"] and not report["cases"]
+    assert not runner.check_result(step)
+
+
+def test_reference_requires_exactly_one_matching_library(tmp_path, model):
+    args = ["--diff", f"--ref={model}"]
+    ws = {"sim_compile_march": "rv32i_zicsr", "sim_run_args": args}
+    assert reference_contract(ws, args)["isa"] == "rv32im_zicsr"
+    assert reference_contract(ws, []) == {}
+    assert _sim_run_args({**ws, "cpu_supports_difftest": False}) == []
+    for invalid in (["--diff"], [*args, "--ref", str(model)]):
+        with pytest.raises(ValueError, match="exactly one"):
+            reference_contract(ws, invalid)
+    with pytest.raises(ValueError, match="CPU adapter"):
+        reference_contract({"core_id": "serv"}, args)
+    before = _signature(tmp_path, **ws)
+    sidecar = Path(f"{model}.json")
+    sidecar.write_text(json.dumps({**json.loads(sidecar.read_text()), "abi": "other"}))
+    assert _signature(tmp_path, **ws) != before
+    with pytest.raises(ValueError, match="reference ABI"):
+        reference_contract(ws, args)
+    model.write_bytes(b"other library")
+    with pytest.raises(ValueError, match="sha256"):
+        reference_contract(ws, args)

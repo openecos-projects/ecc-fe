@@ -943,6 +943,26 @@ ecc-fe catalog validate --cpu-filelist examples/ysyx_00000000/filelist.cpu.f \
 `cases[].metrics.difftest`。`status=disabled` 时查看 `reason`，程序自检通过仍可能没有比对。
 `status=passed` 时查看实际比对数 `compared` 和提交总数 `commits`，两者的差额不计入已比对指令。
 
+### 核对差分参考库
+
+差分仿真在编译前核对目标指令集 `sim.compile_march` 和程序调用约定
+`sim.compile_mabi`。当前驱动使用不带版本号的 RV32I 目标和 `ilp32`。
+随附的 Spike 按 SHA-256 识别，支持 `rv32im_zbc_zicsr`。例如要求压缩指令的
+`rv32imc_zicsr` 会在 `cases.json` 的 `preflight_error` 中报告 `lacks c`。
+自定义文件清单只声明 RV32 位宽，需按实际启用的硬件扩展设置编译目标。
+预编译映像按调用者声明的目标检查，工具不会从裸二进制还原指令集。
+
+使用其他可信的本机参考库时，在解析符号链接后的库文件旁放置同名加 `.json` 的文件。
+例如 `model.so.json` 包含三个字段，`sha256` 为 `sha256sum model.so` 输出的摘要，
+`isa` 为该库实际支持的指令集，`abi` 为 `ecos-rv32-gpr32-csr16-pc-v1`。
+这个接口按顺序传递 32 个通用寄存器、16 个控制状态寄存器槽位和程序计数器，每项 32 位。
+声明仅供兼容性检查，加载动态库会执行本机代码，请先确认来源可信。
+
+仿真驱动在执行程序前写入并读回寄存器，检查通用寄存器、程序计数器和
+`mstatus` 槽位，再恢复初始值。检查结果见 `cases[].metrics.difftest.register_round_trip`。
+库和目标信息记录在 `cases.json` 的 `reference` 中。请配套更新运行包和 SoC 驱动。
+未启用差分的程序自检无需参考库。
+
 ### 在 ysyxSoC 上比对两款 CPU
 
 在 ECC-FE 根目录使用包含新驱动的 ysyxSoC、仓库固定的 PicoRV32 和 RV32 Spike 参考库。

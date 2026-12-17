@@ -41,6 +41,7 @@ struct CoreContext {
   uint32_t csr[kCsrNum];
   uint32_t pc;
 };
+static_assert(sizeof(CoreContext) == 196 && offsetof(CoreContext, pc) == 192);
 
 using RefMemcpy = void (*)(unsigned int addr, void *buf, size_t n, bool direction);
 using RefRegcpy = void (*)(void *dut, bool direction);
@@ -366,6 +367,20 @@ void difftest_configure(const Vecos_sim_top *top,
 
   std::fprintf(stderr, "[soc-sim][difftest] ref: %s\n", ref_so_file);
   ref_init(80);
+  // Check the register transfer before executing any payload instructions.
+  // Restore the reset state below so the probe never seeds the comparison.
+  CoreContext probe = g_ref;
+  probe.pc += 4;
+  for (int i = 1; i < kGprNum; ++i) probe.gpr[i] = 0x12340000u + i;
+  CoreContext observed{};
+  g_ref_regcpy(&probe, kDiffTestToRef);
+  g_ref_regcpy(&observed, kDiffTestToDut);
+  if (observed.pc != g_reset_vector + 4 || observed.gpr[0] != 0 ||
+      observed.csr[3] != g_ref.csr[3]) fatal("reference ABI mismatch: pc, x0 or mstatus");
+  for (int i = 1; i < kGprNum; ++i) {
+    if (observed.gpr[i] != 0x12340000u + i) fatal("reference ABI mismatch: GPR round trip");
+  }
+  std::fprintf(stderr, "[soc-sim][difftest] register round trip passed\n");
   if (!g_ref_image.empty()) {
     g_ref_memcpy(g_reset_vector, g_ref_image.data(), g_ref_image.size(), kDiffTestToRef);
   }

@@ -98,7 +98,11 @@ integer counts in `metrics.difftest.skipped`. Only boot code (`boot`) and
 serial output stores (`uart`) are accepted for strict handoff. Rerun an older
 report if any exclusions lack reasons. The CPU driver must receive one absolute `--ref`
 path. The reference and selected C++ sources must match the SHA-256 digests
-recorded before simulation. Rerun older simulations without those digests.
+recorded before simulation. Each case must report `register_round_trip=true` from
+the driver's PC, GPR and mstatus probe. Rerun older simulations without this evidence.
+The `reference` object records the reference `sha256`, `isa`, `abi`, program
+`march` and `mabi`. External reference declarations also bind the sidecar file
+by `reference_manifest_sha256`. Handoff rechecks these inputs.
 The manifest records `cases`, `commits`, `compared`, the aggregated `skipped` counts, `reference_sha256` and
 `harness_sha256` under `flow.handoff_policy.evidence.difftest`. With coverage
 thresholds or merged runs, each entry of `flow.handoff_policy.evidence.trend`
