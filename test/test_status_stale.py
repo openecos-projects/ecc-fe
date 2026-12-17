@@ -9,8 +9,9 @@ import pytest
 
 from fecompiler.cli import main as cli_main
 from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, load_workspace
-from fecompiler.engine.flow import EngineFlow, stale_steps
+from fecompiler.engine.flow import EngineFlow, stale_steps, step_output_fingerprint
 from fecompiler.engine.provenance import build_step_provenance
+from fecompiler.tools.fe.builder import build_step
 
 
 @pytest.fixture
@@ -41,7 +42,8 @@ def _mark_succeeded(directory: Path, count: int) -> None:
     upstream = None
     for step in flow["steps"][:count]:
         provenance = build_step_provenance(workspace, step["name"], step["tool"], upstream)
-        provenance["output_fingerprint"] = "recorded"
+        built = build_step(workspace=workspace, step_name=step["name"], tool=step["tool"])
+        provenance["output_fingerprint"] = step_output_fingerprint(built)
         step["state"] = "Success"
         step["provenance"] = provenance
         upstream = provenance
@@ -67,6 +69,35 @@ def test_up_to_date_results_are_not_stale(workspace_dir, capsys) -> None:
     assert "stale_steps" not in records[0]
     assert "resume_cmd" not in records[0]
     assert all("stale" not in record for record in records[1:])
+
+
+@pytest.mark.parametrize("name,report,expected", [
+    ("sim", "cases.json", ["sim"]),
+    ("sim", "coverage.json", ["sim"]),
+    ("lint", "lint.rpt", ["lint", "sim"]),
+])
+@pytest.mark.parametrize("missing", [False, True])
+def test_changed_outputs_invalidate_only_affected_steps(workspace_dir, capsys, name, report, expected, missing):
+    workspace = load_workspace(str(workspace_dir))
+    step = build_step(workspace=workspace, step_name=name, tool="verilator")
+    path = Path(step.report["dir"]) / report
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+    _mark_succeeded(workspace_dir, 5)
+    if missing:
+        path.unlink()
+    else:
+        path.write_text("[]")
+    stored = _flow_path(workspace_dir).read_bytes()
+
+    _, records = _status(capsys, workspace_dir)
+    assert records[0]["stale_steps"] == expected
+    origin = next(r for r in records if r.get("step") == name)
+    assert "outputs changed" in origin["stale_reason"]
+    assert _flow_path(workspace_dir).read_bytes() == stored
+    engine = EngineFlow(workspace)
+    assert engine.refresh_stale_states()
+    assert [s["name"] for s in engine.flow["steps"] if s["state"] == "Unstart"] == expected
 
 
 def test_changed_rtl_marks_every_finished_step_stale_without_touching_the_run(

@@ -433,7 +433,7 @@ def stale_steps(
     """Find the steps whose recorded result no longer matches the workspace.
 
     Returns ``(step, reason, stale_from)`` in flow order: the first successful
-    step whose inputs, configuration, or tools changed, then every step after
+    step whose inputs, configuration, tools, or outputs changed, then every step after
     it. Nothing is modified, so inspection commands can call this too.
     """
     found: list[tuple[dict[str, Any], str, str]] = []
@@ -470,6 +470,11 @@ def stale_steps(
         if "coverage_sources" in provenance and provenance["coverage_sources"] != expected.get("coverage_sources"):
             stale_from = name
             found.append((step, "RTL or header version differs from simulation", stale_from))
+            continue
+        built = builder.build_step(workspace=workspace, step_name=name, tool=step["tool"])
+        if provenance.get("output_fingerprint") != step_output_fingerprint(built):
+            stale_from = name
+            found.append((step, "step outputs changed or lack hashes", stale_from))
             continue
         upstream = provenance
     return found
