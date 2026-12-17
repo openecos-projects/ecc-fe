@@ -109,18 +109,57 @@ def _width(dtype: dict[str, Any]) -> int | None:
 
 
 def _edge_inputs(members: list[dict[str, Any]]) -> dict[str, set[str]]:
-    """Only direct, named edge controls in top-level procedures are evidence."""
-    edges: dict[str, set[str]] = {}
-    for member in members:
-        if member["kind"] != "ProceduralBlock":
-            continue
-        timing = member["body"].get("timing", {})
-        for event in timing.get("events", [timing]):
-            expr = event.get("expr", {})
-            if event.get("edge") in ("PosEdge", "NegEdge") and expr.get("kind") == "NamedValue":
-                name = expr["symbol"].partition(" ")[2]
-                edges.setdefault(name, set()).add(event["edge"].lower())
-    return edges
+    """Trace direct edge controls through named inputs of elaborated instances."""
+    # Slang can emit an instance body once and reference it by address elsewhere.
+    # Summarize each body by formal port name, then bind each instance separately.
+    bodies: dict[str, dict] = {}
+    summaries: dict[str, dict[str, set[str]]] = {}
+
+    def active(items: list[dict]):
+        for item in items:
+            if item.get("isUninstantiated"):
+                continue
+            if item["kind"] in ("GenerateBlock", "GenerateBlockArray", "InstanceArray"):
+                yield from active(item.get("members", []))
+            else:
+                yield item
+
+    def index(items: list[dict]) -> None:
+        for item in active(items):
+            if item["kind"] == "Instance" and isinstance(item["body"], dict):
+                body = item["body"]
+                bodies[str(body["addr"])] = body
+                index(body.get("members", []))
+
+    def collect(items: list[dict]) -> dict[str, set[str]]:
+        names = {
+            p["internalSymbol"]: p["name"] for p in items
+            if p["kind"] == "Port" and p["direction"] == "In" and p.get("internalSymbol")
+        }
+        edges: dict[str, set[str]] = {}
+        for member in active(items):
+            if member["kind"] == "ProceduralBlock":
+                timing = member["body"].get("timing", {})
+                for event in timing.get("events", [timing]):
+                    expr = event.get("expr", {})
+                    name = names.get(expr.get("symbol"))
+                    if name and expr.get("kind") == "NamedValue" and event.get("edge") in ("PosEdge", "NegEdge"):
+                        edges.setdefault(name, set()).add(event["edge"].lower())
+            elif member["kind"] == "Instance":
+                body = member["body"]
+                key = str(body["addr"]) if isinstance(body, dict) else body.partition(" ")[0]
+                if key not in summaries:
+                    summaries[key] = collect(bodies[key].get("members", []))
+                for connection in member.get("connections", []):
+                    expr = connection.get("expr", {})
+                    name = names.get(expr.get("symbol"))
+                    child = summaries[key].get(connection["port"]["name"])
+                    if child and name and expr.get("kind") == "NamedValue":
+                        edges.setdefault(name, set()).update(child)
+        return edges
+
+    index(members)
+    return collect(members)
 
 
 def _branch_targets(members: list[dict]) -> list[dict]:

@@ -345,7 +345,7 @@ def test_auto_empty_module_has_no_members_in_slang_json(tmp_path, capsys, monkey
     ([_slang_root("counter", _port("clk", dtype={
         "kind": "PackedArrayType", "range": "[1:0]", "elementType": {"kind": "ScalarType"},
     }))], [], "clock_width_unknown"),
-    ([_slang_root("counter", _port("tick"), {
+    ([_slang_root("counter", {**_port("tick"), "internalSymbol": "123 tick"}, {
         "kind": "ProceduralBlock", "body": {"timing": {
             "kind": "SignalEvent", "edge": "PosEdge",
             "expr": {"kind": "NamedValue", "symbol": "123 tick"},

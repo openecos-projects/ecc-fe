@@ -154,8 +154,8 @@ ecc-fe run --project demo
 多个源文件可重复使用 `--rtl`，也可改用 `--filelist ./rtl/design.f`。Slang 按展开阶段的宏（含 `SYNTHESIS`）、头文件搜索目录和库设置解析设计。若源文件里同时有 CPU 核和多个封装，直接用 `--top picorv32` 选核。此时 CPU 走通用 RTL 检查，执行指令测试仍需 CPU 工程和匹配的仿真环境。
 
 - `init --auto` 输出 `rtl_interface` 记录。加 `--json` 可读取顶层、端口方向、位宽和默认值参数。标量、常用整数和紧凑数组（packed array）按展开后的范围计算位宽，无法确定时为 `null`。记录反映本次初始化时的设计，后续参数覆盖或源码修改可能改变接口。
-- 只自动选择唯一顶层。多个入口会列出候选并提示 `--top`。从一位输入的常用时钟名及顶层过程直接引用的边沿信号筛选主时钟，排除复位候选。多个候选或只有非常规边沿信号时，用 `--clock` 指定一位输入。遇到时钟总线或时钟位宽未知时，先用封装模块引出单独的一位时钟。选定主时钟不代表其他时钟域已经验证。
-- `clock_source` 区分显式指定、推断和未检出。顶层和选中的时钟写入工程。未检出时显示 `no_clock_port`，请检查子模块、生成块和内部产生的时钟。`reset_candidates` 仅按名称提示，不推断有效电平或复位时序。
+- 只自动选择唯一顶层。多个入口会列出候选并提示 `--top`。从一位输入的常用时钟名及边沿信号筛选主时钟，排除复位候选。边沿识别会沿直接相连的输入端口进入子模块和已展开的生成块。多个候选或只有非常规边沿信号时，用 `--clock` 指定一位输入。遇到时钟总线或时钟位宽未知时，先用封装模块引出单独的一位时钟。选定主时钟不代表其他时钟域已经验证。
+- `clock_source` 区分显式指定、推断和未检出。顶层和选中的时钟写入工程。未检出时显示 `no_clock_port`，请检查内部连线、时钟门控和内部产生的时钟。`reset_candidates` 仅按名称提示，不推断有效电平或复位时序。
 - 自动识别失败时检查依赖、Slang 诊断和 `ECOS_FE_TIMEOUT_ELAB`。为限制内存占用，Slang 展开后的语法树 JSON 超过 128 MiB 时停止自动识别。可按下文显式指定顶层建工程，后续 elab 仍会检查设计。
 - 可同时传入自带的 `--testbench` 和 `--testbench-top`。仅有 RTL 且未启用自动激励时，`run` 成功表示静态流程通过，尚未仿真或与参考模型比对。
 
@@ -203,7 +203,7 @@ ecc-fe run --project add --run-id probe --set testbench.stimulus=auto --json
 
 - 每次仿真用 Slang 按仿真宏和参数重新展开端口，生成模式的 `design.parameters` 只接受十进制整数。仅支持位宽已知的普通输入、输出端口，总位宽不超过 4096 位。
 - `testbench.samples` 默认 256，范围 1 到 65536。组合输入空间超出预算时先给边界值，再使用 `testbench.seed`（默认 1）生成伪随机输入。组合电路驱动后等待 1 ns 采样，适用于零延时 RTL。
-- 单时钟电路在有效边沿后 1 ns 采样。顶层直接引用唯一边沿时可以自动选取。时钟不明确时在建工程时给 `--clock clk`，已知边沿时可加 `--set testbench.edge=posedge` 或 `negedge`。有复位候选时须显式指定端口和有效电平，如 `--set testbench.reset=rst_n:low` 或 `--set testbench.reset=reset:high`。先复位两个周期，再开始采样。
+- 单时钟电路在有效边沿后 1 ns 采样。顶层或端口直连的子模块使用唯一边沿时可以自动选取。时钟不明确时在建工程时给 `--clock clk`，已知边沿时可加 `--set testbench.edge=posedge` 或 `negedge`。有复位候选时须显式指定端口和有效电平，如 `--set testbench.reset=rst_n:low` 或 `--set testbench.reset=reset:high`。先复位两个周期，再开始采样。
 - 对已知的单时钟 FIFO，用 `--set testbench.stimulus=fifo --set testbench.reset=rst_n:low --set testbench.fifo_depth=4`，深度按设计填写（1 到 4096）。要求端口为输入 `in_data/in_valid/out_ready` 与输出 `out_data/out_valid/in_ready`，数据等宽，控制信号一位。在有效边沿前采样，双方 valid 和 ready 同时为高才传输。接收端暂停时保持待发送数据。随机阶段之外另有定向读写和排空周期，所以总样本数大于随机预算。
 - 普通 `auto` 只按位驱动输入，不推断总线协议、程序或 CPU 指令语义。检查层级内部的时钟、复位和接口约定。多时钟或需要特定外设响应时请自带测试平台。
 

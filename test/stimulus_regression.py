@@ -18,6 +18,18 @@ COUNTER = """module counter(input clk, reset, en, output logic [3:0] q);
 endmodule
 """
 
+HIERARCHY = """module flop(input ck, clear_n, d, output logic q);
+  always_ff @(posedge ck or negedge clear_n)
+    if (!clear_n) q <= 0; else q <= d;
+endmodule
+module pair(input clk, phase, rst_n, d, output q, r);
+  flop a(.ck(clk), .clear_n(rst_n), .d, .q);
+  for (genvar i=0; i<1; i++) begin : g
+    flop b(.ck(phase), .clear_n(rst_n), .d, .q(r));
+  end
+endmodule
+"""
+
 FIFO = """module fifo(input clk, rst_n, input [7:0] in_data, input in_valid, out_ready,
   output in_ready, out_valid, output [7:0] out_data);
   logic [7:0] mem[0:3];
@@ -122,6 +134,18 @@ def main() -> None:
     for r in rows:
         count = (count + r["en"]) % 16
         assert r["q"] == count
+    dual = root / "dual.sv"
+    dual.write_text(HIERARCHY)
+    records = cli("init", str(root / "ambiguous"), "--auto", "--rtl", str(dual), fail="clock")
+    assert records[1]["code"] == "clock_port_ambiguous", records
+    path = str(root / "dual")
+    interface = cli("init", path, "--auto", "--rtl", str(dual), "--clock", "clk")[0]
+    assert interface["clock_candidates"] == ["clk", "phase"]
+    run(path, "dual", "testbench.reset=rst_n:low", "testbench.edge=posedge", fail="Multiple clocks")
+    single = project(root, "single", HIERARCHY.replace("phase, ", "").replace(".ck(phase)", ".ck(clk)"))
+    run(single, "polarity", "testbench.reset=rst_n:high", fail="polarity conflicts")
+    info, rows = run(single, "shared", "testbench.reset=rst_n:low")
+    assert info["edge"] == "posedge" and all(r["q"] == r["r"] == r["d"] for r in rows)
     fifo = project(root, "queue", FIFO)
     run(fifo, "wrong_reset", "testbench.reset=rst_n:high", fail="polarity conflicts")
     run(fifo, "missing_depth", "testbench.reset=rst_n:low", mode="fifo", fail="testbench.fifo_depth")
