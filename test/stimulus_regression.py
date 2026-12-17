@@ -81,7 +81,7 @@ def run(path: str, name: str, *options: str, mode: str = "auto", fail: str = "")
         print(name, "rejected:", fail, flush=True)
         return
     info = records[-2]["stimulus"]
-    assert info["input_check"] == "passed"
+    assert info["input_check"] == ("passed" if info["inputs"] or info.get("reset") else "clock_only")
     assert info["reference_check"] == "not_performed"
     lines = Path(info["trace"]).read_text().splitlines()
     assert len(lines) == info["samples"] == info["expected_samples"]
@@ -135,18 +135,45 @@ def main() -> None:
     for r in rows:
         count = (count + r["en"]) % 16
         assert r["q"] == count
-    dual = root / "dual.sv"
-    dual.write_text(HIERARCHY)
-    records = cli("init", str(root / "ambiguous"), "--auto", "--rtl", str(dual), fail="clock")
-    assert records[1]["code"] == "clock_port_ambiguous", records
-    path = str(root / "dual")
-    interface = cli("init", path, "--auto", "--rtl", str(dual), "--clock", "clk")[0]
-    assert interface["clock_candidates"] == ["clk", "phase"]
-    run(path, "dual", "testbench.reset=rst_n:low", "testbench.edge=posedge", fail="Multiple clocks")
+    tick = project(root, "tick", """module tick(input clk, output logic q);
+  always_ff @(posedge clk) q <= ~q;
+endmodule
+""")
+    info, rows = run(tick, "tick", "testbench.samples=8")
+    assert info["input_check"] == "clock_only" and len(rows) == 8
+    assert all(a["q"] != b["q"] for a, b in zip(rows, rows[1:]))
     single = project(root, "single", HIERARCHY.replace("phase, ", "").replace(".ck(phase)", ".ck(clk)"))
     run(single, "polarity", "testbench.reset=rst_n:high", fail="polarity conflicts")
     info, rows = run(single, "shared", "testbench.reset=rst_n:low")
     assert info["edge"] == "posedge" and all(r["q"] == r["r"] == r["d"] for r in rows)
+    aliased = HIERARCHY.replace("  for (genvar", """  wire tmp = phase;
+  wire hidden;
+  assign hidden = tmp;
+  for (genvar""").replace(".ck(phase)", ".ck(hidden)")
+    for name, source in [("dual", HIERARCHY), ("aliased", aliased)]:
+        rtl = root / f"{name}.sv"
+        rtl.write_text(source)
+        path = str(root / name)
+        records = cli("init", path + "_ambiguous", "--auto", "--rtl", str(rtl), fail="clock")
+        assert records[1]["code"] == "clock_port_ambiguous", records
+        interface = cli("init", path, "--auto", "--rtl", str(rtl), "--clock", "clk")[0]
+        assert interface["clock_candidates"] == ["clk", "phase"]
+        run(path, name, "testbench.reset=rst_n:low", "testbench.edge=posedge", fail="Multiple clocks")
+    inverted = project(root, "inverted", """module inverted(input clk, rst_n, d, output logic q);
+  wire c = ~clk;
+  wire reset;
+  assign reset = !rst_n;
+  always_ff @(posedge c or posedge reset) if (reset) q <= 0; else q <= d;
+endmodule
+""")
+    run(inverted, "wrong", "testbench.reset=rst_n:high", fail="polarity conflicts")
+    info, rows = run(inverted, "auto", "testbench.reset=rst_n:low")
+    assert info["edge"] == "negedge" and all(r["q"] == r["d"] for r in rows)
+    gated = aliased.replace("tmp = phase", "tmp = clk & phase")
+    divided = aliased.replace("tmp = phase", "tmp = q").replace(".d, .q);", ".d(~q), .q);")
+    for name, source in [("gated", gated), ("divided", divided)]:
+        derived = project(root, name, source)
+        run(derived, name, "testbench.reset=rst_n:low", "testbench.edge=posedge", fail="Cannot trace")
     fifo = project(root, "queue", FIFO)
     run(fifo, "wrong_reset", "testbench.reset=rst_n:high", fail="polarity conflicts")
     run(fifo, "missing_depth", "testbench.reset=rst_n:low", mode="fifo", fail="testbench.fifo_depth")

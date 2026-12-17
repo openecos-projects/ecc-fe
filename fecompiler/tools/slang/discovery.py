@@ -108,8 +108,8 @@ def _width(dtype: dict[str, Any]) -> int | None:
     return None
 
 
-def _edge_inputs(members: list[dict[str, Any]]) -> dict[str, set[str]]:
-    """Trace direct edge controls through named inputs of elaborated instances."""
+def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str, set[str]]:
+    """Trace edge controls through scalar connections, aliases and inversions."""
     # Slang can emit an instance body once and reference it by address elsewhere.
     # Summarize each body by formal port name, then bind each instance separately.
     bodies: dict[str, dict] = {}
@@ -135,27 +135,67 @@ def _edge_inputs(members: list[dict[str, Any]]) -> dict[str, set[str]]:
         names = {
             p["internalSymbol"]: p["name"] for p in items
             if p["kind"] == "Port" and p["direction"] == "In" and p.get("internalSymbol")
+            and _width(p["type"]) == 1
         }
+        # Net declarations are continuous connections. A variable initializer
+        # runs only once and must never be treated as a wire alias.
+        drivers: dict[str, dict] = {}
+        for member in active(items):
+            if member["kind"] == "Net" and "initializer" in member:
+                symbol = f"{member['addr']} {member['name']}"
+                source = member["initializer"]
+            elif member["kind"] == "ContinuousAssign":
+                assignment = member["assignment"]
+                if assignment["left"]["kind"] != "NamedValue":
+                    continue
+                symbol = assignment["left"]["symbol"]
+                source = assignment["right"]
+            else:
+                continue
+            drivers[symbol] = source if symbol not in drivers else {}
+
         edges: dict[str, set[str]] = {}
+
+        def bind(expr: dict, polarities: set[str]) -> None:
+            seen = set()
+            origin = expr.get("symbol", "").partition(" ")[2] or expr.get("kind", "unconnected port")
+            while expr:
+                if expr.get("type") and _width(expr["type"]) != 1:
+                    break
+                if expr["kind"] == "UnaryOp" and expr["op"] in ("LogicalNot", "BitwiseNot"):
+                    polarities = {"posedge" if edge == "negedge" else "negedge" for edge in polarities}
+                    expr = expr["operand"]
+                    continue
+                if expr["kind"] != "NamedValue" or expr["symbol"] in seen:
+                    break
+                symbol = expr["symbol"]
+                seen.add(symbol)
+                if symbol in names and symbol not in drivers:
+                    edges.setdefault(names[symbol], set()).update(polarities)
+                    return
+                expr = drivers.get(symbol, {})
+            if simulation:
+                raise DiscoveryError(
+                    "unresolved_edge",
+                    f"Cannot trace clock or reset edge on {origin} to a single input. "
+                    "Supply a testbench for gated, generated or unresolved edges.", "clock",
+                )
+
         for member in active(items):
             if member["kind"] == "ProceduralBlock":
                 timing = member["body"].get("timing", {})
                 for event in timing.get("events", [timing]):
-                    expr = event.get("expr", {})
-                    name = names.get(expr.get("symbol"))
-                    if name and expr.get("kind") == "NamedValue" and event.get("edge") in ("PosEdge", "NegEdge"):
-                        edges.setdefault(name, set()).add(event["edge"].lower())
+                    if event.get("edge") in ("PosEdge", "NegEdge"):
+                        bind(event["expr"], {event["edge"].lower()})
             elif member["kind"] == "Instance":
                 body = member["body"]
                 key = str(body["addr"]) if isinstance(body, dict) else body.partition(" ")[0]
                 if key not in summaries:
                     summaries[key] = collect(bodies[key].get("members", []))
                 for connection in member.get("connections", []):
-                    expr = connection.get("expr", {})
-                    name = names.get(expr.get("symbol"))
                     child = summaries[key].get(connection["port"]["name"])
-                    if child and name and expr.get("kind") == "NamedValue":
-                        edges.setdefault(name, set()).update(child)
+                    if child:
+                        bind(connection.get("expr", {}), child)
         return edges
 
     index(members)
@@ -238,7 +278,7 @@ def _interface(
             "clock",
         )
     resets = [name for name in inputs if _RESET.search(name)]
-    edges = _edge_inputs(members)
+    edges = _edge_inputs(members, simulation=simulation)
     candidates = [
         name for name in inputs
         if name not in resets and (name in edges or _CLOCK.search(name))
