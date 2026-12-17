@@ -35,7 +35,7 @@ from fecompiler.cli.core.records import (
 from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.core.version_info import ecc_fe_version
 from fecompiler.cli.handlers.approvals import check_approvals
-from fecompiler.cli.handlers.coverage_history import check_verification, coverage_history
+from fecompiler.cli.handlers.coverage_history import _passing_cases, check_verification, coverage_history
 from fecompiler.cli.project.config import load_project_config, run_setting_differences
 from fecompiler.cli.project.layout import enclosing_project
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
@@ -75,19 +75,27 @@ def _reference_passed(case: object, model: str) -> bool:
         return False
     result = info.get("scoreboard")
     return (isinstance(result, dict) and type(result.get("compared")) is int
-            and result["compared"] > 0 and result.get("mismatches") == 0)
+            and result["compared"] > 0 and type(result.get("mismatches")) is int
+            and result["mismatches"] == 0)
+
+
+def _stimulus_complete(case: dict[str, Any]) -> bool:
+    info = case.get("stimulus")
+    return (isinstance(info, dict) and type(info.get("samples")) is int
+            and type(info.get("expected_samples")) is int
+            and info["samples"] == info["expected_samples"] > 0)
 
 
 def _gate_passed(case: object) -> bool:
-    if not isinstance(case, dict) or case.get("ok") is not True:
+    if not isinstance(case, dict) or case.get("ok") is not True or not _stimulus_complete(case):
         return False
     evidence = case.get("gate_equivalence")
     return (isinstance(evidence, dict) and evidence.get("status") == "passed"
             and type(evidence.get("samples_rtl")) is int
-            and evidence["samples_rtl"] > 0
+            and evidence["samples_rtl"] == case["stimulus"]["samples"]
             and all(type(evidence.get(key)) is int and evidence[key] == evidence["samples_rtl"]
                     for key in ("samples_gate", "compared", "expected_samples"))
-            and evidence.get("first_difference") is None)
+            and "first_difference" in evidence and evidence["first_difference"] is None)
 
 
 def handoff(command_input: CommandInput, context: CommandContext) -> CommandResult:
@@ -126,32 +134,31 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
     ]
     rtl = parameters.get("frontend_design_kind") == GENERIC_RTL
     selected = rtl and str(parameters.get("testbench_case") or "").strip()
-    strict = str(parameters.get("testbench_strict")).lower() in {"true", "1"}
+    generated = (parameters.get("testbench_stimulus") or "off") != "off"
     reference = parameters.get("testbench_reference") or "off"
     gate = str(parameters.get("testbench_gate") or "").lower() in {"true", "1", "yes", "on"}
-    check_report = rtl and not blockers and (
-        strict or parameters.get("testbench_required") or parameters.get("testbench_coverage_plan")
-        or reference != "off" or parameters.get("testbench_expected") or gate
-    )
+    simulated = any(step["step"] == "sim" for step in steps)
+    check_report = rtl and not blockers and (has_testbench(parameters) or simulated)
     if selected:
         blockers.append({"step": "sim", "reason": "diagnostic testbench.case selection, run the full suite"})
     elif check_report:
         report = step_directory(context.workspace_dir, "sim") / "report"
         try:
-            verdict = read_json_object(report / "sim.rpt")
-            if verdict.get("sim") != "pass" or verdict.get("cases_sha256") != _sha256(report / "cases.json"):
-                blockers.append({"step": "sim", "reason": "verification results changed or incomplete"})
-            elif reference != "off" or parameters.get("testbench_expected"):
-                evidence = read_json_object(report / "cases.json").get("cases")
-                if (reference == "off" or not isinstance(evidence, list) or not evidence
-                        or not all(_reference_passed(case, reference) for case in evidence)):
+            cases = _passing_cases(report, require_testbench=True)["cases"]
+        except (OSError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            blockers.append({"step": "sim", "reason": f"verification results unavailable: {error}"})
+        except ValueError as error:
+            blockers.append({"step": "sim", "reason": str(error)})
+        else:
+            if not simulated:
+                blockers.append({"step": "sim", "reason": "simulation step missing from flow"})
+            if generated and not all(_stimulus_complete(case) for case in cases):
+                blockers.append({"step": "sim", "reason": "stimulus samples incomplete"})
+            if reference != "off" or parameters.get("testbench_expected"):
+                if reference == "off" or not all(_reference_passed(case, reference) for case in cases):
                     blockers.append({"step": "sim", "reason": "required reference comparison incomplete"})
-            if gate:
-                evidence = read_json_object(report / "cases.json").get("cases")
-                if not isinstance(evidence, list) or not evidence or not all(_gate_passed(case) for case in evidence):
-                    blockers.append({"step": "sim", "reason": "required RTL-to-gate comparison incomplete"})
-        except (OSError, ValueError, TypeError):
-            blockers.append({"step": "sim", "reason": "verification results unavailable"})
+            if gate and not all(_gate_passed(case) for case in cases):
+                blockers.append({"step": "sim", "reason": "required RTL-to-gate comparison incomplete"})
     partial = None if blockers else _partial_suite_blocker(parameters, steps)
     if partial is not None:
         blockers.append(partial)
@@ -204,7 +211,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             }
         elif check_report:
             advice["remediation_cmd"] = invoked("ecc-fe run --from sim")
-        return _not_ready(context, destination, blockers, advice, retire=bool(policy))
+        return _not_ready(context, destination, blockers, advice, retire=bool(policy) or check_report)
 
     try:
         design_inputs = _design_inputs(parameters)

@@ -169,11 +169,13 @@ def check_verification(workspace: dict, steps: list[dict], policy: dict) -> dict
     return _check_cases(cases, policy, workspace, provenance)
 
 
-def _passing_cases(report: Path) -> dict:
+def _passing_cases(report: Path, *, require_testbench: bool = False) -> dict:
     data = (report / "cases.json").read_bytes()
     cases = json.loads(data)
     if not isinstance(cases, dict) or not isinstance(cases.get("cases"), list):
         raise ValueError("invalid simulation report")
+    if require_testbench and cases.get("kind") != "testbench":
+        raise ValueError("expected RTL testbench results")
     if not cases["cases"] or not all(
         isinstance(case, dict) and case.get("ok") is True for case in cases["cases"]
     ):

@@ -39,6 +39,7 @@ def test_gate_trace_rejects_non_values(tmp_path, value):
 def test_gate_evidence_must_be_complete_and_successful() -> None:
     case = {
         "ok": True,
+        "stimulus": {"samples": 3, "expected_samples": 3},
         "gate_equivalence": {"status": "passed", "samples_rtl": 3, "samples_gate": 3,
                              "expected_samples": 3, "compared": 3, "first_difference": None},
     }
@@ -49,10 +50,13 @@ def test_gate_evidence_must_be_complete_and_successful() -> None:
         {"ok": True, "gate_equivalence": {"status": "passed", "samples_rtl": 3, "samples_gate": 2}},
         {"ok": True, "gate_equivalence": {"status": "passed", "samples_rtl": True, "samples_gate": True}},
     ):
-        assert not _gate_passed(bad)
+        assert not _gate_passed({**case, **bad})
     for key in ("samples_gate", "compared", "expected_samples", "first_difference"):
         evidence = {**case["gate_equivalence"], key: 1}
-        assert not _gate_passed({"ok": True, "gate_equivalence": evidence})
+        assert not _gate_passed({**case, "gate_equivalence": evidence})
+        del evidence[key]
+        assert not _gate_passed({**case, "gate_equivalence": evidence})
+    assert not _gate_passed({**case, "stimulus": {"samples": 2, "expected_samples": 2}})
 
 
 @pytest.fixture
@@ -105,7 +109,8 @@ def test_comparison_uses_round_vectors_and_elaborated_parameters(comparison):
         assert '"%b"' in (folder / bench).read_text()
     assert "top dut" in (folder / "gate_tb.sv").read_text()
     assert "top #(.W(8)) dut" in (folder / "rtl_tb.sv").read_text()
-    assert _gate_passed({"ok": True, "gate_equivalence": result})
+    assert _gate_passed({"ok": True, "gate_equivalence": result,
+                         "stimulus": {"samples": 1, "expected_samples": 1}})
 
 
 def test_missing_tool_is_incomplete(comparison, monkeypatch):

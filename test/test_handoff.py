@@ -217,6 +217,10 @@ def test_bundle_replaces_a_previous_bundle(project, rtl, tmp_path, capsys) -> No
     ({"testbench_reference": "adder"}, "unavailable"),
     ({"testbench_expected": "trace.json"}, "unavailable"),
     ({"testbench_gate": True}, "unavailable"),
+    ({"testbench_stimulus": "auto"}, "unavailable"),
+    ({"testbench_stimulus": "fifo"}, "unavailable"),
+    ({"testbench_top": "tb"}, "unavailable"),
+    ({"testbench_suite": "suite.json"}, "unavailable"),
 ])
 def test_incomplete_rtl_evidence_blocks_handoff(project, capsys, settings, reason):
     path = project / "runs" / "default" / "home" / "parameters.json"
@@ -230,13 +234,55 @@ def test_incomplete_rtl_evidence_blocks_handoff(project, capsys, settings, reaso
     assert reason in records[0]["blockers"][0]["reason"]
 
 
+def test_handoff_checks_automatic_simulation_evidence(project, capsys):
+    run = project / "runs/default"
+    params = run / "home/parameters.json"
+    params.write_text(json.dumps({**json.loads(params.read_text()), "testbench_stimulus": "auto"}))
+    report = run / "sim_verilator/report"
+    args = ("handoff", "--project", str(project))
+    case = {"ok": True, "stimulus": {"samples": 32, "expected_samples": 32}}
+
+    def save(cases, **extra):
+        data = _write(report / "cases.json", json.dumps({
+            "kind": "testbench", "cases": cases, **extra,
+        })).read_bytes()
+        _write(report / "sim.rpt", json.dumps({
+            "sim": "pass", "cases_sha256": hashlib.sha256(data).hexdigest(),
+        }))
+
+    save([case])
+    assert "step missing" in _call(capsys, *args)[1][0]["blockers"][0]["reason"]
+    flow = run / "home/flow.json"
+    records = json.loads(flow.read_text())
+    records["steps"].append({"name": "sim", "tool": "verilator"})
+    flow.write_text(json.dumps(records))
+    _finish(run)
+    assert _call(capsys, *args)[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    assert manifest.is_file()
+    _write(report / "cases.json", json.dumps({"kind": "testbench", "cases": [case, case]}))
+    assert "changed" in _call(capsys, *args)[1][0]["blockers"][0]["reason"]
+    assert not manifest.exists()
+    for bad in ([], [dict(case, ok=False)], [{"ok": True}],
+                [case, {"ok": True, "stimulus": {"samples": 31, "expected_samples": 32}}]):
+        save(bad)
+        code, records = _call(capsys, *args)
+        assert code == 1 and records[0]["error"] == "handoff_not_ready"
+        assert records[0]["blockers"][0]["step"] == "sim"
+    save([case], verification={"partial": True})
+    assert _call(capsys, *args)[0] == 1
+    save([case], kind="cpu")
+    assert _call(capsys, *args)[0] == 1
+
+
 def test_reference_evidence_requires_matched_nonempty_comparison():
     result = {"compared": 1, "mismatches": 0}
     info = {"reference": "trace", "reference_check": "passed", "scoreboard": result}
     case = {"ok": True, "stimulus": info}
     assert handoff_handler._reference_passed(case, "trace")
     assert not handoff_handler._reference_passed(case, "fifo")
-    for bad in (None, {}, {"compared": 0, "mismatches": 0}, {"compared": 1, "mismatches": 1}):
+    for bad in (None, {}, {"compared": 0, "mismatches": 0}, {"compared": 1, "mismatches": 1},
+                {"compared": 1, "mismatches": False}):
         info["scoreboard"] = bad
         assert not handoff_handler._reference_passed(case, "trace")
 
