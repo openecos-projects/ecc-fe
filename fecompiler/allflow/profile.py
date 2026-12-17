@@ -82,7 +82,12 @@ def flow_steps_for(value: object) -> list[tuple[str, str]]:
 
 
 def has_testbench(parameters: Mapping[str, object]) -> bool:
-    """Whether the parameters of an RTL design name a testbench to simulate."""
+    """Whether an RTL design requests a user-supplied or generated testbench."""
+    if (str(parameters.get("testbench_stimulus") or "off") != "off"
+            or str(parameters.get("testbench_reference") or "off") != "off"
+            or parameters.get("testbench_expected")
+            or str(parameters.get("testbench_rounds", 1)) != "1"):
+        return True
     if str(parameters.get("testbench_strict", "")).lower() in {"true", "1"}:
         return True
     return bool(parameters.get("testbench_required")) or any(

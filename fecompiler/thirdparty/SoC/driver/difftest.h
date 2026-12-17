@@ -12,6 +12,7 @@ void difftest_configure(const Vecos_sim_top *top,
                         uint32_t image_offset,
                         uint32_t reset_vector);
 bool difftest_enabled();
+void difftest_open_trace(const char *path);
 bool difftest_check_complete();
 void difftest_dump_progress();
 

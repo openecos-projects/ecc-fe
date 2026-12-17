@@ -61,6 +61,8 @@ class StepDefinition:
         """Track optional tools only for steps configured to use them."""
         if self.name == "sim" and settings.get("testbench_suite:tools"):
             return tuple(settings["testbench_suite:tools"])
+        if self.name == "sim" and settings.get("testbench_stimulus") in ("auto", "fifo"):
+            return ("slang", *self.executables)
         if self.name == "review":
             disabled = set()
             if not settings.get("review_sdc") or str(settings.get("review_rtl_buddy_cdc", True)).lower() != "true":
@@ -184,7 +186,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "cpu_supports_difftest",
             "soc_supports_difftest",
         ),
-        config_files=("testbench_files", "testbench_suite", "testbench_coverage_plan"),
+        config_files=("testbench_files", "testbench_suite", "testbench_coverage_plan", "testbench_expected"),
         config_files_with_includes=("testbench_files",),
         config_prefixes=("sim_", "testbench_"),
         config_untracked=(
@@ -198,6 +200,10 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/verilator/sim.py",
             "tools/verilator/runner.py",
             "tools/verilator/sim_settings.py",
+            "catalog/capabilities.py",
+            "catalog/registry.py",
+            "catalog/compatibility.py",
+            "catalog/schema.py",
             "tools/verilator/programs.py",
             "tools/verilator/cases.py",
             "tools/verilator/coremark.py",
@@ -206,6 +212,11 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/verilator/build_stamp.py",
             "tools/verilator/program_build.py",
             "tools/verilator/testbench.py",
+            "tools/verilator/stimulus.py",
+            "tools/verilator/scoreboard.py",
+            "tools/verilator/feedback.py",
+            "tools/slang/discovery.py",
+            "tools/slang/runner.py",
             "tools/common/verification_suite.py",
             "tools/verilator/formal.py",
             "tools/verilator/four_state.py",

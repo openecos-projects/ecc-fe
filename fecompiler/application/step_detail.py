@@ -11,7 +11,6 @@ from fecompiler.allflow.profile import GENERIC_RTL, normalize_frontend_design_ki
 from fecompiler.application.sim_config import (
     DEFAULT_FRONTEND_COREMARK_CASES,
     _default_cpu_test_cases,
-    _supports_difftest,
 )
 from fecompiler.application.values import (
     _existing_path_item,
@@ -24,6 +23,7 @@ from fecompiler.application.values import (
     _resolve_optional_path,
     _step_section,
 )
+from fecompiler.catalog.capabilities import difftest_unavailable_reason
 from fecompiler.data.step import StateEnum
 from fecompiler.engine.flow import EngineFlow
 from fecompiler.tools.common.filelist import read_complete_filelist
@@ -808,6 +808,7 @@ def _build_prepare_contracts(workspace: dict[str, Any], report: dict[str, Any]) 
     if normalize_frontend_design_kind(workspace.get("frontend_design_kind")) == GENERIC_RTL:
         return contracts
 
+    reason = difftest_unavailable_reason(workspace)
     contracts.extend([
         {
             "label": "ecos_sim_top",
@@ -816,8 +817,8 @@ def _build_prepare_contracts(workspace: dict[str, Any], report: dict[str, Any]) 
         },
         {
             "label": "Difftest",
-            "status": "OK" if _supports_difftest(workspace) else "Stub",
-            "detail": "Enabled" if _supports_difftest(workspace) else "Using stub or disabled for this CPU/SoC.",
+            "status": "Stub" if reason else "OK",
+            "detail": reason or ("Enabled" if "--diff" in (workspace.get("sim_run_args") or []) else "Available"),
         },
         {
             "label": "Test Suite",

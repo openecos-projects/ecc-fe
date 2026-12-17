@@ -97,6 +97,7 @@ from fecompiler.resources import (
     tool_entry_health,
 )
 from fecompiler.utility.atomic_write import atomic_write_json
+from fecompiler.utility.json import json_read
 from fecompiler.utility.program import invoked, program_name
 from fecompiler.utility.workspace_lock import workspace_lock_owner
 
@@ -808,6 +809,14 @@ def _step_result_records(data: object) -> list[dict[str, object]]:
                 "report": entry.get("report_file"),
             }
         )
+        if entry["step"] == "sim" and entry.get("report_file"):
+            report = json_read(str(entry["report_file"]))
+            if isinstance(report, dict) and isinstance(report.get("formal_results"), dict):
+                records[-1]["formal_results"] = report["formal_results"]
+            if isinstance(report, dict) and isinstance(report.get("stimulus"), dict):
+                records[-1]["stimulus"] = report["stimulus"]
+                if isinstance(report.get("feedback"), dict):
+                    records[-1]["feedback"] = report["feedback"]
     return records
 
 
@@ -1285,6 +1294,8 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
     if (rtl.get("testbench_suite") or plan) and "sim" not in steps:
         steps = (*steps, "sim")
     relevant = _doctor_requirements(command_input.step, steps)
+    if command_input.step == "sim" and rtl.get("testbench_stimulus") in ("auto", "fifo"):
+        relevant = _doctor_requirements("elab") + relevant
     if rtl:
         relevant = tuple(item for item in relevant if item[0] != "riscv")
     if rtl.get("testbench_suite") and command_input.step in (None, "", "sim"):

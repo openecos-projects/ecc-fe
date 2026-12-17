@@ -16,7 +16,7 @@ _SLANG_ELAB_DEFAULT_DEFINES = ("SYNTHESIS",)
 _VERILATOR_LINT_DEFAULT_DEFINES = ("SYNTHESIS",)
 _ECOS_DIFFTEST_DEFINE = "ECOS_DIFFTEST"
 _DIFFTEST_IMPORT_RE = re.compile(
-    r'import\s+"DPI-C"\s+function\s+int\s+difftest_step\b'
+    r'import\s+"DPI-C"\s+function\s+int\s+difftest_(?:rvfi_)?step\b'
 )
 _FINGERPRINT_SOURCE_PATH_FIELDS = (
     "cpu_filelist",

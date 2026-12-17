@@ -1,0 +1,5 @@
+primary_clocks = "create_clock -name CLK_clock -period 10 [get_ports clock]"
+generated_clocks = ""
+clock_groups = ""
+io_constraints = ""
+timing_exceptions = ""

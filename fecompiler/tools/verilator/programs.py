@@ -7,6 +7,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
+from fecompiler.catalog.registry import workspace_core
 from fecompiler.tools.common.build_policy import clean_build_requested
 from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.verilator import program_build
@@ -27,16 +28,10 @@ from fecompiler.tools.verilator.sim_settings import (
     _resolve_path,
     _setting_int,
     _sim_difftest_enabled,
-    _workspace_cpu_id,
     _workspace_soc_root,
 )
 
 _BENCHMARK_PROGRAM_NAMES = {"coremark"}
-
-
-_CPU_PROGRAM_ENTRY_OFFSETS = {
-    "ibex": "0x80",
-}
 
 
 def _soc_tests_out_dir(workspace: dict[str, Any]) -> Path:
@@ -136,15 +131,15 @@ def _apply_coremark_build_env(workspace: dict[str, Any], env: dict[str, str], lo
 
 
 def _apply_cpu_program_build_env(workspace: dict[str, Any], env: dict[str, str], log_lines: list[str]) -> None:
-    cpu_id = _workspace_cpu_id(workspace)
-    entry_offset = _CPU_PROGRAM_ENTRY_OFFSETS.get(cpu_id, "")
-    if not entry_offset:
+    core = workspace_core(workspace)
+    if core is None or not core.program_entry_offset:
         return
+    entry_offset = core.program_entry_offset
     if env.get("SOC_USE_BOOTLOADER") == "1":
-        log_lines.append(f"[build_program] {cpu_id} entry offset skipped for bootloader image")
+        log_lines.append(f"[build_program] {core.id} entry offset skipped for bootloader image")
         return
     env["SOC_PROGRAM_ENTRY_OFFSET"] = entry_offset
-    log_lines.append(f"[build_program] {cpu_id} program entry offset={entry_offset}")
+    log_lines.append(f"[build_program] {core.id} program entry offset={entry_offset}")
 
 
 def _build_test_script(workspace: dict[str, Any]) -> Path:

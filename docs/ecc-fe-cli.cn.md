@@ -142,7 +142,7 @@ ecc-fe init ./my-cpu \
 
 ### 不是 CPU 的 RTL 设计
 
-任意 RTL 设计也可以建工程，流程是 prepare、review、elab、lint；给了 testbench 时再加上 sim（见下一小节）：
+通用 RTL 工程默认运行 prepare、review、elab、lint。提供测试平台或启用自动激励后，流程会增加 sim。
 
 **仅有 RTL 时自动建工程**　用 `--auto` 启用通用 RTL 模式。需要能运行 Slang，无需 AI 服务、验证脚本或预先编写的工程配置。
 
@@ -157,7 +157,7 @@ ecc-fe run --project demo
 - 只自动选择唯一顶层。多个入口会列出候选并提示 `--top`。从一位输入的常用时钟名及顶层过程直接引用的边沿信号筛选主时钟，排除复位候选。多个候选或只有非常规边沿信号时，用 `--clock` 指定一位输入。遇到时钟总线或时钟位宽未知时，先用封装模块引出单独的一位时钟。选定主时钟不代表其他时钟域已经验证。
 - `clock_source` 区分显式指定、推断和未检出。顶层和选中的时钟写入工程。未检出时显示 `no_clock_port`，请检查子模块、生成块和内部产生的时钟。`reset_candidates` 仅按名称提示，不推断有效电平或复位时序。
 - 自动识别失败时检查依赖、Slang 诊断和 `ECOS_FE_TIMEOUT_ELAB`。为限制内存占用，Slang 展开后的语法树 JSON 超过 128 MiB 时停止自动识别。可按下文显式指定顶层建工程，后续 elab 仍会检查设计。
-- 可同时传入自带的 `--testbench` 和 `--testbench-top`。仅有 RTL 时，`run` 成功表示静态流程通过，尚未仿真或与参考模型比对。
+- 可同时传入自带的 `--testbench` 和 `--testbench-top`。仅有 RTL 且未启用自动激励时，`run` 成功表示静态流程通过，尚未仿真或与参考模型比对。
 
 **手动指定顶层**　不加 `--auto` 时沿用原有入口和时钟规则。
 
@@ -182,12 +182,88 @@ cd counter && ecc-fe run
 
   给的端口不是 top 的输入（`clock_port_not_found`），或者有多个输入名字像时钟又没
   指明（`clock_port_ambiguous`），`init` 都会失败。
-- 这类工程的 `check` 不要求 RISC-V 工具链；没有 testbench 时也不要求 C++ 编译器和
+- 这类工程的 `check` 不要求 RISC-V 工具链。未启用仿真时也不要求 C++ 编译器和
   Make，并且 `run --only sim` 之类会直接报 `step_not_in_flow`。如果只是因为这个 run 建得比
   testbench 的设置早，报错里会说明并给出新建 run 的命令。`param list` 不显示
   CPU 的 `sim.*` 参数。
 
 工程类型记录在 `ecc-fe.toml` 的 `[design].kind`（`cpu` 或 `rtl`），创建后不能改。
+
+### 仅提供 RTL 时自动生成测试平台
+
+`init --auto` 负责建立工程。`testbench.stimulus` 默认是 `off`，在新运行中设为 `auto` 或 `fifo` 才会生成测试平台。需要 Slang、Verilator、C++ 编译器和 Make，无需 AI 或工艺库。以下示例可在空目录运行。
+
+```bash
+printf '%s\n' 'module adder(input [3:0] a,b, output [3:0] y); assign y=a+b; endmodule' > adder.sv
+ecc-fe init add --auto --rtl adder.sv
+ecc-fe run --project add --run-id probe --set testbench.stimulus=auto --json
+```
+
+查看 `sim` 记录中的 `stimulus`。两个 4 位输入有 256 种组合，默认预算正好够全部遍历，预期看到 `strategy=exhaustive`、`samples=256`。**`reference_check=not_performed` 表示没有与独立预期比对**。即使把加法写成减法，也可能完成全部采样。严格验收请提供自检测试，自动激励不能与 `testbench.strict=true`、自带测试平台、套件或成功匹配规则一起使用。
+
+- 每次仿真用 Slang 按仿真宏和参数重新展开端口，生成模式的 `design.parameters` 只接受十进制整数。仅支持位宽已知的普通输入、输出端口，总位宽不超过 4096 位。
+- `testbench.samples` 默认 256，范围 1 到 65536。组合输入空间超出预算时先给边界值，再使用 `testbench.seed`（默认 1）生成伪随机输入。组合电路驱动后等待 1 ns 采样，适用于零延时 RTL。
+- 单时钟电路在有效边沿后 1 ns 采样。顶层直接引用唯一边沿时可以自动选取。时钟不明确时在建工程时给 `--clock clk`，已知边沿时可加 `--set testbench.edge=posedge` 或 `negedge`。有复位候选时须显式指定端口和有效电平，如 `--set testbench.reset=rst_n:low` 或 `--set testbench.reset=reset:high`。先复位两个周期，再开始采样。
+- 对已知的单时钟 FIFO，用 `--set testbench.stimulus=fifo --set testbench.reset=rst_n:low --set testbench.fifo_depth=4`，深度按设计填写（1 到 4096）。要求端口为输入 `in_data/in_valid/out_ready` 与输出 `out_data/out_valid/in_ready`，数据等宽，控制信号一位。在有效边沿前采样，双方 valid 和 ready 同时为高才传输。接收端暂停时保持待发送数据。随机阶段之外另有定向读写和排空周期，所以总样本数大于随机预算。
+- 普通 `auto` 只按位驱动输入，不推断总线协议、程序或 CPU 指令语义。检查层级内部的时钟、复位和接口约定。多时钟或需要特定外设响应时请自带测试平台。
+
+在 `runs/probe/sim_verilator/report/cases.json` 中查看该用例的 `stimulus`。`source`、`vectors`、`trace` 分别指向生成的测试平台、输入向量和采样记录。每行先写从 0 开始的序号，再按 `columns` 顺序写十六进制信号值。缺样、格式错误或未到达结束标记会使仿真失败。FIFO 的 `observations` 记录端口现象，`depth_writes` 统计每次复位之间累计写满一个深度的次数，不能据此确认内部指针实现。
+
+### 独立参考比对
+
+`testbench.reference` 默认是 `off`，可单独运行自动激励。启用比对前先确认设计应遵守的规则。以下命令复用上面的加法器工程，两个输入按无符号整数相加，保留输出位宽允许的低位。
+
+```bash
+ecc-fe run --project add --run-id checked --set testbench.stimulus=auto --set testbench.reference=adder --json
+```
+
+查看 `sim` 记录里的 `stimulus.reference_check`。加法器示例应得到 `passed`，`scoreboard.compared=256`、`scoreboard.mismatches=0`。结论仅适用于已核对的输入和规则。未选模型时为 `not_performed`。选定模型后，比对未完成（`incomplete`）或结果不符（`failed`）都会让运行失败。配置错误会在编译前报告。正常交接会检查每轮的比对证据。
+
+| 模型 | 需要确认的条件 | 比对规则 |
+| --- | --- | --- |
+| `adder` | `stimulus=auto`，组合输入为 `a,b`，输出为 `y` | 每次采样核对截断后的和。 |
+| `fifo` | 在上面的 FIFO 激励参数后加 `--set testbench.reference=fifo`。复位清空，无空队列直通，队满时即使本周期读出也不接受新写入。 | 独立队列按周期预测 `in_ready`、`out_valid`。只要队列非空就核对队首，包括下游暂停时。复位周期不计入比对。要求至少读出一次且最后排空。 |
+| `trace` | `stimulus=auto`，只跑一轮，使用 `--set testbench.expected=golden.json` 指定独立预期。 | 默认逐次采样核对所有输出。时序设计可指定一位输出作为 `valid`，仅在其为高时消费下一条预期。额外或缺少事件均失败。 |
+
+自定义模型或第三方工具可以按以下格式生成 JSON。文件路径相对工程根目录，直接工作区模式相对工作区。文件最大 64 MiB，信号值为符合位宽的非负十进制整数。ECC-FE 只读数据，不执行模型代码。可先运行一次无模型仿真，从采样文件提取输入交给独立模型计算预期。直接复制待测设计的输出会让相同的错误同时出现在两边。
+
+以下示例只比较两次采样。保持默认种子和参数，用 `testbench.samples=2` 生成全零、全一两组边界输入。第二组输入的和为 30，低 4 位是 14。
+
+```bash
+printf '%s\n' '{"inputs":[{"a":0,"b":0},{"a":15,"b":15}],"events":[{"y":0},{"y":14}]}' > add/golden.json
+ecc-fe run --project add --run-id external --set testbench.stimulus=auto --set testbench.samples=2 \
+  --set testbench.reference=trace --set testbench.expected=golden.json --json
+```
+
+存在普通输入时，`inputs` 必须逐次列出所有普通输入，省略时钟和复位。输入错位会停止比对。只有时钟和复位的外壳可省略 `inputs`。例如外壳输出一位 `commit` 和 `pc,rd,data` 时，可以用以下预期核对两次提交。每条事件列出除有效信号外的全部输出。
+
+```json
+{"valid":"commit","events":[{"pc":0,"rd":1,"data":5},{"pc":4,"rd":2,"data":8}]}
+```
+
+`scoreboard.first_difference` 记录从 0 开始的采样号、事件号、信号、预期和实际值。若仿真结束仍缺事件，采样号为末行序号加一。多轮内置模型每轮重新初始化，逐轮结果见 `feedback.rounds`。外部文件内容摘要为 `expected_sha256`，修改文件会使旧仿真结果过期。重放前需保留原文件。
+
+### 用覆盖率反馈补测和重放
+
+接着上面的加法器工程，在同一目录运行以下命令。第一条最多运行 5 轮，第二条检查合并后仍未命中的覆盖点。
+
+```bash
+ecc-fe run --project add --run-id guided --set testbench.stimulus=auto --set testbench.rounds=5 --json
+ecc-fe report coverage --project add --run-id guided --gaps
+```
+
+`testbench.rounds` 默认 1，范围 1 到 32。多轮需要 `auto` 或 `fifo`，自动启用代码覆盖率。只编译一次，每轮启动独立的仿真进程。每轮沿用相同的样本预算，种子从 `testbench.seed` 开始逐轮加一，超过 2147483647 回到 0。
+
+查看 `sim` 的 `feedback.rounds` 或 `runs/guided/sim_verilator/report/cases.json` 里的同名字段。只统计设计的行、分支和信号翻转点，排除生成的测试平台。每轮 `new_points` 只计首次命中的点，`covered` 是累计点数，`remaining` 按类型列出缺口。失败或无可用统计时 `new_points` 为 `null`。每轮的 `points` 文件列出新增点和当轮命中次数。
+
+例如，4 位加法器从小到大遍历所有输入时，最高位 `a[3]` 只从 0 变到 1。实测首轮命中 23/24 个翻转点。第二轮用全 1 和全 0 补测反向翻转，新增 1 点。可测点数会随设计和工具版本变化。
+
+- 普通端口先尝试未命中的顶层 `if (输入 == 常量)`，按文件和行号匹配，最多提取 256 个候选。若没有匹配且存在翻转缺口，优先尝试相反位值。其余预算使用伪随机输入。复杂表达式和内部状态依然可能没有命中。
+- FIFO 每轮继续按握手约束生成数据，改变随机阶段和数据值。多个周期没有接收数据时可以继续等待，整轮都没有接收才报 `no_transfers`。
+- `feedback.stop` 记录停止原因。全部命中为 `all_covered`，连续两轮无新增为 `no_progress`，达到预算为 `round_limit`，只有时钟可驱动为 `clock_only`，单轮未开启覆盖为 `coverage_off`。首次仿真失败即停止。多轮缺少设计覆盖点或轮间点集变化时报告失败。
+- 通过 `sampling` 区分未采样、部分采样和完整采样，通过 `activity` 查看输入是否变化、是否只有时钟或 FIFO 是否接收数据。即使覆盖点全部命中，`reference_check=not_performed` 仍表示没有独立的功能比对。
+
+复现时查看 `feedback.first_failure` 和 `feedback.replay_cmd`。工程模式下，复制命令会创建新的运行，从第一轮重新计算后续输入。再次运行同一命令需另选未用过的 `--run-id`。直接工作区模式会在原工作区重跑仿真。保持源码、工程设置和工具版本一致，核对各轮的 `vectors_sha256`、采样文件和首次失败种子。输入文件与配置保存在本地，重放不会还原已改动的 RTL。
 
 ### 用自己的 testbench 仿真 RTL 设计
 
@@ -302,6 +378,43 @@ ecc-fe report export --format junit --run-id regression --output regression.xml
   `wave` 指向其中第一份。重新执行会在 `output/` 生成新的独立目录，保留上次的文件。
 
 `sim.*` 用于 CPU 工程中的测试程序，`testbench.*` 用于 RTL 工程。
+
+### 形式验证的要求与结果
+
+从 ECC-FE 源码根目录运行双时钟桥示例。工具要求见[双时钟协议回归](#双时钟协议回归)。
+
+```bash
+project=$(mktemp -d)/bridge
+ecc-fe init "$project" --kind rtl --top bridge --clock src_clk --rtl test/cdc_protocols/bridge.sv
+ecc-fe run --project "$project" --run-id check --set testbench.strict=true \
+  --set review.sdc="$PWD/test/cdc_protocols/bridge.sdc" \
+  --set testbench.suite="$PWD/test/cdc_protocols/bridge.json"
+cat "$project/runs/check/sim_verilator/report/log.txt"
+```
+
+[双时钟清单](../test/cdc_protocols/bridge.json) 声明哪些证据必须存在。
+以下字段可选，填写后即使关闭严格模式也会检查。实际运行方式仍由 `.sby` 决定。
+
+| 字段 | 检查方式 |
+| --- | --- |
+| `mode` | 与所选任务的有效模式 `bmc`、`prove` 或 `cover` 一致。 |
+| `min_depth` | 仅配合 `mode=bmc` 使用。要求从初始状态开始，配置深度至少为指定的正整数，禁止跳步。 |
+| `properties` | 各名称在预处理后的模型中必须唯一。前两种模式检查断言，`cover` 还要求报告中有每个目标的到达记录。 |
+| `assumptions` | 与模型中保留的假设名称逐一核对，顺序不限。`[]` 要求没有保留的假设。省略时仅记录。 |
+| `crossings` | 每项给出 `kind`（跨时钟域 `cdc` 或跨复位域 `rdc`）、`from`、`to` 和 `properties` 中的 `property`。按方向匹配本轮 Review 的路径。 |
+
+查看 `sim.rpt` 的 `formal_results` 和 `cases.json` 各用例的 `formal_evidence`。
+
+- `bounded_pass` 表示在模型约束和检查深度内未发现反例。`proven` 表示该模型中的断言得到证明。
+- `reached` 表示覆盖目标可达。`not_reached` 表示本次覆盖检查未达到目标，增加深度后可能达到。
+- `counterexample` 表示有断言失败记录。`observations` 给出规则、位置和可用的时间步，没提供步数时为 `null`。波形路径见用例的 `waves`。
+- `inconclusive` 表示未能得出结论。先看 `formal_status`、`failure` 和 `gaps`。
+  例如要求 64 步时，8 步的 `PASS` 会被拒绝。归纳证明返回 `UNKNOWN` 时，归纳步骤中的轨迹也可能从不可达的状态开始。
+
+`crossings.links` 保留原始和补充检查的匹配记录，`clock_groups` 保留时钟分组。
+约束未检查、报告缺失、路径找不到或匹配到多对域都会留下缺口，阻止该任务通过。
+路径关联由清单作者指定。仍需核对断言的语义、假设是否过强，以及形式模型和设计使用的 RTL 和参数是否一致。
+静态检查中的阻断错误仍会在 Review 阶段停止流程。
 
 ### 用 Icarus 检查复位后的 X 和 Z
 
@@ -737,8 +850,8 @@ python test/cdc_protocol_regression.py --output ./protocol-results
 ```
 
 脚本先用 ECC-FE 建立 7 个 RTL 工程，跑完静态检查和自检仿真，再用 SBY
-对同一份双时钟设计单独做有界形式验证。正常设计必须通过，6 个故障设计
-必须分别触发指定错误和对应的断言。最后出现
+对同一份双时钟设计单独做形式验证。6 类错误同时在仿真和形式验证中检查，
+另有 2 类错误单独检查形式反例。最后出现
 `All protocol simulations and bounded formal checks matched expectations.`
 表示整组结果符合预期。
 
@@ -750,6 +863,8 @@ python test/cdc_protocol_regression.py --output ./protocol-results
 | 请求未送达 | `HANDSHAKE_DRAIN` | `lost` |
 | 接收前改写多位数据 | `BUS_COHERENCE` | `bus` |
 | 接收端复位提前释放 | `RESET_ORDER` | `reset` |
+| 快时钟的短脉冲未被慢时钟采到 | 仅形式检查 | `pulse` |
+| 总线高低位经不同延时后重新拼接 | 仅形式检查 | `rejoin` |
 
 例如，查看 `protocol-results/bus_coherence/runs/check/sim_verilator/report/log.txt`
 和 `protocol-results/formal_bus/engine_0/trace.vcd`，可分别看到仿真失败时间
@@ -757,8 +872,138 @@ python test/cdc_protocol_regression.py --output ./protocol-results
 
 仿真会在有未完成传输时复位，随后逐笔核对读写顺序、内容和数量。
 形式验证采用启动复位、4 和 10 个时间步的时钟周期、5 种上升沿错开的初始相位，
-在 64 步内检查任意输入数据和请求。另检查队列满、读取有效数据和再次发起请求
-这三个状态确实可达。亚稳态和实际时序需要另行验证。
+在 64 步内检查任意输入数据和请求。另检查复位释放、队列满、有效读、消息送达和再次请求
+五个状态确实可达。亚稳态和实际时序需要另行验证。
+
+运行 `python test/formal_regression.py` 复核 ECC-FE 严格交接。正常的桥和仲裁器应能交接，
+重复接收、同时授权两路和深度不足应被拦住。脚本首行打印本次工程根目录。
+借用[双时钟模板](../fecompiler/tools/verilator/protocol_checks.svh)时，按[示例外壳](../test/cdc_protocols/formal.sv)
+接入错开的时钟边沿和送达采样时刻。示例允许一笔未完成消息，复位释放需两个本地上升沿。
+[仲裁模板](../fecompiler/tools/verilator/arbiter_checks.svh)要求同周期响应、最多一路授权、授权有对应的请求，
+有请求时必须授权。轮询公平性和优先级策略需要另写断言。
+
+### RISC-V 专项回归
+
+在 ECC-FE 源码根目录运行。仅验证随仓库固定的 PicoRV32 测试配置。普通 RTL 自动仿真无需安装
+下列 CPU 专用工具，也不依赖 AI。准备好 `ecc-fe`、Slang、Verilator、主机编译工具和
+前缀为 `riscv64-unknown-elf-` 或 `riscv32-unknown-elf-` 的 GCC、objcopy、objdump。
+确认 `fecompiler/thirdparty/picorv32` 含源码与固件头文件，且当前主机能加载仓库提供的
+`fecompiler/thirdparty/SoC/tools/riscv32-spike-so`。仅向 `--spike` 传入可信且兼容该接口的本机库。
+
+```bash
+uv run --frozen --group test --python 3.11 pytest -q test/test_riscv_trace.py
+uv run --frozen --group test --python 3.11 python test/riscv_regression.py
+```
+
+第一条只检查轨迹编码、访存字节位置、指令统计和模型缺失诊断。第二条才运行 CPU。
+Spike 先执行固定程序生成 `expected.json`，再由 ECC-FE 的 `testbench.reference=trace`
+逐条核对 RVFI（RISC-V 指令提交接口）输出。异常、计数器和自定义中断另由测试平台检查。
+脚本首行打印临时目录，其中的 `results.json` 保存输入摘要、执行过的指令、首次写回差异和各项结论。
+
+- `baseline.mismatches` 应为 0。`writeback.first_difference` 来自专门注入的错误。
+- `Missing-library test passed` 表示故意提供不存在的库时收到正确诊断。真正缺库时脚本提前退出。
+- `counters.status=failed` 会使整次运行返回 1。当前固定核在两处多计 1，详见
+  `events/runs/counters/sim_verilator/report/testbench.log`。修复后应重新运行并确认读数为 1 和 3。
+- 默认 `formal.status=not_run`。额外检查 ADDI、LW、SW 时，准备 SymbiYosys、Bitwuzla 和
+  YosysHQ/riscv-formal 提交 `c992aa61fdfe0846c5ed90324c596202a1c69b76` 的本地副本。
+  脚本会核对三个指令模型文件的 SHA-256 摘要。下例将路径替换为该副本的根目录。
+
+```bash
+uv run --frozen --group test --python 3.11 python test/riscv_regression.py \
+  --riscv-formal /path/to/riscv-formal
+```
+
+正常模型应各得到 `bounded_pass` 和 `reached`，分别表示 16 步内未发现违例和确实能执行到目标指令。
+故障模型应得到 `counterexample`，可在 `instruction/formal/runs/fault/sim_verilator/report/cases.json`
+查看失败断言与波形路径。测试范围见[路线图](commercial-readiness-roadmap.cn.md#p53-risc-v-专项验证)。
+
+### 判断 CPU 能否做差分验证
+
+只有 RTL 时，可用 `ecc-fe init demo --auto --rtl ./cpu.v --top cpu` 建立通用 RTL 工程做静态检查。接入 ysyxSoC 后，
+先在 ECC-FE 源码根目录检查 CPU 与平台的组合。差分验证指用独立参考模型执行相同程序，
+按指令提交顺序核对结果。
+
+```bash
+ecc-fe catalog validate --core-id picorv32 --json
+ecc-fe catalog validate --cpu-filelist examples/ysyx_00000000/filelist.cpu.f \
+  --cpu-top-module ysyx_00000000 --json
+```
+
+查看 `records[0].normalized`。先核对 `soc_harness_id` 为 `ysyx-am-soc`，
+再看 `cpu_isa` 和 `soc_isa` 声明的指令集、`cpu_socket_contract` 规定的连接接口及复位地址。
+`core_sim_program_entry_offset` 是适配器设置的程序入口偏移，空字符串表示未指定。
+
+- PicoRV32 的目录配置能运行程序，`cpu_supports_difftest` 为 `false`。即使平台的
+  `soc_supports_difftest` 为 `true`，组合结果 `difftest_supported` 仍为 `false`。
+- YSYX 示例的文件清单定义了 `ECOS_DIFFTEST`，RTL 中有 `difftest_step` 导入声明，
+  配合当前平台得到 `difftest_supported=true`。这仅表示可以尝试比对。静态检查无法确认
+  参考库能加载、接口调用正确或运行时确实有指令提交。
+
+运行后打开 `runs/<run-id>/sim_verilator/report/cases.json`，逐项查看
+`cases[].metrics.difftest`。`status=disabled` 时查看 `reason`，程序自检通过仍可能没有比对。
+`status=passed` 时查看实际比对数 `compared` 和提交总数 `commits`，两者的差额不计入已比对指令。
+
+### 在 ysyxSoC 上比对两款 CPU
+
+在 ECC-FE 根目录使用包含新驱动的 ysyxSoC、仓库固定的 PicoRV32 和 RV32 Spike 参考库。
+工具要求见下节。以下命令只给新工程启用 RVFI（RISC-V 形式验证接口）。
+原来的 `--core-id picorv32` 仍可在没有 Spike 时运行程序自检。
+
+```bash
+ecc-fe init pico-rvfi --soc-harness-id ysyx-am-soc \
+  --cpu-filelist fecompiler/adapters/picorv32/filelist.rvfi.f \
+  --cpu-top-module ecos_picorv32_cpu_wrapper
+ecc-fe run --project pico-rvfi --run-id smoke --set sim.cases=smoke \
+  --set sim.compile_march=rv32i_zicsr --set sim.commit_trace=true --set sim.dump_waveform=false
+```
+
+当前插槽会提示额外的 AXI 输出未连接。切换到其他核时，未驱动的额外输入会阻止建工程。
+打开 `pico-rvfi/runs/smoke/sim_verilator/report/cases.json`，查看每个用例的 `metrics.difftest`。
+
+- `source` 标明 `rvfi` 或 `difftest_step`。`checked` 列出与 Spike 核对的指令地址、下一地址和通用寄存器状态。
+  `unchecked` 列出没有独立核对的字段。访存、异常、中断和控制状态寄存器等信息只在接口提供时记录。
+- `trace` 指向当前运行历史目录内的 `commits.jsonl`，每行一条提交记录。`seq` 从 0 开始，包含启动代码。
+  `pc`、`next_pc`、`insn` 分别是指令地址、下一地址和编码，`rd`、`data` 是写回寄存器编号与数据。
+  `rd=0` 表示没有有效的通用寄存器写回。`result` 标明比对、跳过原因或首次差异。
+- `skipped` 按原因汇总跳过的提交。发生差异时，`first_mismatch` 包含序号、指令地址、字段、预期值和实际值。
+  若只有旧版 SoC 资源，需一并更新仿真驱动才能使用 RVFI 和记录开关。
+
+要同时检验两款核，运行下列专项回归。脚本在临时目录中用同一套编译参数构建 35 个程序，
+先分别与 Spike 比对，再逐项核对两份程序映像摘要和提交记录的共同字段。最后只修改临时监视器副本，
+让第一条程序指令报告错误写回。预期看到 `35 matching images and ordered traces` 和两条 `blocked`。
+
+```bash
+uv run --frozen --group test --python 3.11 python test/cross_core_regression.py
+```
+
+### CPU 全套差分与交接
+
+在 ECC-FE 源码根目录运行下列命令。先将 Slang、Verilator、RISC-V 交叉编译器、
+主机 C++ 编译器和 Make 加到 `PATH`。脚本使用独立的临时资源配置，选用本仓库的
+`fecompiler/thirdparty/SoC` 和 Spike，避免其他版本的桌面资源影响结果。
+
+```bash
+uv run --frozen --group test --python 3.11 python test/cpu_handoff_regression.py
+```
+
+测试先用 `ysyx_00000000` 跑一个快速用例，再关闭差分跑全套。两次都应显示 `blocked`。
+最后启用差分跑[清单中的 35 个程序](../test/riscv/ysyx-handoff.toml)，
+独立展开 CPU 后导出包含 8 个 RTL 文件和 [100 MHz 时钟约束](../test/riscv/ysyx-timing.toml)的交接包。
+追加 `--ecc /path/to/ecc` 可用支持 `rtl import --from-fe` 的 ECC 复核导入。
+首行是临时目录，成功时查看其中的 `cpu/handoff/all/handoff.json`。
+
+实际 CPU 工程可在 `ecc-fe.toml` 的 `[handoff]` 表里设置 `require_difftest = true`，
+并用 `required_cases` 固定必跑程序名称。该开关默认关闭，适用于 `cpu_tests`。
+它只规定交接条件。启用差分仍需 CPU 和 SoC 提供适配接口及参考库。
+每个程序都要通过比对，且比对次数为正。比对数加按原因跳过的次数必须等于提交总数。
+严格交接只接受启动代码（`boot`）和串口写入（`uart`）的跳过记录。旧报告中存在未归因的差额时应重跑。
+参考库和仿真驱动 C++ 源文件
+在运行后发生变化，或旧运行缺少文件摘要时，需重新仿真。与覆盖率要求合用时逐轮核对。
+详见[交接清单](specification/handoff-manifest.md#project-requirements)。
+
+如果多个程序首先在 `lbu` 或 `lh` 读出错误，先核对 `runs/<run-id>/home/parameters.json`
+中的 `sim_soc_root` 和 `sim_cpp_sources`。旧版 `driver/dpi_mem.cpp` 从所给字节地址起读，
+CPU 又根据地址低位选择字节，可能重复偏移。检查所用资源是否包含 `d98aeee` 的地址对齐修复。
 
 ## 资源管理
 
@@ -926,14 +1171,14 @@ CLI 会根据现有 workspace 生成这份基线文件；只读命令不会修�
 
 ### CPU 仿真的运行方式
 
-下面几个参数只改变仿真怎么跑，不改变结果；改动它们不会让已有的 sim 结果过期
-（`sim.dump_waveform` 除外，它决定有没有波形文件）：
+并行数和历史保留数可单独调整。改变用例、波形、指令记录或覆盖率设置后，需要重新仿真才能获得对应的结果。
 
 | 参数 | 默认 | 作用 |
 | --- | --- | --- |
 | `sim.build_jobs` | `0` | 编译仿真程序和测试程序的并行数；`0` 表示用上所有核 |
 | `sim.case_jobs` | `1` | 同时运行的用例数 |
 | `sim.dump_waveform` | `true` | 每个用例是否写出 `wave.vcd`（CoreMark 始终不写） |
+| `sim.commit_trace` | `false` | 为差分仿真的每个用例保存 `commits.jsonl`。未启用差分时显式请求会报错。 |
 | `sim.coverage` | `false` | 是否收集行覆盖率和翻转覆盖率，见下文"覆盖率" |
 | `sim.cases` | `smoke` | CPU 工程跑哪些用例：`smoke` 只跑一个快速用例，`all` 跑整套用例。CPU 只有整套用例都通过后才能交接 |
 | `sim.history_limit` | `20` | `report/runs/` 下保留最近多少次运行 |
@@ -963,8 +1208,9 @@ ecc-fe catalog check
 ecc-fe catalog validate --core-id picorv32 --test-suite-id smoke
 ```
 
-`catalog check` 检查静态 catalog 契约；`catalog validate` 检查指定 CPU、SoC、
+`catalog check` 检查静态 catalog 契约。`catalog validate` 检查指定 CPU、SoC、
 工具链和测试套件组合，并输出归一化后的配置和支持级别，不会启动编译或仿真。
+如何判断能否与参考模型比对，见[判断 CPU 能否做差分验证](#判断-cpu-能否做差分验证)。
 
 ## 前端报告
 

@@ -1,0 +1,22 @@
+{
+  "formal": [
+    {
+      "name":"protocol", "config":"bridge.sby", "task":"good",
+      "mode":"bmc", "min_depth":64, "assumptions":["distinct_edges"],
+      "properties":["src_release", "dst_release", "single_request", "single_delivery",
+                    "delivery_deadline", "coherent_bus", "fifo_capacity", "nonempty", "ordered_data"],
+      "crossings":[
+        {"kind":"cdc", "from":"held", "to":"msg_data", "property":"coherent_bus"},
+        {"kind":"cdc", "from":"req", "to":"req_meta", "property":"delivery_deadline"},
+        {"kind":"cdc", "from":"ack", "to":"ack_meta", "property":"single_request"},
+        {"kind":"cdc", "from":"wr_gray", "to":"wr_meta", "property":"nonempty"},
+        {"kind":"cdc", "from":"rd_gray", "to":"rd_meta", "property":"fifo_capacity"}
+      ]
+    },
+    {
+      "name":"reach", "config":"bridge.sby", "task":"reach",
+      "mode":"cover", "assumptions":["distinct_edges"],
+      "properties":["released", "full_queue", "read_word", "delivered", "next_request"]
+    }
+  ]
+}

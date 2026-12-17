@@ -1,0 +1,123 @@
+"""Run identical RV32 programs through both retirement interfaces on ysyxSoC."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import tempfile
+import tomllib
+from collections import Counter
+from pathlib import Path
+
+from fecompiler.tools.common.filelist import read_complete_filelist
+from riscv_regression import rejected_handoff
+from stimulus_regression import cli
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "test/riscv"
+CONFIGS = {
+    "difftest_step": ("ysyx_00000000", ROOT / "examples/ysyx_00000000/filelist.cpu.f"),
+    "rvfi": ("ecos_picorv32_cpu_wrapper", ROOT / "fecompiler/adapters/picorv32/filelist.rvfi.f"),
+}
+COMMON = ("seq", "pc", "insn", "next_pc", "rd", "data", "result")
+
+
+def fault_inputs(directory, filelist, source):
+    # Flip bit zero on the FIRST payload writeback in a private monitor copy.
+    # A checker which seeds Spike after retiring this instruction misses the fault.
+    filename, original, changed = {
+        "difftest_step": ("ysyx_00000000_difftest.sv", "= commit_rd_data;",
+                          "= commit_rd_data ^ {31'b0, commit_pc == 32'h80000000};"),
+        "rvfi": ("ecos_rvfi_difftest.sv", "{27'b0, rd}, wdata,",
+                 "{27'b0, rd}, wdata ^ {31'b0, pc == 32'h80000000},"),
+    }[source]
+    inputs = read_complete_filelist(filelist)
+    files = list(inputs.files)
+    monitor, = [p for p in files if p.name == filename]
+    content = monitor.read_text()
+    assert content.count(original) == 1
+    replacement = directory / filename
+    replacement.write_text(content.replace(original, changed))
+    files[files.index(monitor)] = replacement
+    patched = directory / f"{source}.f"
+    lines = [f"+define+{d}" for d in inputs.defines] + [shlex.quote(str(p)) for p in files]
+    patched.write_text("\n".join(lines) + "\n")
+    return patched
+
+
+def simulate(directory, source, *, fault=False):
+    top, filelist = CONFIGS[source]
+    run = "fault" if fault else "all"
+    if fault:
+        filelist = fault_inputs(directory, filelist, source)
+    project = directory / f"{source}-{run}"
+    cli("init", str(project), "--design", top, "--cpu-filelist", str(filelist),
+        "--cpu-top-module", top, "--soc-harness-id", "ysyx-am-soc")
+    policy = (FIXTURES / "ysyx-handoff.toml").read_text()
+    with (project / "ecc-fe.toml").open("a") as stream:
+        stream.write("\n" + policy)
+    options = ("--project", str(project), "--run-id", run)
+    cli("run", *options, "--set", "sim.cases=smoke" if fault else "sim.cases=all",
+        "--set", "sim.compile_march=rv32i_zicsr", "--set", "sim.case_jobs=4",
+        "--set", "sim.commit_trace=true", "--set", "sim.dump_waveform=false",
+        fail="sim" if fault else "")
+    report = project / "runs" / run / "sim_verilator/report/cases.json"
+    cases = json.loads(report.read_text())["cases"]
+    if fault:
+        case, = cases
+        data = case["metrics"]["difftest"]
+        assert not case["ok"] and data["status"] == "mismatch", case
+        error = data["first_mismatch"]
+        last = json.loads(Path(data["trace"]).read_text().splitlines()[-1])
+        assert last["seq"] == error["seq"] and last["result"] == "mismatch"
+        assert error["pc"] == "0x80000000" and error["field"] == "x8", error
+        assert int(error["expected"], 16) == 0 and int(error["actual"], 16) == 1
+        print(source, error, rejected_handoff(project, run), flush=True)
+        return error
+    assert sorted(c["name"] for c in cases) == sorted(tomllib.loads(policy)["handoff"]["required_cases"])
+    cli("handoff", *options, "--bundle", "--sdc", str(FIXTURES / "ysyx-timing.toml"))
+    manifest = json.loads((project / "handoff/all/handoff.json").read_text())
+    assert manifest["flow"]["status"] == "complete" and manifest["standalone_check"]["status"] == "pass"
+    assert manifest["design"]["top"] == top and manifest["design"]["clock_port"] == "clock"
+    evidence = manifest["flow"]["handoff_policy"]["evidence"]["difftest"]
+    print(source, {k: evidence[k] for k in ("cases", "commits", "compared", "skipped")}, flush=True)
+    return {c["name"]: c for c in cases}
+
+
+def records(case, source):
+    diff = case["metrics"]["difftest"]
+    assert case["ok"] and diff["source"] == source and diff["status"] == "passed"
+    counts = Counter()
+    with Path(diff["trace"]).open() as stream:
+        for seq, line in enumerate(stream):
+            event = json.loads(line)
+            assert event["seq"] == seq and ("memory" in event) == (source == "rvfi")
+            counts[event["result"]] += 1
+            yield tuple(event[key] for key in COMMON)
+    assert sum(counts.values()) == diff["commits"]
+    assert counts.pop("compared") == diff["compared"] > 0 and counts == diff["skipped"]
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run without -O to keep validation enabled")
+    directory = Path(tempfile.mkdtemp(prefix="ecc-fe-cross-core-"))
+    print(directory, flush=True)
+    soc = ROOT / "fecompiler/thirdparty/SoC"
+    os.environ.update(XDG_STATE_HOME=str(directory / "state"), ECOS_FE_RESOURCE_ROOTS=str(soc),
+                      ECOS_FE_SOC_ROOT=str(soc))
+    first, second = CONFIGS
+    left, right = (simulate(directory, src) for src in CONFIGS)
+    assert left.keys() == right.keys()
+    for name, case in left.items():
+        other = right[name]
+        assert case["image_sha256"] and case["image_sha256"] == other["image_sha256"], name
+        for a, b in zip(records(case, first), records(other, second), strict=True):
+            assert a == b, (name, a, b)
+    print(len(left), "matching images and ordered traces", flush=True)
+    assert simulate(directory, first, fault=True) == simulate(directory, second, fault=True)
+
+
+if __name__ == "__main__":
+    main()

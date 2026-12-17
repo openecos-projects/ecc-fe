@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fecompiler.catalog.registry import catalog_payload
+from fecompiler.catalog.registry import catalog_payload, cpu_filelist_supports_difftest
+from fecompiler.catalog.schema import CatalogEntry
 from fecompiler.resources import frontend_repo_root, resolve_thirdparty_path
 from fecompiler.tools.common.filelist import Filelist, parse_filelist
 
@@ -96,6 +97,9 @@ def _check_cpu_entry(root: Path, entry: dict[str, Any]) -> list[ContractIssue]:
     issues.extend(_require_value(entry, "cpu", entry_id, "cpu_socket_contract", CPU_SOCKET_CONTRACT))
     issues.extend(_require_text(entry, "cpu", entry_id, "cpu_wrapper_top"))
     issues.extend(_require_nonempty_list(entry, "cpu", entry_id, "supported_test_suites"))
+    if "sim_program_entry_offset" in entry and not CatalogEntry.from_dict(entry).program_entry_offset:
+        issues.append(_issue("error", "invalid_program_entry_offset",
+                             "Invalid RV32 program entry offset", "cpu", entry_id))
 
     if bool(entry.get("requires_filelist")):
         issues.extend(_require_text(entry, "cpu", entry_id, "cpu_reset_vector"))
@@ -111,6 +115,10 @@ def _check_cpu_entry(root: Path, entry: dict[str, Any]) -> list[ContractIssue]:
 
     parsed = parse_filelist(filelist_path)
     issues.extend(_filelist_missing_issues(parsed, "cpu", entry_id))
+    if entry.get("supports_difftest") is True and not cpu_filelist_supports_difftest(filelist_path):
+        issues.append(_issue("error", "missing_difftest_adapter",
+                             "CPU filelist must provide ECOS_DIFFTEST and a difftest_step or difftest_rvfi_step import",
+                             "cpu", entry_id, str(filelist_path)))
     wrapper_top = str(entry.get("cpu_wrapper_top", "")).strip()
     if wrapper_top and not _filelist_defines_module(list(parsed.files), wrapper_top):
         issues.append(

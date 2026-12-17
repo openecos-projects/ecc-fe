@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from fecompiler.catalog.capabilities import difftest_unavailable_reason
 from fecompiler.data.workspace import WorkspaceStep
 from fecompiler.tools.common.build_policy import clean_build_requested
 from fecompiler.tools.common.process import run_tool, tool_timeout
@@ -313,6 +314,7 @@ class VerilatorSimStep(BaseStep):
             return
 
         run_args = _sim_run_args(workspace)
+        disabled_reason = difftest_unavailable_reason(workspace) or "Difftest was not requested"
         cases = _effective_sim_cases(images, run_args)
         runs_root.mkdir(parents=True, exist_ok=True)
         case_root.mkdir(parents=True, exist_ok=True)
@@ -328,6 +330,7 @@ class VerilatorSimStep(BaseStep):
 
         settings = tool_config(workspace)
         dump_waveform = _bool_workspace_value(settings.get("sim_dump_waveform"), True)
+        trace_commits = _bool_workspace_value(settings.get("sim_commit_trace"), False)
         collect_coverage = _coverage_requested(workspace)
         # The model only counts; the harness has to write the counts out.
         coverage_unavailable = ""
@@ -355,7 +358,14 @@ class VerilatorSimStep(BaseStep):
                 coverage_data.unlink(missing_ok=True)
                 run_args = [*run_args, "--coverage", str(coverage_data)]
 
-            if image and not Path(image).exists():
+            trace = logs["run_log"].with_name("commits.jsonl")
+            if trace_commits and _arg_present(run_args, "--diff"):
+                run_args = [*run_args, "--commit-trace", str(trace)]
+
+            if trace_commits and not _arg_present(run_args, "--diff"):
+                output = f"sim.commit_trace requires difftest: {disabled_reason}\n"
+                rc = 1
+            elif image and not Path(image).exists():
                 output = f"image not found: {image}\n"
                 rc = 1
             else:
@@ -366,6 +376,9 @@ class VerilatorSimStep(BaseStep):
                     session_dir=logs["output_dir"] if case_jobs > 1 else Path(step.log["dir"]),
                 )
 
+            if trace_commits and rc == 0 and (not trace.is_file() or not trace.stat().st_size):
+                output += "\nMissing commit trace from the SoC driver\n"
+                rc = 1
             case_ok, validation = _case_output_ok(case_name, image, rc, output)
             if (
                 case_ok
@@ -374,6 +387,10 @@ class VerilatorSimStep(BaseStep):
             ):
                 case_ok = False
             metrics = _sim_case_metrics(run_args, rc, output, case_ok)
+            if trace_commits and trace.is_file():
+                metrics["difftest"]["trace"] = str(trace)
+            if metrics["difftest"]["status"] == "disabled":
+                metrics["difftest"]["reason"] = disabled_reason
             if _is_coremark_case(case_name, image):
                 metrics.update(_coremark_metrics(workspace, output, case_ok))
             terminal_output = _case_terminal_output(

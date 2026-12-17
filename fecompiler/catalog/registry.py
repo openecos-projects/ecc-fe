@@ -49,7 +49,7 @@ _CATEGORY_FILES = {
 
 def catalog_payload() -> dict[str, Any]:
     """Return the full catalog payload used by CLI and GUI."""
-    catalog = _catalog()
+    catalog = _active_catalog()
     compatibility = compatibility_matrix(
         catalog["cores"],
         catalog["soc_harnesses"],
@@ -73,7 +73,7 @@ def catalog_payload() -> dict[str, Any]:
 
 def validate_frontend_config(config: dict[str, Any]) -> ValidationResult:
     """Validate a proposed frontend workspace combination."""
-    catalog = _catalog()
+    catalog = _active_catalog()
     core_id = _read_id(config, "core_id", DEFAULT_CORE_ID)
     soc_id = _read_id(config, "soc_harness_id", DEFAULT_SOC_HARNESS_ID)
     toolchain_id = _read_id(config, "toolchain_id", DEFAULT_TOOLCHAIN_ID)
@@ -256,6 +256,8 @@ def validate_frontend_config(config: dict[str, Any]) -> ValidationResult:
     else:
         support_level = "supported"
     summary = _summary_for(support_level, core, soc, test_suite)
+    cpu_diff = cpu_adapter_supports_difftest(core, effective_cpu_filelist)
+    soc_diff = soc_adapter_supports_difftest(soc)
     normalized = {
         "core_id": core_id,
         "soc_harness_id": soc_id,
@@ -277,10 +279,11 @@ def validate_frontend_config(config: dict[str, Any]) -> ValidationResult:
         "required_cpu_top_ports": _required_user_cpu_top_ports(core),
         "required_cpu_top_port_contract": _required_user_cpu_top_port_contract(core),
         "required_cpu_reset_vector": str(core.data.get("cpu_reset_vector", "")) if core is not None else "",
-        "cpu_supports_difftest": _cpu_config_supports_difftest(
-            core,
-            effective_cpu_filelist,
-        ),
+        "cpu_isa": list(core.isa) if core else [],
+        "soc_isa": list(soc.isa) if soc else [],
+        "cpu_supports_difftest": cpu_diff,
+        "difftest_supported": not has_errors and cpu_diff and soc_diff,
+        "core_sim_program_entry_offset": core.program_entry_offset if core else "",
         "core_supported_test_suites": _core_supported_test_suites(core),
         "core_sim_program_link_base": str(core.data.get("sim_program_link_base", "")) if core is not None else "",
         "core_sim_compile_preset": str(core.data.get("sim_compile_preset", "")) if core is not None else "",
@@ -300,7 +303,7 @@ def validate_frontend_config(config: dict[str, Any]) -> ValidationResult:
         "soc_cpu_reset_vector": str(soc.data.get("cpu_reset_vector", "")) if soc is not None else "",
         "soc_default_program_link_base": str(soc.data.get("default_program_link_base", "")) if soc is not None else "",
         "soc_bootloader_payload_link_base": str(soc.data.get("bootloader_payload_link_base", "")) if soc is not None else "",
-        "soc_supports_difftest": _soc_supports_difftest(soc),
+        "soc_supports_difftest": soc_diff,
         "soc_supported_test_suites": _soc_supported_test_suites(soc),
         "required_capability": "sim_ready",
         "compatibility_status": compatibility.status if compatibility is not None else "",
@@ -316,20 +319,25 @@ def validate_frontend_config(config: dict[str, Any]) -> ValidationResult:
     )
 
 
+def _active_catalog() -> dict[str, list[CatalogEntry]]:
+    # The same process may switch between installed and project resources.
+    return _catalog(tuple(catalog_manifest_roots("adapters")), tuple(catalog_manifest_roots("thirdparty")))
+
+
 @lru_cache(maxsize=1)
-def _catalog() -> dict[str, list[CatalogEntry]]:
+def _catalog(adapter_roots: tuple[Path, ...], soc_roots: tuple[Path, ...]) -> dict[str, list[CatalogEntry]]:
     catalog = {
         category: [CatalogEntry.from_dict(item) for item in _load_builtin(filename)]
         for category, filename in _CATEGORY_FILES.items()
     }
     catalog["cores"] = _merge_catalog_manifests(
         catalog["cores"],
-        catalog_manifest_roots("adapters"),
+        list(adapter_roots),
         "adapters",
     )
     catalog["soc_harnesses"] = _merge_catalog_manifests(
         catalog["soc_harnesses"],
-        catalog_manifest_roots("thirdparty"),
+        list(soc_roots),
         "thirdparty",
     )
     return catalog
@@ -458,6 +466,29 @@ def _normalize_soc_id(value: str) -> str:
 
 def _find(entries: list[CatalogEntry], entry_id: str) -> CatalogEntry | None:
     return next((entry for entry in entries if entry.id == entry_id), None)
+
+
+def workspace_core_id(workspace: dict[str, Any]) -> str:
+    return str(
+        workspace.get("cpu_wrapper_id") or workspace.get("frontend_core_id") or workspace.get("core_id") or ""
+    ).strip()
+
+
+def workspace_core(workspace: dict[str, Any]) -> CatalogEntry | None:
+    core_id = workspace_core_id(workspace)
+    if core_id == "standard-cpu-filelist":
+        core_id = DEFAULT_CORE_ID
+    return _find(_active_catalog()["cores"], core_id) if core_id else None
+
+
+def workspace_soc(workspace: dict[str, Any]) -> CatalogEntry | None:
+    soc_id = workspace.get("soc_wrapper_id") or workspace.get("soc_harness_id") or DEFAULT_SOC_HARNESS_ID
+    return _find(_active_catalog()["soc_harnesses"], _normalize_soc_id(str(soc_id).strip()))
+
+
+def adapter_incompatibility(core: CatalogEntry, soc: CatalogEntry) -> str:
+    result = compatibility_for_pair(core, soc, _active_catalog()["test_suites"])
+    return "" if result.can_create_workspace else result.summary
 
 
 def _core_cpu_filelist(core: CatalogEntry | None) -> str:
@@ -623,7 +654,7 @@ def core_review_skip_files(core_id: object) -> list[str]:
     read them. Read when review runs, so a project made before a core named
     them gets them too.
     """
-    core = _find(_catalog()["cores"], str(core_id or "").strip())
+    core = _find(_active_catalog()["cores"], str(core_id or "").strip())
     raw = core.data.get("review_skip_files") if core is not None else None
     return [str(item).strip() for item in raw if str(item).strip()] if isinstance(raw, list) else []
 
@@ -638,7 +669,7 @@ def cpu_filelist_supports_difftest(filelist_path: str | Path) -> bool:
         str(define).partition("=")[0].strip() == ECOS_DIFFTEST_DEFINE
         for define in parsed.defines
     )
-    if not has_capability_define:
+    if not has_capability_define or parsed.missing:
         return False
     return rtl_sources_provide_difftest_adapter(list(parsed.files))
 
@@ -737,25 +768,19 @@ def _core_sim_compile_extra_cflags(core: CatalogEntry | None) -> list[str]:
     return [str(item).strip() for item in core.data.get("sim_compile_extra_cflags", []) if str(item).strip()]
 
 
-def _core_supports_difftest(core: CatalogEntry | None) -> bool:
-    if core is None:
-        return True
-    return bool(core.data.get("supports_difftest", True))
-
-
-def _cpu_config_supports_difftest(
+def cpu_adapter_supports_difftest(
     core: CatalogEntry | None,
     cpu_filelist: str,
 ) -> bool:
-    if core is not None and bool(core.data.get("requires_filelist")):
-        return cpu_filelist_supports_difftest(cpu_filelist)
-    return _core_supports_difftest(core)
+    if core is None or not core.sim_ready:
+        return False
+    if not core.data.get("requires_filelist") and core.data.get("supports_difftest") is not True:
+        return False
+    return cpu_filelist_supports_difftest(cpu_filelist or _core_cpu_filelist(core))
 
 
-def _soc_supports_difftest(soc: CatalogEntry | None) -> bool:
-    if soc is None:
-        return True
-    return bool(soc.data.get("supports_difftest", True))
+def soc_adapter_supports_difftest(soc: CatalogEntry | None) -> bool:
+    return soc is not None and soc.sim_ready and soc.data.get("supports_difftest") is True
 
 
 def _soc_supported_test_suites(soc: CatalogEntry | None) -> list[str]:

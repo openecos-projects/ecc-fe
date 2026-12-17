@@ -118,6 +118,15 @@ def test_provenance_tracks_the_fields_the_registry_declares() -> None:
     assert tracked("place") == set()
 
 
+def test_sim_tracks_reference_file_content(tmp_path) -> None:
+    path = tmp_path / "[reference] data.json"
+    workspace = {"directory": str(tmp_path), "testbench_expected": path.name}
+    path.write_text('{"events":[{"y":1}]}')
+    previous = provenance._step_configuration(workspace, {}, "sim")
+    path.write_text('{"events":[{"y":2}]}')
+    assert previous != provenance._step_configuration(workspace, {}, "sim")
+
+
 def test_review_tracks_changes_in_the_clock_constraints(tmp_path) -> None:
     sdc = tmp_path / "clocks.sdc"
     workspace = {"review_sdc": str(sdc)}

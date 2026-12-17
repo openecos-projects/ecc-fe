@@ -1,6 +1,6 @@
 #include "driver/difftest.h"
 
-#include <svdpi.h>
+#include "Vecos_sim_top__Dpi.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +22,17 @@ void difftest_configure(const Vecos_sim_top *top,
 
 bool difftest_enabled() {
   return false;
+}
+
+void difftest_open_trace(const char *) {
+  std::fprintf(stderr, "[soc-sim][difftest] commit trace needs an active driver\n");
+  std::exit(1);
+}
+
+extern "C" int difftest_rvfi_step(unsigned long long, unsigned, unsigned, unsigned, unsigned,
+                                  unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
+                                  unsigned, unsigned, unsigned) {
+  return 0;
 }
 
 bool difftest_check_complete() {

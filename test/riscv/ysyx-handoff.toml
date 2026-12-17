@@ -1,0 +1,12 @@
+[handoff]
+require_difftest = true
+require_standalone = true
+required_cases = [
+    "add-longlong.soc", "add.soc", "bit.soc", "bubble-sort.soc", "crc32.soc",
+    "div.soc", "dummy.soc", "fact.soc", "fib.soc", "goldbach.soc",
+    "hello-str.soc", "if-else.soc", "leap-year.soc", "load-store.soc", "matrix-mul.soc",
+    "max.soc", "mersenne.soc", "min3.soc", "mov-c.soc", "movsx.soc",
+    "mul-longlong.soc", "pascal.soc", "prime.soc", "quick-sort.soc", "recursion.soc",
+    "select-sort.soc", "shift.soc", "shuixianhua.soc", "string.soc", "sub-longlong.soc",
+    "sum.soc", "switch.soc", "to-lower-case.soc", "unalign.soc", "wanshu.soc",
+]

@@ -207,6 +207,8 @@ def test_bundle_replaces_a_previous_bundle(project, rtl, tmp_path, capsys) -> No
     ({"testbench_strict": True}, "unavailable"),
     ({"testbench_required": ["fifo"]}, "unavailable"),
     ({"testbench_coverage_plan": "plan.json"}, "unavailable"),
+    ({"testbench_reference": "adder"}, "unavailable"),
+    ({"testbench_expected": "trace.json"}, "unavailable"),
 ])
 def test_incomplete_rtl_evidence_blocks_handoff(project, capsys, settings, reason):
     path = project / "runs" / "default" / "home" / "parameters.json"
@@ -218,6 +220,17 @@ def test_incomplete_rtl_evidence_blocks_handoff(project, capsys, settings, reaso
     assert exit_code == 1
     assert records[0]["error"] == "handoff_not_ready"
     assert reason in records[0]["blockers"][0]["reason"]
+
+
+def test_reference_evidence_requires_matched_nonempty_comparison():
+    result = {"compared": 1, "mismatches": 0}
+    info = {"reference": "trace", "reference_check": "passed", "scoreboard": result}
+    case = {"ok": True, "stimulus": info}
+    assert handoff_handler._reference_passed(case, "trace")
+    assert not handoff_handler._reference_passed(case, "fifo")
+    for bad in (None, {}, {"compared": 0, "mismatches": 0}, {"compared": 1, "mismatches": 1}):
+        info["scoreboard"] = bad
+        assert not handoff_handler._reference_passed(case, "trace")
 
 
 def test_unfinished_or_failed_run_is_refused(project, capsys) -> None:
@@ -320,7 +333,8 @@ def test_no_check_skips_the_elaboration(project, tmp_path, monkeypatch, capsys) 
 
 @pytest.mark.parametrize("setting", [
     "min_line=101", "min_toggle=nan", "min_line=true", "required_cases=['tb','tb']",
-    "require_standalone=1", "merge_runs=['../other']", "fail_on_regression=true", "min_lines=95",
+    "require_standalone=1", "require_difftest='yes'", "merge_runs=['../other']",
+    "fail_on_regression=true", "min_lines=95",
 ])
 def test_invalid_policy_cannot_silently_disable_handoff_checks(project, capsys, setting):
     with (project / "ecc-fe.toml").open("a") as stream:

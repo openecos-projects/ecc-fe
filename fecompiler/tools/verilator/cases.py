@@ -51,6 +51,15 @@ _DIFFTEST_PASSED_RE = re.compile(
     re.IGNORECASE,
 )
 
+_DIFFTEST_SOURCE_RE = re.compile(
+    r"\[soc-sim\]\[difftest\] compare starts at pc=0x[0-9a-fA-F]+ source=(rvfi|difftest_step)\b"
+)
+_DIFFTEST_SKIP_RE = re.compile(r"\[soc-sim\]\[difftest\] skipped: reason=(\w+) count=(\d+)")
+_COMMIT_MISMATCH_RE = re.compile(
+    r"(?P<field>\w+) mismatch at pc=0x[0-9a-f]+ seq=(?P<seq>\d+) insn=(?P<insn>0x[0-9a-f]+) "
+    r"rd=(?P<rd>\d+) expected=(?P<expected>0x[0-9a-f]+) actual=(?P<actual>0x[0-9a-f]+)"
+)
+
 
 def _sim_suite_name(workspace: dict[str, Any]) -> str:
     if _coremark_requested(workspace):
@@ -136,7 +145,11 @@ def _difftest_pass_counts(output: str) -> tuple[int, int] | None:
         compared = int(match.group("compared"))
     except ValueError:
         return None
-    return (commits, compared) if compared > 0 else None
+    if _DIFFTEST_SOURCE_RE.search(output):
+        skipped = _DIFFTEST_SKIP_RE.findall(output)
+        if len(dict(skipped)) != len(skipped) or sum(int(v) for _, v in skipped) != commits - compared:
+            return None
+    return (commits, compared) if 0 < compared <= commits else None
 
 
 def _sim_case_metrics(
@@ -193,6 +206,20 @@ def _sim_case_metrics(
             "message": message,
             "pc": pc_match.group(1) if pc_match else None,
         }
+        detail = _COMMIT_MISMATCH_RE.fullmatch(message)
+        if detail:
+            first_mismatch.update(detail.groupdict(), seq=int(detail["seq"]), rd=int(detail["rd"]))
+
+    commit_info = {}
+    source = _DIFFTEST_SOURCE_RE.search(output)
+    if source:
+        commit_info = {
+            "source": source[1],
+            "checked": ["pc", "next_pc", "gpr"],
+            "unchecked": ["insn", "memory", "trap", "interrupt", "csr"],
+        }
+        if difftest_pass_counts:
+            commit_info["skipped"] = {k: int(v) for k, v in _DIFFTEST_SKIP_RE.findall(output)}
 
     return {
         "cycles": _sim_cycles_from_output(output),
@@ -201,6 +228,7 @@ def _sim_case_metrics(
         "trap_code": trap_code,
         "timeout_accepted": timed_out and _arg_present(args, "--timeout-ok"),
         "difftest": {
+            **commit_info,
             "enabled": difftest_enabled,
             "status": difftest_status,
             "commits": difftest_pass_counts[0] if difftest_pass_counts else None,
@@ -294,6 +322,8 @@ def _case_terminal_output(
         f"Image       : {image or '-'}",
         f"Wave        : {wave or '-'}",
     ]
+    if metrics and metrics.get("difftest", {}).get("reason"):
+        lines.append(f"Reference comparison not performed: {metrics['difftest']['reason']}")
     if _is_coremark_case(case_name, image):
         compile_settings = metrics.get("compile", {}) if metrics else {}
         lines.extend([

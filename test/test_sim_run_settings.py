@@ -108,3 +108,4 @@ def test_how_the_step_runs_is_not_part_of_its_signature(tmp_path) -> None:
     assert _signature(tmp_path, sim_reuse_binary=True) == baseline
     # Whether waveforms exist is part of what the step produces.
     assert _signature(tmp_path, sim_dump_waveform=False) != baseline
+    assert _signature(tmp_path, sim_commit_trace=True) != baseline

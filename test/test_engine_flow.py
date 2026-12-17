@@ -129,6 +129,27 @@ def test_sim_metrics_capture_difftest_mismatch_and_progress():
     }
 
 
+@pytest.mark.parametrize("source", ["rvfi", "difftest_step"])
+def test_ordered_commit_metrics(source):
+    start = f"[soc-sim][difftest] compare starts at pc=0x80000000 source={source}\n"
+    skip = "[soc-sim][difftest] skipped: reason=boot count=13\n"
+    passed = "[soc-sim][difftest] passed: commits=15 compared=2\n"
+    record = _sim_case_metrics(["--diff"], 0, start + skip + passed, True)["difftest"]
+    assert record["source"] == source and record["skipped"] == {"boot": 13}
+    assert record["checked"] == ["pc", "next_pc", "gpr"]
+    assert {"memory", "trap", "interrupt", "csr", "insn"} <= set(record["unchecked"])
+    for skips in ("", skip * 2, skip.replace("13", "12")):
+        result = _sim_case_metrics(["--diff"], 0, start + skips + passed, True)
+        assert result["difftest"]["status"] == "incomplete"
+    mismatch = ("[DIFFTEST] x8 mismatch at pc=0x80000000 seq=13 insn=0x00000413 "
+                "rd=8 expected=0x00000000 actual=0x00000001")
+    result = _sim_case_metrics(["--diff"], 1, start + mismatch + "\n" + mismatch.replace("x8 ", "x9 "), False)
+    assert result["difftest"]["first_mismatch"] == {
+        "message": mismatch.removeprefix("[DIFFTEST] "), "field": "x8", "pc": "0x80000000",
+        "seq": 13, "insn": "0x00000413", "rd": 8, "expected": "0x00000000", "actual": "0x00000001",
+    }
+
+
 def test_sim_metrics_require_explicit_difftest_completion() -> None:
     incomplete = _sim_case_metrics(
         ["--diff"],
@@ -2652,6 +2673,11 @@ def test_sim_single_image_args_still_writes_cases_structure(tmp_path, monkeypatc
     assert metrics["trap_code"] == 0
     assert metrics["timeout_accepted"] is False
     assert metrics["difftest"]["status"] == "disabled"
+    assert metrics["difftest"]["reason"] == "Difftest was not requested"
+    assert "Reference comparison not performed" in Path(payload["cases"][0]["log"]).read_text()
+    ws["sim_commit_trace"] = True
+    assert engine.run_step("sim", rerun=True) == StateEnum.Incomplete
+    assert "sim.commit_trace requires difftest" in Path(payload["cases"][0]["log"]).read_text()
 
 
 def test_sim_history_tracks_failures_fixes_and_cycle_changes(tmp_path, monkeypatch):

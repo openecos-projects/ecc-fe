@@ -114,7 +114,10 @@ def _validate_handoff(policy: dict[str, Any]) -> None:
         if key in {"min_line", "min_toggle"}:
             if type(value) not in (int, float) or not 0 <= value <= 100:
                 raise ProjectConfigError(f"handoff.{key} must be a percentage from 0 to 100")
-        elif key in {"require_strict", "require_plan", "allow_waivers", "require_standalone", "fail_on_regression"}:
+        elif key in {
+            "require_strict", "require_plan", "allow_waivers", "require_standalone",
+            "require_difftest", "fail_on_regression",
+        }:
             if not isinstance(value, bool):
                 raise ProjectConfigError(f"handoff.{key} must be boolean")
         elif key in {"merge_runs", "required_cases"}:

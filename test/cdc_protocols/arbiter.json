@@ -1,0 +1,8 @@
+{
+  "formal": [
+    {"name":"safety", "config":"arbiter.sby", "task":"safety", "mode":"prove",
+     "properties":["exclusive", "requested", "progress"], "assumptions":[]},
+    {"name":"compete", "config":"arbiter.sby", "task":"reach", "mode":"cover",
+     "properties":["contention"], "assumptions":[]}
+  ]
+}

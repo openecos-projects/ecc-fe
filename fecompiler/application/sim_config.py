@@ -19,6 +19,12 @@ from fecompiler.application.values import (
     _positive_int,
     _resolve_optional_path,
 )
+from fecompiler.catalog.capabilities import (
+    adapt_sim_cpp_sources as _adapt_sim_cpp_sources_for_cpu,
+    cpu_supports_difftest as _cpu_supports_difftest,
+    supports_difftest as _supports_difftest,
+)
+from fecompiler.catalog.registry import DEFAULT_CORE_ID, workspace_core, workspace_core_id, workspace_soc
 from fecompiler.resources import resolve_difftest_reference_model
 from fecompiler.soc import soc_runtime_options
 from fecompiler.utility.atomic_write import atomic_write_json
@@ -37,20 +43,7 @@ DEFAULT_COREMARK_ITERATIONS = 1
 DEFAULT_COREMARK_TOTAL_DATA_SIZE = 2000
 DEFAULT_COREMARK_MAX_CYCLES = 200000000
 DEFAULT_COREMARK_HAS_FLOAT = True
-DIFFTEST_SOURCE_NAME = "difftest.cpp"
-DIFFTEST_STUB_SOURCE_NAME = "difftest_stub.cpp"
-_DIFFTEST_CUSTOM_CPU_IDS = {"custom-filelist", "standard-cpu-filelist"}
-_DIFFTEST_UNSUPPORTED_BUILTIN_CPU_IDS = {
-    "picorv32",
-    "scr1",
-    "ibex",
-    "cv32e40p",
-    "cva6",
-    "serv",
-    "femtorv32",
-    "vexriscv",
-    "darkriscv",
-}
+
 
 def _apply_default_soc_runtime_options(data: dict[str, Any]) -> bool:
     defaults = _default_soc_runtime_options(data)
@@ -73,7 +66,7 @@ def _apply_default_soc_runtime_options(data: dict[str, Any]) -> bool:
     )
     for field in scalar_fields:
         value = defaults.get(field, "")
-        if value:
+        if value or value is False:
             if str(data.get(field, "")).strip() and not _should_replace_soc_runtime_value(data, defaults, field):
                 continue
             if data.get(field) == value:
@@ -123,7 +116,7 @@ def _repair_workspace_sim_defaults(workspace: dict[str, Any]) -> bool:
     )
     for field in scalar_fields:
         value = defaults.get(field, "")
-        if value:
+        if value or value is False:
             if str(workspace.get(field, "")).strip() and not _should_replace_soc_runtime_value(workspace, defaults, field):
                 continue
             if workspace.get(field) == value:
@@ -143,12 +136,12 @@ def _repair_workspace_sim_defaults(workspace: dict[str, Any]) -> bool:
     existing_sources = _normalize_str_list(workspace.get("sim_cpp_sources", []))
     default_sources = _normalize_str_list(defaults.get("sim_cpp_sources", []))
     source_base = existing_sources or default_sources
-    adapted_sources = _adapt_sim_cpp_sources_for_cpu(workspace, source_base)
     if (
         default_sources
         and _should_replace_soc_runtime_list(workspace, defaults, "sim_cpp_sources")
     ):
-        adapted_sources = _adapt_sim_cpp_sources_for_cpu(workspace, default_sources)
+        source_base = default_sources
+    adapted_sources = _adapt_sim_cpp_sources_for_cpu({**workspace, **updates}, source_base)
     if adapted_sources and adapted_sources != existing_sources:
         updates["sim_cpp_sources"] = adapted_sources
 
@@ -183,7 +176,13 @@ def _with_cpu_runtime_options(data: dict[str, Any], defaults: dict[str, Any]) ->
     if not defaults:
         return {}
     out = dict(defaults)
-    out["sim_cpp_sources"] = _adapt_sim_cpp_sources_for_cpu(data, _normalize_str_list(out.get("sim_cpp_sources", [])))
+    out["soc_supports_difftest"] = (
+        _normalize_bool(data.get("soc_supports_difftest", True))
+        and defaults.get("soc_supports_difftest") is True
+    )
+    out["sim_cpp_sources"] = _adapt_sim_cpp_sources_for_cpu(
+        {**data, **out}, _normalize_str_list(out.get("sim_cpp_sources", []))
+    )
     return out
 
 
@@ -240,24 +239,6 @@ def _builtin_soc_runtime_roots() -> list[Path]:
     return roots
 
 
-def _adapt_sim_cpp_sources_for_cpu(data: dict[str, Any], sources: list[str]) -> list[str]:
-    if _supports_difftest(data):
-        return _replace_difftest_source(sources, DIFFTEST_STUB_SOURCE_NAME, DIFFTEST_SOURCE_NAME)
-    return _replace_difftest_source(sources, DIFFTEST_SOURCE_NAME, DIFFTEST_STUB_SOURCE_NAME)
-
-
-def _replace_difftest_source(sources: list[str], old_name: str, new_name: str) -> list[str]:
-    out: list[str] = []
-    seen: set[str] = set()
-    for source in sources:
-        path = Path(source)
-        candidate = str(path.with_name(new_name)) if path.name == old_name else source
-        if candidate and candidate not in seen:
-            seen.add(candidate)
-            out.append(candidate)
-    return out
-
-
 def _should_apply_soc_runtime_options(data: dict[str, Any]) -> bool:
     return any(
         str(data.get(field, "")).strip()
@@ -281,26 +262,6 @@ def _explicit_soc_root(data: dict[str, Any]) -> Path | None:
 def _soc_wrapper_id_from_root(root: Path) -> str:
     name = root.name
     return "ysyx-am-soc"
-
-
-def _normalize_workspace_soc_id(value: Any) -> str:
-    text = str(value or "").strip()
-    alias_map = {
-        "": "",
-        "SoC": "ysyx-am-soc",
-        "SoC2": "ysyx-am-soc",
-        "SoC3": "ysyx-am-soc",
-        "soc1": "ysyx-am-soc",
-        "soc2": "ysyx-am-soc",
-        "soc3": "ysyx-am-soc",
-        "ysyx-am-soc-alt": "ysyx-am-soc",
-        "ysyx-am-soc-extended": "ysyx-am-soc",
-    }
-    return alias_map.get(text, text)
-
-
-def _workspace_soc_id(workspace: dict[str, Any]) -> str:
-    return _normalize_workspace_soc_id(workspace.get("soc_wrapper_id") or workspace.get("soc_harness_id") or "")
 
 
 def _apply_sim_test_suite(
@@ -556,112 +517,33 @@ def _workspace_supported_test_suites(workspace: dict[str, Any]) -> list[str]:
 
 
 def _workspace_test_suite_contract(workspace: dict[str, Any]) -> tuple[bool, list[str]]:
-    core_supported = _expand_frontend_supported_test_suites(
-        _normalize_str_list(workspace.get("core_supported_test_suites", [])),
-    )
-    soc_supported = _expand_frontend_supported_test_suites(
-        _normalize_str_list(workspace.get("soc_supported_test_suites", [])),
-    )
-    has_core_contract = "core_supported_test_suites" in workspace
-    has_soc_contract = "soc_supported_test_suites" in workspace
-    if core_supported and soc_supported:
-        return True, [suite for suite in core_supported if suite in soc_supported]
-    if has_core_contract or has_soc_contract:
-        if has_core_contract and not core_supported:
+    # Explicit workspace lists can restrict the adapter, never expand it.
+    core = workspace_core({"core_id": workspace_core_id(workspace) or DEFAULT_CORE_ID})
+    soc = workspace_soc(workspace)
+    suites = None
+    for entry, field in ((core, "core_supported_test_suites"), (soc, "soc_supported_test_suites")):
+        if entry is not None and not entry.sim_ready:
             return True, []
-        if has_soc_contract and not soc_supported:
-            return True, []
-        soc_known, soc_fallback = _fallback_soc_test_suite_contract(workspace)
-        core_known, core_fallback = _fallback_core_test_suite_contract(workspace)
-        if core_supported:
-            return True, [suite for suite in core_supported if not soc_known or suite in soc_fallback]
-        if soc_supported:
-            return True, [suite for suite in soc_supported if not core_known or suite in core_fallback]
-
-    core_known, core_fallback = _fallback_core_test_suite_contract(workspace)
-    soc_known, soc_fallback = _fallback_soc_test_suite_contract(workspace)
-    if core_fallback and soc_fallback:
-        return True, [suite for suite in core_fallback if suite in soc_fallback]
-    if core_fallback:
-        return core_known, core_fallback
-    if soc_fallback:
-        if core_known:
-            return True, []
-        return soc_known, soc_fallback
-    return core_known or soc_known, []
-
-
-def _expand_frontend_supported_test_suites(suites: list[str]) -> list[str]:
-    return list(suites)
-
-
-def _fallback_core_test_suite_contract(workspace: dict[str, Any]) -> tuple[bool, list[str]]:
-    core_id = str(workspace.get("cpu_wrapper_id") or workspace.get("frontend_core_id") or "").strip()
-    if core_id == "darkriscv":
-        return True, []
-    return bool(core_id in {"picorv32", "scr1", "ibex", "cv32e40p", "cva6", "serv", "femtorv32", "vexriscv", "custom-filelist", "standard-cpu-filelist", ""}), _fallback_core_supported_test_suites(workspace)
-
-
-def _fallback_soc_test_suite_contract(workspace: dict[str, Any]) -> tuple[bool, list[str]]:
-    soc_id = _workspace_soc_id(workspace)
-    return soc_id == "ysyx-am-soc", _fallback_soc_supported_test_suites(workspace)
-
-
-def _fallback_core_supported_test_suites(workspace: dict[str, Any]) -> list[str]:
-    core_id = str(workspace.get("cpu_wrapper_id") or workspace.get("frontend_core_id") or "").strip()
-    if core_id in {"picorv32", "scr1", "ibex", "cv32e40p", "serv", "femtorv32", "vexriscv"}:
-        return ["cpu-tests", "smoke", "coremark"]
-    if core_id == "cva6":
-        return ["cpu-tests", "smoke"]
-    if core_id in {"custom-filelist", ""}:
-        return ["smoke", "cpu-tests", "coremark"]
-    if core_id == "standard-cpu-filelist":
-        return ["smoke", "cpu-tests", "coremark"]
-    return []
-
-
-def _fallback_soc_supported_test_suites(workspace: dict[str, Any]) -> list[str]:
-    soc_id = _workspace_soc_id(workspace)
-    if soc_id == "ysyx-am-soc":
-        return ["smoke", "cpu-tests", "coremark"]
-    return []
-
-
-def _cpu_supports_difftest(workspace: dict[str, Any]) -> bool:
-    core_id = str(workspace.get("cpu_wrapper_id") or workspace.get("frontend_core_id") or "").strip()
-    raw = workspace.get("cpu_supports_difftest")
-    if core_id in _DIFFTEST_UNSUPPORTED_BUILTIN_CPU_IDS:
-        return False
-    if core_id in _DIFFTEST_CUSTOM_CPU_IDS:
-        return _normalize_bool(raw) if raw is not None else False
-    if raw is not None:
-        return _normalize_bool(raw)
-    return True
-
-
-def _soc_supports_difftest(workspace: dict[str, Any]) -> bool:
-    raw = workspace.get("soc_supports_difftest")
-    if raw is not None:
-        return _normalize_bool(raw)
-    return True
-
-
-def _supports_difftest(workspace: dict[str, Any]) -> bool:
-    return _cpu_supports_difftest(workspace) and _soc_supports_difftest(workspace)
+        declared = _normalize_str_list(entry.data.get("supported_test_suites")) if entry else []
+        if field in workspace:
+            selected = _normalize_str_list(workspace[field])
+            allowed = [s for s in selected if not declared or s in declared]
+        elif entry is not None:
+            allowed = declared
+        else:
+            continue
+        suites = allowed if suites is None else [s for s in suites if s in allowed]
+    return suites is not None, suites or []
 
 
 def _workspace_core_label(workspace: dict[str, Any]) -> str:
-    core_id = str(workspace.get("cpu_wrapper_id") or workspace.get("frontend_core_id") or "selected CPU").strip()
-    if core_id == "picorv32":
-        return "PicoRV32"
-    return core_id or "selected CPU"
+    core = workspace_core(workspace)
+    return core.name if core else str(workspace.get("cpu_wrapper_id") or "selected CPU")
 
 
 def _workspace_soc_label(workspace: dict[str, Any]) -> str:
-    soc_id = _workspace_soc_id(workspace) or "selected SoC"
-    if soc_id.startswith("ysyx-am-soc"):
-        return "YSYX AM SoC"
-    return soc_id or "selected SoC"
+    soc = workspace_soc(workspace)
+    return soc.name if soc else str(workspace.get("soc_wrapper_id") or "selected SoC")
 
 
 def _workspace_soc_root(workspace: dict[str, Any]) -> Path | None:

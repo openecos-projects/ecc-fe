@@ -53,11 +53,13 @@ module ecos_picorv32_cpu_wrapper (
   input  [7:0]  io_slave_awlen,
   input  [2:0]  io_slave_awsize,
   input  [1:0]  io_slave_awburst,
+`ifndef ECOS_RVFI
   input         io_slave_awlock,
   input  [3:0]  io_slave_awcache,
   input  [2:0]  io_slave_awprot,
   input  [3:0]  io_slave_awqos,
   input  [3:0]  io_slave_awregion,
+`endif
   output        io_slave_wready,
   input         io_slave_wvalid,
   input  [31:0] io_slave_wdata,
@@ -74,11 +76,13 @@ module ecos_picorv32_cpu_wrapper (
   input  [7:0]  io_slave_arlen,
   input  [2:0]  io_slave_arsize,
   input  [1:0]  io_slave_arburst,
+`ifndef ECOS_RVFI
   input         io_slave_arlock,
   input  [3:0]  io_slave_arcache,
   input  [2:0]  io_slave_arprot,
   input  [3:0]  io_slave_arqos,
   input  [3:0]  io_slave_arregion,
+`endif
   input         io_slave_rready,
   output        io_slave_rvalid,
   output [1:0]  io_slave_rresp,
@@ -124,6 +128,25 @@ module ecos_picorv32_cpu_wrapper (
   wire [31:0] pico_eoi;
   wire        pico_trace_valid;
   wire [35:0] pico_trace_data;
+
+`ifdef ECOS_RVFI
+  wire rvfi_valid, rvfi_trap, rvfi_intr, rvfi_halt;
+  wire [63:0] rvfi_order;
+  wire [31:0] rvfi_pc_rdata, rvfi_pc_wdata, rvfi_insn, rvfi_rd_wdata;
+  wire [4:0] rvfi_rd_addr;
+  wire [31:0] rvfi_mem_addr, rvfi_mem_rdata, rvfi_mem_wdata;
+  wire [3:0] rvfi_mem_rmask, rvfi_mem_wmask;
+`ifndef SYNTHESIS
+  ecos_rvfi_difftest monitor (
+    .clock(clock), .reset(reset), .valid(rvfi_valid), .order(rvfi_order),
+    .pc(rvfi_pc_rdata), .npc(rvfi_pc_wdata), .insn(rvfi_insn),
+    .rd(rvfi_rd_addr), .wdata(rvfi_rd_wdata), .trap(rvfi_trap),
+    .intr(rvfi_intr), .halt(rvfi_halt), .mem_addr(rvfi_mem_addr),
+    .rmask(rvfi_mem_rmask), .wmask(rvfi_mem_wmask),
+    .mem_rdata(rvfi_mem_rdata), .mem_wdata(rvfi_mem_wdata)
+  );
+`endif
+`endif
 
   wire pico_write_req = pico_mem_valid && (pico_mem_wstrb != 4'b0000);
   wire pico_read_req = pico_mem_valid && (pico_mem_wstrb == 4'b0000);
@@ -200,6 +223,18 @@ module ecos_picorv32_cpu_wrapper (
     .pcpi_ready    (1'b0),
     .irq           ({31'b0, io_interrupt}),
     .eoi           (pico_eoi),
+`ifdef ECOS_RVFI
+    .rvfi_valid(rvfi_valid), .rvfi_order(rvfi_order), .rvfi_insn(rvfi_insn),
+    .rvfi_trap(rvfi_trap), .rvfi_intr(rvfi_intr), .rvfi_halt(rvfi_halt),
+    .rvfi_pc_rdata(rvfi_pc_rdata), .rvfi_pc_wdata(rvfi_pc_wdata),
+    .rvfi_rd_addr(rvfi_rd_addr), .rvfi_rd_wdata(rvfi_rd_wdata),
+    .rvfi_mem_addr(rvfi_mem_addr), .rvfi_mem_rmask(rvfi_mem_rmask),
+    .rvfi_mem_wmask(rvfi_mem_wmask), .rvfi_mem_rdata(rvfi_mem_rdata),
+    .rvfi_mem_wdata(rvfi_mem_wdata), .rvfi_mode(), .rvfi_ixl(),
+    .rvfi_rs1_addr(), .rvfi_rs2_addr(), .rvfi_rs1_rdata(), .rvfi_rs2_rdata(),
+    .rvfi_csr_mcycle_rmask(), .rvfi_csr_mcycle_wmask(), .rvfi_csr_mcycle_rdata(), .rvfi_csr_mcycle_wdata(),
+    .rvfi_csr_minstret_rmask(), .rvfi_csr_minstret_wmask(), .rvfi_csr_minstret_rdata(), .rvfi_csr_minstret_wdata(),
+`endif
     .trace_valid   (pico_trace_valid),
     .trace_data    (pico_trace_data)
   );
@@ -339,6 +374,7 @@ module ecos_picorv32_cpu_wrapper (
 
 endmodule
 
+`ifndef ECOS_RVFI
 module cpu_top (
   input         clock,
   input         reset,
@@ -468,3 +504,4 @@ module cpu_top (
   );
 
 endmodule
+`endif

@@ -80,6 +80,7 @@ including for a direct `--workspace` inside a project. Each setting is optional.
 | `merge_runs` | Unique earlier run names, oldest first. By default only the current run contributes. All runs must pass the verification requirements and agree on design inputs, ownership and points. |
 | `fail_on_regression` | Require a baseline in `merge_runs` and reject any decrease in either metric from the first run to the current run alone. |
 | `required_cases` | Exact passing case names, including expanded seeds. |
+| `require_difftest` | Defaults to false. Require a full `cpu_tests` run with successful differential comparison for every reported case. Pair with `required_cases` to pin the program list. |
 | `require_strict` | Require RTL verification with `testbench.strict`. |
 | `require_plan` | Require a passing functional coverage plan. |
 | `allow_waivers` | Set to false to reject waived functional goals. Defaults to true. |
@@ -89,6 +90,20 @@ A failed verification gate returns `handoff_not_ready` and retires an earlier
 manifest for this workspace at the selected destination. With
 `--allow-incomplete` the export records the blockers instead. Check the
 command result and `flow.status` before consuming the manifest.
+
+With `require_difftest`, every case must have a unique name, enabled comparison,
+passed status, no first mismatch and integer counts satisfying
+`0 < compared <= commits`. The difference must equal the sum of the positive
+integer counts in `metrics.difftest.skipped`. Only boot code (`boot`) and
+serial output stores (`uart`) are accepted for strict handoff. Rerun an older
+report if any exclusions lack reasons. The CPU driver must receive one absolute `--ref`
+path. The reference and selected C++ sources must match the SHA-256 digests
+recorded before simulation. Rerun older simulations without those digests.
+The manifest records `cases`, `commits`, `compared`, the aggregated `skipped` counts, `reference_sha256` and
+`harness_sha256` under `flow.handoff_policy.evidence.difftest`. With coverage
+thresholds or merged runs, each entry of `flow.handoff_policy.evidence.trend`
+carries its own `difftest` evidence. Some commits may be excluded by the
+adapter, so the two instruction counts can differ.
 
 ## Schema (version 1)
 

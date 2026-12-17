@@ -66,6 +66,17 @@ _CLOCK_PORT = re.compile(r"^(?:clk|clock)(?:_i|_in)?$|^(?:i_|in_)?(?:clk|clock)$
 _CLOCK_LIKE = re.compile(r"clk|clock", re.IGNORECASE)
 
 
+def _reference_passed(case: object, model: str) -> bool:
+    if not isinstance(case, dict) or case.get("ok") is not True:
+        return False
+    info = case.get("stimulus")
+    if not isinstance(info, dict) or info.get("reference") != model or info.get("reference_check") != "passed":
+        return False
+    result = info.get("scoreboard")
+    return (isinstance(result, dict) and type(result.get("compared")) is int
+            and result["compared"] > 0 and result.get("mismatches") == 0)
+
+
 def handoff(command_input: CommandInput, context: CommandContext) -> CommandResult:
     assert isinstance(command_input, HandoffInput)
     try:
@@ -103,8 +114,10 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
     rtl = parameters.get("frontend_design_kind") == GENERIC_RTL
     selected = rtl and str(parameters.get("testbench_case") or "").strip()
     strict = str(parameters.get("testbench_strict")).lower() in {"true", "1"}
+    reference = parameters.get("testbench_reference") or "off"
     check_report = rtl and not blockers and (
         strict or parameters.get("testbench_required") or parameters.get("testbench_coverage_plan")
+        or reference != "off" or parameters.get("testbench_expected")
     )
     if selected:
         blockers.append({"step": "sim", "reason": "diagnostic testbench.case selection, run the full suite"})
@@ -114,6 +127,11 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             verdict = read_json_object(report / "sim.rpt")
             if verdict.get("sim") != "pass" or verdict.get("cases_sha256") != _sha256(report / "cases.json"):
                 blockers.append({"step": "sim", "reason": "verification results changed or incomplete"})
+            elif reference != "off" or parameters.get("testbench_expected"):
+                evidence = read_json_object(report / "cases.json").get("cases")
+                if (reference == "off" or not isinstance(evidence, list) or not evidence
+                        or not all(_reference_passed(case, reference) for case in evidence)):
+                    blockers.append({"step": "sim", "reason": "required reference comparison incomplete"})
         except (OSError, ValueError, TypeError):
             blockers.append({"step": "sim", "reason": "verification results unavailable"})
     partial = None if blockers else _partial_suite_blocker(parameters, steps)
@@ -348,11 +366,11 @@ def _check_policy(policy: dict, context: CommandContext, workspace: dict, steps:
             return {"failures": [f"coverage for {summary.get('run', 'project')}: {reason}"]}
         return {**summary, "trend": list(result.records[1:])}
     if (
-        policy.get("required_cases") or policy.get("require_strict")
+        policy.get("required_cases") or policy.get("require_strict") or policy.get("require_difftest")
         or policy.get("require_plan") or not policy.get("allow_waivers", True)
     ):
         try:
-            check_verification(workspace, steps, policy)
+            return {"failures": [], **check_verification(workspace, steps, policy)}
         except (OSError, KeyError, TypeError, ValueError) as error:
             return {"failures": [f"verification: {error}"]}
     return {"failures": []}

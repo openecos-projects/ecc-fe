@@ -153,7 +153,8 @@ def test_flow_list_text_says_why_a_step_is_left_out(monkeypatch, tmp_path, capsy
 
     assert capsys.readouterr().out.splitlines()[-1] == (
         "  -  sim       not in this flow: an RTL design is simulated when it names "
-        "a testbench (testbench.top) or suite (testbench.suite)"
+        "a testbench (testbench.top) or suite (testbench.suite), "
+        "or requests generated inputs (testbench.stimulus)"
     )
 
 

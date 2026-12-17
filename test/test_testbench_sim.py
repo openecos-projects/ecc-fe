@@ -14,9 +14,10 @@ import pytest
 from fecompiler.allflow.profile import flow_steps, parameter_groups_outside
 from fecompiler.analysis.qor import write_step_qor
 from fecompiler.cli import main as cli_main
+from fecompiler.engine.provenance import build_step_provenance
 from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.fe.builder import build_step, build_step_space
-from fecompiler.tools.verilator import cocotb_sim, formal, four_state, testbench, verification
+from fecompiler.tools.verilator import cocotb_sim, formal, four_state, scoreboard, stimulus, testbench, verification
 from fecompiler.tools.verilator.sim import SimStep
 from fecompiler.tools.verilator.testbench import judge_run
 
@@ -98,6 +99,168 @@ def test_a_testbench_adds_the_sim_step_to_an_rtl_design() -> None:
     ]
     # A CPU is simulated on its harness whatever the testbench setting says.
     assert flow_steps({"testbench_top": "tb"}) == flow_steps({})
+
+
+@pytest.mark.parametrize("mode", ["auto", "fifo"])
+def test_generated_stimulus_is_opt_in(mode):
+    rtl = {"frontend_design_kind": "generic_rtl"}
+    assert flow_steps({**rtl, "testbench_stimulus": "off"}) == flow_steps(rtl)
+    assert flow_steps({**rtl, "testbench_stimulus": mode})[-1] == ("sim", "verilator")
+
+
+@pytest.mark.parametrize("key, value", [
+    ("top", "tb"), ("files", ["tb.sv"]), ("suite", "suite.json"), ("case", "check"),
+    ("strict", True), ("required", ["case"]), ("pass_pattern", "PASS"),
+    ("extra_args", ["--trace"]), ("coverage_plan", "goals.json"),
+])
+def test_generated_stimulus_preserves_user_requirements(tmp_path, key, value):
+    with pytest.raises(ValueError, match=f"testbench\\.{key}"):
+        stimulus.generate({f"testbench_{key}": value}, tmp_path, "auto")
+    assert not list(tmp_path.iterdir())
+
+
+def test_generated_input_budget_and_replay():
+    assert stimulus._vectors(3, 8, 1, False) == ("exhaustive", list(range(8)))
+    assert stimulus._vectors(0, 3, 1, True) == ("clock_only", [0] * 3)
+    assert stimulus._vectors(3, 8, 1, True)[0] == "boundary_random"
+    strategy, values = stimulus._vectors(80, 16, 13, False)
+    assert strategy == "boundary_random" and len(values) == 16
+    assert values[:2] == [0, (1 << 80) - 1]
+    assert values == stimulus._vectors(80, 16, 13, False)[1]
+    assert values != stimulus._vectors(80, 16, 14, False)[1]
+
+
+@pytest.mark.parametrize("data, marker", [
+    ("", True), ("0\t0\t1\n", False), ("0\t0\t1\n", True),
+    ("0\t0\t1\n2\t1\t0\n", True), ("0\t0\t1\n1\t1\tz\n", True),
+    ("0\t0\t1\n1\t1\n", True), ("0\t0\t1\n1\t1\t0\n", False),
+])
+def test_generated_trace_requires_contiguous_complete_samples(tmp_path, data, marker):
+    trace = tmp_path / "samples.tsv"
+    trace.write_text(data)
+    info = {"trace": trace, "columns": ["a", "y"], "expected_samples": 2,
+            "samples": 0, "strategy": "exhaustive"}
+    with pytest.raises(ValueError, match="Incomplete|malformed"):
+        stimulus.check_trace(info, "ECC_FE_STIMULUS_DONE 2" if marker else "")
+
+
+def _reference_info(**kwargs):
+    return {"strategy": "exhaustive", "inputs": ["a"], "input_widths": {"a": 1},
+            "outputs": {"y": 1}, "clock": None, "expected_samples": 2, "samples": 0,
+            "columns": ["a", "y"], "reference_check": "not_performed", **kwargs}
+
+
+@pytest.mark.parametrize("model,path,rounds", [
+    ("unknown", "", 1), ("trace", "", 1), ("trace", "missing.json", 1),
+    ("trace", "x.json", 2), ("adder", "", 1), ("fifo", "", 1), ("off", "x.json", 1),
+])
+def test_invalid_reference_never_silently_disables_simulation(tmp_path, model, path, rounds):
+    settings = {"frontend_design_kind": "generic_rtl", "directory": str(tmp_path),
+                "testbench_reference": model, "testbench_expected": path}
+    assert flow_steps(settings)[-1] == ("sim", "verilator")
+    with pytest.raises(ValueError):
+        scoreboard.configure(settings, _reference_info(), model, path, rounds)
+
+
+@pytest.mark.parametrize("raw", [
+    "not JSON", "[]", "{}", '{"events":[]}', '{"events":[],"events":[{"y":0},{"y":1}]}',
+    '{"events":[{"y":0}]}', '{"events":[{"y":0},{"y":1}]}',
+    '{"events":[{"y":0},{"y":1}],"inputs":[{"a":0}]}',
+    '{"events":[{"y":0},{"y":true}],"inputs":[{"a":0},{"a":1}]}',
+    '{"events":[{"y":0},{"y":2}],"inputs":[{"a":0},{"a":1}]}',
+    '{"events":[{"y":0},{"y":-1}],"inputs":[{"a":0},{"a":1}]}',
+    '{"events":[{"y":0},{"x":1}],"inputs":[{"a":0},{"a":1}]}',
+    '{"valid":"a","events":[{"y":0}],"inputs":[{"a":0},{"a":1}]}',
+])
+def test_invalid_reference_data_is_rejected(tmp_path, raw):
+    path = tmp_path / "expected.json"
+    path.write_text(raw)
+    with pytest.raises(ValueError):
+        scoreboard.configure({}, _reference_info(), "trace", str(path), 1)
+
+
+@pytest.mark.parametrize("first,status", [("0", "passed"), ("1", "incomplete")])
+def test_trace_input_alignment(tmp_path, first, status):
+    (tmp_path / "ref.json").write_text('{"events":[{"y":0},{"y":1}],"inputs":[{"a":0},{"a":1}]}')
+    trace = tmp_path / "samples.tsv"
+    trace.write_text(f"0\t{first}\t0\n1\t1\t1\n")
+    info = _reference_info(trace=str(trace))
+    data = scoreboard.configure({"directory": str(tmp_path)}, info, "trace", "ref.json", 1)
+    board = scoreboard.Scoreboard(info, data)
+    failure = stimulus.check_trace(info, "ECC_FE_STIMULUS_DONE 2", board)
+    assert info["sampling"] == "complete" and info["reference_check"] == status
+    if failure:
+        assert failure["kind"] == "reference_input"
+        assert board.result["compared"] == 0 and board.result["mismatches"] == 1
+    else:
+        assert board.result == {"compared": 2, "mismatches": 0}
+
+
+@pytest.mark.parametrize("valid,problem", [([0, 1], None), ([0, 0], "missing"), ([1, 1], "extra")])
+def test_reference_valid_consumes_exactly_one_event(tmp_path, valid, problem):
+    path = tmp_path / "events.json"
+    path.write_text('{"valid":"commit","events":[{"rd":5}]}')
+    info = _reference_info(clock="clk", outputs={"commit": 1, "rd": 5}, inputs=[], samples=2)
+    data = scoreboard.configure({}, info, "trace", str(path), 1)
+    board = scoreboard.Scoreboard(info, data)
+    for index, flag in enumerate(valid):
+        board.observe(index, {"commit": flag, "rd": 5 if flag else 0})
+    failure = board.finish()
+    if problem:
+        assert info["reference_check"] == "failed"
+        assert failure["first_difference"]["actual"] == problem
+    else:
+        assert failure is None and board.result["compared"] == 1
+
+
+@pytest.mark.parametrize("depth", [1, 2, 4, 16])
+def test_fifo_drain_includes_pending_offer(depth):
+    for seed in range(100):
+        occupancy = 0
+        held = False
+        for vector in stimulus._fifo_vectors(8, 256, seed, depth):
+            if vector & (1 << 10):
+                occupancy = 0
+                held = False
+                continue
+            offered = held or bool(vector & (1 << 9))
+            accepted = offered and occupancy < depth
+            consumed = occupancy > 0 and bool(vector & (1 << 8))
+            occupancy += int(accepted) - int(consumed)
+            held = offered and not accepted
+        assert not held and occupancy == 0, seed
+
+
+def test_reference_fifo_checks_control_reset_and_stalled_data():
+    info = _reference_info(strategy="fifo", fifo_depth=1, reset="rst_n:low")
+    scoreboard.configure({}, info, "fifo", "", 1)
+    board = scoreboard.Scoreboard(info, {})
+    write = dict(rst_n=1, in_data=9, in_ready=1, in_valid=1, out_ready=0, out_valid=0)
+    board.observe(0, write)
+    board.observe(1, {**write, "rst_n": 0})
+    board.observe(2, write)
+    stall = {**write, "in_ready": 0, "out_valid": 1, "out_data": 9}
+    board.observe(3, stall)
+    board.observe(4, {**stall, "out_data": 8})
+    board.observe(5, {**stall, "in_ready": 1, "out_ready": 1})
+    assert board.finish()["first_difference"] == {
+        "signal": "out_data", "sample": 4, "event": 3, "expected": 9, "actual": 8,
+    }
+    assert board.result["mismatches"] == 2 and board.result["reads"] == 1
+
+
+def test_generated_clock_constraints():
+    interface = {
+        "clock": "clk", "clock_candidates": ["clk"], "reset_candidates": [],
+        "edges": {}, "ports": [{"name": "clk", "direction": "input", "width": 1}],
+    }
+    with pytest.raises(ValueError, match="testbench.edge"):
+        stimulus._timing(interface, "", "auto")
+    assert stimulus._timing(interface, "", "negedge") == ("negedge", "", 0)
+    with pytest.raises(ValueError, match="Multiple clocks"):
+        stimulus._timing({**interface, "clock_candidates": ["clk", "clk2"]}, "", "posedge")
+    with pytest.raises(ValueError, match="testbench.edge"):
+        stimulus._timing({**interface, "edges": {"clk": ["negedge", "posedge"]}}, "", "posedge")
 
 
 def test_parameter_groups_follow_the_design() -> None:
@@ -791,6 +954,13 @@ def test_suite_reuses_each_build_and_gates_every_seed(tmp_path, sources, monkeyp
     {"cases": [{"name": "conflict", "seeds": [2], "plusargs": ["+seed=1"]}]},
     {"cases": [{"name": "dup"}], "formal": [{"name": "dup", "config": "x.sby"}]},
     {"formal": [{"name": "unsafe", "config": "x.sby", "task": "-f"}]},
+    *({"formal": [{"name": "job", "config": "job.sby", **fields}]} for fields in (
+        {"mode": "unknown"}, {"min_depth": 8}, {"mode": "bmc", "min_depth": True},
+        {"mode": "bmc", "min_depth": 0}, {"mode": "prove", "min_depth": 4},
+        {"properties": []}, {"assumptions": ["reset", "reset"]}, {"crossings": []},
+        {"crossings": [{"kind": "cdc", "from": "a", "to": "b", "property": "check"}]},
+        {"properties": ["check"], "crossings": [{"kind": "rdc", "from": "a", "property": "check"}]},
+    )),
 ])
 def test_invalid_suite_cannot_pass(tmp_path, sources, monkeypatch, manifest):
     workspace = _suite(tmp_path, sources, manifest)
@@ -847,6 +1017,106 @@ def test_formal_requires_both_pass_status_and_successful_exit(tmp_path, sources,
     assert error["returncode"] == 1
     assert timeout["failure"]["kind"] == "timeout"
     assert good["ok"] and good["formal_status"] == "PASS"
+
+
+@pytest.mark.parametrize("status,mode,summary,expected", [
+    ("PASS", "cover", "reached cover statement dut.rule at file.sv:3", "reached"),
+    ("PASS", "cover", "reached cover statement dut.other at file.sv:3", "inconclusive"),
+    ("FAIL", "prove", "failed assertion dut.rule at file.sv:3", "counterexample"),
+    ("FAIL", "bmc", "failed assertion dut.rule at file.sv:3 step 54", "counterexample"),
+    ("FAIL", "cover", "unreached cover statement dut.rule at file.sv:3", "not_reached"),
+    ("UNKNOWN", "prove", "", "inconclusive"),
+])
+def test_formal_observations(tmp_path, sources, monkeypatch, status, mode, summary, expected):
+    (tmp_path / "job.sby").touch()
+    job = {"name": "job", "config": "job.sby", "properties": ["rule"], "mode": mode}
+    workspace = _suite(tmp_path, sources, {"formal": [job]}, testbench_strict=True)
+
+    def sby(command, **options):
+        work = Path(command[2])
+        (work / "model").mkdir(parents=True)
+        (work / "status").write_text(status)
+        (work / status).write_text("  " + summary + "\n")
+        (work / "config.sby").write_text(f"[options]\nmode {mode}\n")
+        kind = "$cover" if mode == "cover" else "$assert"
+        (work / "model/design_prep.il").write_text(f"cell {kind} \\rule\nend\n")
+        return ToolResult(0, "")
+
+    monkeypatch.setattr(formal, "run_tool", sby)
+    step = _sim_step(workspace)
+    SimStep().run(step, workspace)
+    case, = _report(step)["cases"]
+    assert case["ok"] == (expected == "reached")
+    assert case["formal_result"] == expected
+    assert json.loads(Path(step.report["step"]).read_text())["formal_results"] == {"job": expected}
+    if expected in {"reached", "counterexample"}:
+        event, = case["formal_evidence"]["observations"]
+        assert event["source"] == "file.sv:3"
+        assert event["step"] == (54 if "step 54" in summary else None)
+    if expected == "inconclusive":
+        assert case["status"] == "unverified"
+
+
+@pytest.mark.parametrize("options,extra,reason", [
+    ("mode bmc\ndepth 16", {}, "required 64 steps"),
+    ("mode bmc\ndepth 64\nskip 1", {}, "required 64 steps"),
+    ("mode bmc\ndepth 64", {"mode": "prove"}, "required mode prove"),
+    ("mode bmc\ndepth 64", {"assumptions": []}, "expected assumptions"),
+    ("mode bmc\ndepth 64", {"properties": ["absent"]}, "missing or ambiguous"),
+    ("mode prove\nskip 1", {"mode": "prove"}, "skipped initial steps"),
+])
+def test_formal_requirements_even_without_strict(tmp_path, monkeypatch, options, extra, reason):
+    config = tmp_path / "job.sby"
+    config.touch()
+
+    def sby(command, **kwargs):
+        work = Path(command[2])
+        (work / "model").mkdir(parents=True)
+        (work / "status").write_text("PASS")
+        (work / "config.sby").write_text(f"[options]\n{options}\n")
+        (work / "model/design_prep.il").write_text("cell $assert \\ok\nend\ncell $assume \\clock\nend\n")
+        return ToolResult(0, "")
+
+    monkeypatch.setattr(formal, "run_tool", sby)
+    job = {"name": "test", "config": str(config), "mode": "bmc", **extra}
+    if job["mode"] == "bmc":
+        job["min_depth"] = 64
+    result = formal.run_formal(job, tmp_path, tmp_path)
+    assert result["failure"]["kind"] == "unverified" and reason in result["failure"]["message"]
+    assert result["formal_result"] == "inconclusive"
+
+
+def test_formal_crossings_require_unambiguous_domains_and_track_inputs(tmp_path, sources):
+    link = {"from": "src", "to": "q", "kind": "rdc", "property": "release"}
+    job = {"name": "job", "config": "job.sby", "properties": ["release"], "crossings": [link]}
+    workspace = _suite(tmp_path, sources, {"formal": [job]})
+    directory = Path(workspace["directory"]) / "review_fe/report"
+    directory.mkdir(parents=True)
+    assert formal.crossing_context(directory)["gaps"]
+    main = {"status": "completed", "top": "top", "clock_groups": [["A"]], "constraints": {"status": "checked"}}
+    review = directory / "rtl_review.json"
+    review.write_text(json.dumps({"clockcross": main}))
+    row = {"from": "src", "to": "q", "from_domain": "rst_n", "to_domain": "other_n"}
+    data = {"tool": "clockcross", "top": "top", "reset_crossings": [row]}
+    report = directory / "clockcross.json"
+    report.write_text(json.dumps(data))
+
+    def signature():
+        return build_step_provenance(workspace, "sim", "verilator", None, source={})["signature"]
+
+    initial = signature()
+    context = formal.crossing_context(directory)
+    bound = formal._bind_crossings([link], context)
+    assert not bound["gaps"] and bound["links"][0]["matches"][0]["from_domain"] == "rst_n"
+    assert formal._bind_crossings([{**link, "kind": "cdc"}], context)["gaps"]
+    data["reset_crossings"].append({**row, "to_domain": "third_n"})
+    report.write_text(json.dumps(data))
+    assert signature() != initial
+    assert formal._bind_crossings([link], formal.crossing_context(directory))["gaps"]
+    main.update(constraints=None, domain_check={})
+    review.write_text(json.dumps({"clockcross": main}))
+    gaps = formal.crossing_context(directory)["gaps"]
+    assert "Clock constraints: unknown" in gaps and "Missing or inconsistent clockcross_domains.json" in gaps
 
 
 def test_formal_only_project_checks_sby_instead_of_build_tools(tmp_path, sources, capsys):

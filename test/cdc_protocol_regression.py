@@ -77,6 +77,7 @@ def formal(base: Path) -> None:
         "fifo": "fifo_capacity", "duplicate": "single_delivery",
         "bus": "coherent_bus", "reset": "dst_release",
         "lost": "delivery_deadline", "order": "ordered_data",
+        "pulse": "delivery_deadline", "rejoin": "coherent_bus",
     }
     # SBY expects FAIL only on the deliberately faulty tasks. Also require
     # the specific counterexample so an unrelated failure cannot pass.
@@ -85,7 +86,7 @@ def formal(base: Path) -> None:
     ], cwd=FIXTURES, capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(f"Formal regression failed\n{result.stdout[-3000:]}\n{result.stderr}")
-    for task in ["good", "reach", *failures]:
+    for task in ["good", "short", "reach", "duplicate_reach", *failures]:
         directory = base / f"formal_{task}"
         status = "FAIL" if task in failures else "PASS"
         summary = (directory / status).read_text()
@@ -93,8 +94,8 @@ def formal(base: Path) -> None:
             expected = f"failed assertion formal_top.{failures[task]} "
             if expected not in summary or not (directory / "engine_0/trace.vcd").is_file():
                 raise RuntimeError(f"{task}: expected {expected}\n{summary}")
-        if task == "reach":
-            for goal in ("full_queue", "read_word", "next_request"):
+        if task in ("reach", "duplicate_reach"):
+            for goal in ("released", "full_queue", "read_word", "delivered", "next_request"):
                 if f"reached cover statement formal_top.{goal} " not in summary:
                     raise RuntimeError(f"Missing coverage for {goal}\n{summary}")
         print(f"{task}: {status} as expected", flush=True)
