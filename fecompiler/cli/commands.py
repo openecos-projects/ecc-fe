@@ -1307,7 +1307,8 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             records.append({**record, "status": "fail", "error": str(error)})
         else:
             records.append({**record, "status": "pass", "path": str(path)})
-    steps = _flow_step_names(context)
+    # An RTL project's settings can enable or disable sim after template creation.
+    steps = tuple(name for name, _ in profile_flow_steps(rtl)) if rtl else _flow_step_names(context)
     plan = rtl.get("testbench_coverage_plan")
     if plan and command_input.step in (None, "", "sim"):
         try:
@@ -1317,8 +1318,6 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                 "kind": "doctor_check", "check": "testbench.coverage_plan", "required": True,
                 "status": "fail", "label": "RTL functional coverage plan", "error": str(error),
             })
-    if (rtl.get("testbench_suite") or plan) and "sim" not in steps:
-        steps = (*steps, "sim")
     relevant = _doctor_requirements(command_input.step, steps)
     if command_input.step == "sim" and rtl.get("testbench_stimulus") in ("auto", "fifo"):
         relevant = _doctor_requirements("elab") + relevant

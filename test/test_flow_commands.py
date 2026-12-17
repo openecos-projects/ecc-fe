@@ -285,3 +285,12 @@ def test_generated_sim_checks_cover_the_configured_tools(monkeypatch, tmp_path, 
     assert set(record["programs"]) == tools
     assert set(record["environment_checks"]) == tools | {"cxx", "make"}
     assert ("fecompiler/tools/verilator/gate.py" in record["stale_when"]["sources"]) == gate
+    _, records = _call(capsys, "doctor", "--project", str(project))
+    required = {r["check"] for r in records if r.get("required") and "check" in r}
+    assert tools | {"cxx", "make"} <= required
+    assert "riscv" not in required
+    if not gate:
+        assert not required.intersection({"yosys", "iverilog", "vvp"})
+        _ok(capsys, "param", "set", "testbench.stimulus", "off", "--project", str(project))
+        _, records = _call(capsys, "doctor", "--project", str(project))
+        assert not {"cxx", "make"}.intersection(r.get("check") for r in records)
