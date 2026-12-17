@@ -1030,7 +1030,32 @@ uv run --frozen --group test --python 3.11 python test/cpu_adapter_regression.py
 看到 `20 compared, smoke handoff blocked` 表示脚本已核对程序指令编码、累加结果、分支去向和差分记录。
 退出写操作触发仿真结束，不计入这 20 条。短测试只运行了一个程序，因此正常交接仍会被拦截。
 可加 `--fault-filelist /path/to/fault.f`，让另一个监视器副本将 `0x80000000` 处的 `x8` 写回值从 0 报成 1。
-脚本要求两次程序映像一致，并检查首次差异和交接拦截。未提供故障清单时，外部核只跑正常测试。
+脚本要求两次程序映像一致，并检查首次差异和交接拦截。未提供故障清单时，外部核不做故障注入。
+
+### 新核接入时检查栈读写
+
+无栈程序通过后，可用 `--check-stack` 追加标准 C 程序 `add.soc`。两个程序使用相同的 CPU
+和地址声明。以下命令从源码根目录运行，第一条检查仓库里的两款核。第二条故意让 YSYX
+的数据范围少覆盖栈顶四字节，检查工具能否在启动标准程序前给出准确的错误。
+
+```bash
+uv run --frozen --group test --python 3.11 python test/cpu_adapter_regression.py \
+  --check-stack --fetch-range 0x20000000-0x200fffff --fetch-range 0x80000000-0x87ffffff \
+  --data-range 0x80000000-0x87ffffff
+uv run --frozen --group test --python 3.11 python test/cpu_adapter_regression.py \
+  --cpu-filelist examples/ysyx_00000000/filelist.cpu.f --cpu-top-module ysyx_00000000 \
+  --expect-stack-conflict --data-range 0x80000000-0x80008ffb
+```
+
+- `--check-stack` 要求 `add.soc` 自检和差分通过。脚本将已比对指令的编码与程序映像核对，
+  用寄存器 `x2`（栈指针 `sp`）的写回值和指令中的有符号偏移量，计算 `lw` 和 `sw`
+  的字地址。要求栈内既有读也有写，读取的位置此前写过。输出中的 `stack loads` 和
+  `stores` 是本次的读写次数，可能随编译器变化。若使用 RVFI，还会核对监视器报告的地址和
+  读写字节掩码。这项检查不覆盖其他寻址方式，也没有独立观测总线上的数据。
+- `--expect-stack-conflict` 要求无栈程序通过，标准程序因栈超出 `sim.cpu_data_ranges`
+  被拦截，未产生仿真用例或指令记录，且交接被拒绝。其他失败会使脚本报错。
+  测试自己的核时，替换文件清单和顶层，按真实情况重复传入 `--data-range` 或
+  `--fetch-range`。两种栈检查互斥，省略时仍只运行无栈程序。
 
 ### 在仿真前检查 CPU 地址范围
 

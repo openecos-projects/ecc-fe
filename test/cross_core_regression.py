@@ -96,7 +96,7 @@ def simulate(directory, source, *, fault=False, march="rv32i_zicsr"):
     return {c["name"]: c for c in cases}
 
 
-def records(case, source):
+def commit_events(case, source):
     diff = case["metrics"]["difftest"]
     assert case["ok"] and diff["source"] == source and diff["status"] == "passed"
     counts = Counter()
@@ -105,9 +105,14 @@ def records(case, source):
             event = json.loads(line)
             assert event["seq"] == seq and ("memory" in event) == (source == "rvfi")
             counts[event["result"]] += 1
-            yield tuple(event[key] for key in COMMON)
+            yield event
     assert sum(counts.values()) == diff["commits"]
     assert counts.pop("compared") == diff["compared"] > 0 and counts == diff["skipped"]
+
+
+def records(case, source):
+    for event in commit_events(case, source):
+        yield tuple(event[key] for key in COMMON)
 
 
 def main():
