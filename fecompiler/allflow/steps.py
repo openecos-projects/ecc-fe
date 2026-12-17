@@ -57,12 +57,22 @@ class StepDefinition:
     def directory(self, workspace_dir: str | Path) -> Path:
         return Path(workspace_dir) / self.directory_name
 
+    def _uses_gate_sim(self, settings: dict[str, Any]) -> bool:
+        return self.name == "sim" and str(settings.get("testbench_gate", "")).lower() in {
+            "true", "1", "yes", "on",
+        }
+
+    def sources_for(self, settings: dict[str, Any]) -> tuple[str, ...]:
+        if self._uses_gate_sim(settings):
+            return (*self.source_files, "tools/verilator/gate.py",
+                    "tools/review/probe_script.py", "tools/review/yosys_env.py")
+        return self.source_files
+
     def executables_for(self, settings: dict[str, Any]) -> tuple[str, ...]:
         """Track optional tools only for steps configured to use them."""
         if self.name == "sim" and settings.get("testbench_suite:tools"):
             return tuple(settings["testbench_suite:tools"])
-        if (self.name == "sim" and
-                str(settings.get("testbench_gate", "")).lower() in {"true", "1", "yes", "on"}):
+        if self._uses_gate_sim(settings):
             return ("slang", "yosys", "iverilog", "vvp", *self.executables)
         if self.name == "sim" and settings.get("testbench_stimulus") in ("auto", "fifo"):
             return ("slang", *self.executables)

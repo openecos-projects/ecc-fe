@@ -263,7 +263,7 @@ def _tool_identity(step_name: str, tool: str, configuration: dict[str, Any]) -> 
     source_files = [
         root / "fecompiler" / relative
         for relative in (
-            *(definition.source_files if definition else ()),
+            *(definition.sources_for(configuration) if definition else ()),
             *((step_qor_source_file(step_name),) if definition else ()),
             *_COMMON_STEP_SOURCE_FILES,
         )

@@ -274,3 +274,20 @@ def test_no_source_named_in_a_signature_is_missing() -> None:
         missing = [name for name, digest in identity["runner_sources"].items() if not digest]
         assert missing == [], f"{definition.name}: {missing}"
         assert all((root.parent / name).is_file() for name in identity["runner_sources"])
+
+
+def test_gate_comparator_is_tracked_only_when_used(tmp_path, monkeypatch):
+    monkeypatch.setattr(provenance, "frontend_repo_root", lambda: tmp_path)
+    path = "fecompiler/tools/verilator/gate.py"
+    comparator = tmp_path / path
+    comparator.parent.mkdir(parents=True)
+    comparator.write_text("first")
+    enabled = {"testbench_stimulus": "auto", "testbench_gate": True}
+    disabled = {**enabled, "testbench_gate": False}
+    before = provenance._tool_identity("sim", "verilator", enabled)
+    plain = provenance._tool_identity("sim", "verilator", disabled)
+    comparator.write_text("second")
+    after = provenance._tool_identity("sim", "verilator", enabled)
+    assert before["runner_sources"].get(path) != after["runner_sources"].get(path)
+    assert path not in plain["runner_sources"]
+    assert plain == provenance._tool_identity("sim", "verilator", disabled)

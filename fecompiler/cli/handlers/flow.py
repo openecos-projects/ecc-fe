@@ -90,7 +90,7 @@ def show_step(command_input: CommandInput, context: CommandContext) -> CommandRe
         checks.remove("riscv")
         if parameters.get("testbench_stimulus") in ("auto", "fifo"):
             programs = list(definition.executables_for(parameters))
-            checks.insert(0, "slang")
+            checks = programs + [check for check in checks if check not in programs]
         if parameters.get("testbench_suite"):
             base = context.workspace_dir if context.workspace_mode else context.project_dir
             try:
@@ -140,7 +140,7 @@ def show_step(command_input: CommandInput, context: CommandContext) -> CommandRe
                 key for key in definition.config_fields if key not in _PARAMETER_NAMES
             ],
             "programs": programs,
-            "sources": [f"fecompiler/{path}" for path in definition.source_files],
+            "sources": [f"fecompiler/{path}" for path in definition.sources_for(parameters)],
         },
     }
     if included:

@@ -271,3 +271,17 @@ def test_every_registered_step_can_be_shown(cpu_project, capsys, definition):
     assert record["stale_when"]["programs"] == list(definition.executables)
     for parameter in record["parameters"]:
         assert definition.name in parameter or parameter.startswith(("design.", "testbench."))
+
+
+@pytest.mark.parametrize("gate", [False, True])
+def test_generated_sim_checks_cover_the_configured_tools(monkeypatch, tmp_path, capsys, gate):
+    project = _rtl_project(monkeypatch, tmp_path, capsys, testbench=False)
+    for key, value in (("testbench.stimulus", "auto"), ("testbench.gate", str(gate).lower())):
+        _ok(capsys, "param", "set", key, value, "--project", str(project))
+    record, = _ok(capsys, "flow", "show", "sim", "--project", str(project))
+    tools = {"slang", "verilator"}
+    if gate:
+        tools.update({"yosys", "iverilog", "vvp"})
+    assert set(record["programs"]) == tools
+    assert set(record["environment_checks"]) == tools | {"cxx", "make"}
+    assert ("fecompiler/tools/verilator/gate.py" in record["stale_when"]["sources"]) == gate
