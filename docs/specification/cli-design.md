@@ -846,6 +846,8 @@ sim.compile_opt_level
 sim.compile_march
 sim.compile_mabi
 sim.compile_extra_cflags
+sim.cpu_fetch_ranges
+sim.cpu_data_ranges
 sim.coremark_iterations
 sim.coremark_total_data_size
 sim.coremark_max_cycles
@@ -1274,6 +1276,15 @@ and readiness rules are specified in
 [handoff-manifest.md](handoff-manifest.md).
 
 ### Test cases of a CPU run
+
+On ysyxSoC, `sim.cpu_fetch_ranges` and `sim.cpu_data_ranges` optionally declare
+inclusive hexadecimal ranges at the CPU socket (such as
+`["0x80000000-0x87ffffff"]`). Each defaults to an empty list meaning unknown.
+Source-built cases check the linked code, data and stack against the declared
+ranges before the first simulator process starts. A conflict leaves an empty
+case list and a `preflight_error`. Executed cases report layout and missing
+declarations in `metrics.memory`. A raw image alone cannot establish stack
+or section bounds and cannot be used with these declarations.
 
 `sim.cases` selects the cases of the CPU test suite a run simulates: `smoke`
 (the default) a quick selection of one case, `all` every case of the suite.

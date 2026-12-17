@@ -259,7 +259,6 @@ def _sim_case_program(workspace: dict[str, Any], image: str, sources: list[Path]
         if image_name.endswith(".soc.bin")
         else image_path.stem
     )
-    output_prefix = image_path.parent / program_name
 
     source_path: Path | None = None
     for candidate in sources:
@@ -276,10 +275,10 @@ def _sim_case_program(workspace: dict[str, Any], image: str, sources: list[Path]
 
     return {
         "source": str(source_path) if source_path is not None else "",
-        "elf": existing(output_prefix.with_suffix(".elf")),
-        "binary": existing(output_prefix.with_suffix(".bin")),
+        "elf": existing(image_path.parent / f"{program_name}.elf"),
+        "binary": existing(image_path.parent / f"{program_name}.bin"),
         "image": str(image_path),
-        "disassembly": existing(output_prefix.with_suffix(".txt")),
+        "disassembly": existing(image_path.parent / f"{program_name}.txt"),
     }
 
 

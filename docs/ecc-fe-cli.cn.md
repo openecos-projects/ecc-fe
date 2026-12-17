@@ -953,7 +953,7 @@ ecc-fe catalog validate --cpu-filelist examples/ysyx_00000000/filelist.cpu.f \
 预编译映像按调用者声明的目标检查，工具不会从裸二进制还原指令集。
 
 使用其他可信的本机参考库时，在解析符号链接后的库文件旁放置同名加 `.json` 的文件。
-例如 `model.so.json` 包含三个字段，`sha256` 为 `sha256sum model.so` 输出的摘要，
+例如 `model.so.json` 包含三个必填字段，`sha256` 为 `sha256sum model.so` 输出的摘要，
 `isa` 为该库实际支持的指令集，`abi` 为 `ecos-rv32-gpr32-csr16-pc-v1`。
 这个接口按顺序传递 32 个通用寄存器、16 个控制状态寄存器槽位和程序计数器，每项 32 位。
 声明仅供兼容性检查，加载动态库会执行本机代码，请先确认来源可信。
@@ -1032,9 +1032,40 @@ uv run --frozen --group test --python 3.11 python test/cpu_adapter_regression.py
 可加 `--fault-filelist /path/to/fault.f`，让另一个监视器副本将 `0x80000000` 处的 `x8` 写回值从 0 报成 1。
 脚本要求两次程序映像一致，并检查首次差异和交接拦截。未提供故障清单时，外部核只跑正常测试。
 
-若短测试通过而标准 `add.soc` 在第一次写栈时失败，请核对核内允许的数据地址范围和
-[`linker.ld`](../fecompiler/thirdparty/SoC/tests/common/linker.ld) 中的栈位置。
-复位后能取到指令，只说明取指路径可用。运行完整 C 程序还需要读写栈和数据区。
+### 在仿真前检查 CPU 地址范围
+
+复位后能取到指令，只说明取指路径可用。运行 C 程序还需要读写栈和数据区。
+在上面的 PicoRV32 工程中，可以按适配器接入 ysyxSoC 后的地址分别声明这两类范围。
+每段用十六进制写起止地址，两端都包含。相邻区间可以合并，中间缺一个字节也会报错。
+
+```bash
+ecc-fe run --project pico-rvfi --run-id memory --set sim.cases=smoke \
+  --set sim.compile_march=rv32i_zicsr --set sim.dump_waveform=false \
+  --set 'sim.cpu_fetch_ranges=["0x20000000-0x200fffff","0x80000000-0x87ffffff"]' \
+  --set 'sim.cpu_data_ranges=["0x80000000-0x87ffffff"]'
+```
+
+上述范围仅用于演示。接入其他核时按实际地址译码和适配器转换填写。两个参数都可省略。
+ECC-FE 会检查已知的平台和程序布局，将缺少声明的部分列入 `metrics.memory.unchecked`。
+它不会从任意 RTL 自动推断可访问范围，也不会修改 CPU 的地址映射。
+
+1. 差分模式下，ysyxSoC 从 `0x20000000` 启动，驱动从映像偏移 `0x100` 取出程序，
+   将其装入 `0x80000000`，并让参考模型从同一地址执行。取指声明需覆盖预留的启动区和程序代码。
+   直接启动的程序使用平台启动窗口及核声明的入口偏移，无需参考库。
+2. 测试程序链接后，ECC-FE 用同一工具链的 `objdump` 读取 ELF 可执行文件，核对入口、
+   装载内容、代码段、数据段和栈。所有选中程序检查结束后才启动仿真。
+   随附的 [linker.ld](../fecompiler/thirdparty/SoC/tests/common/linker.ld) 只在程序引用
+   `_stack_pointer` 时导出该符号。无栈短程序的 `stack` 为 `null`。旧版链接脚本可能始终导出该符号。
+3. 查看 `runs/memory/sim_verilator/report/cases.json`。运行的每个用例在 `metrics.memory`
+   中记录地址。发生冲突时 `cases` 为空，`preflight_error` 给出原因。例如 `add.soc` 的栈为
+   `0x80001000-0x80008fff`，若数据范围只到 `0x80008ffb`，栈顶最后四字节无法写入。
+   需核对适配器、平台与链接布局，避免仅扩大声明来绕过检查。
+
+配套 Spike 使用 `0x80000000-0x87ffffff` 作为核对窗口。其他参考库可在同名 JSON 文件中
+加入非空的 `"memory_ranges": ["0x80000000-0x87ffffff"]`，按该库实际情况填写。
+省略时报告将列出 `reference_memory`。仅提供预编译差分映像时，只检查已知的加载范围，
+无法核对 ELF 段和栈。要启用 CPU 范围检查，请从源码构建测试程序。
+静态范围检查不覆盖运行时指针、实际栈深、堆和外设访问，仍需运行仿真和差分验证。
 
 ### CPU 全套差分与交接
 
@@ -1239,6 +1270,8 @@ CLI 会根据现有 workspace 生成这份基线文件；只读命令不会修�
 | `sim.case_jobs` | `1` | 同时运行的用例数 |
 | `sim.dump_waveform` | `true` | 每个用例是否写出 `wave.vcd`（CoreMark 始终不写） |
 | `sim.commit_trace` | `false` | 为差分仿真的每个用例保存 `commits.jsonl`。未启用差分时显式请求会报错。 |
+| `sim.cpu_fetch_ranges` | `[]` | ysyxSoC 上 CPU 可取指的地址区间。空数组表示未声明。 |
+| `sim.cpu_data_ranges` | `[]` | CPU 可访问的程序数据与栈区间。空数组表示未声明。 |
 | `sim.coverage` | `false` | 是否收集行覆盖率和翻转覆盖率，见下文"覆盖率" |
 | `sim.cases` | `smoke` | `smoke` 跑一个快速用例，`all` 跑当前编译目标适用的全部 CPU 用例。交接还需满足项目指定的必跑清单。 |
 | `sim.history_limit` | `20` | `report/runs/` 下保留最近多少次运行 |

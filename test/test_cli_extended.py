@@ -193,7 +193,10 @@ def test_param_list_types_validation_and_dash_prefixed_value(
         capsys, "param", "list", "--all", "--workspace", str(workspace)
     )
     assert exit_code == 0
-    assert len(payload["records"]) == 36
+    assert len(payload["records"]) == 38
+    for key in ("sim.cpu_fetch_ranges", "sim.cpu_data_ranges"):
+        ranges = next(item for item in payload["records"] if item["param"] == key)
+        assert ranges["advanced"] and ranges["default"] == []
     trace = next(item for item in payload["records"] if item["param"] == "sim.commit_trace")
     assert trace["default"] is False and trace["value"] is False
     for key, default in (("review.power", False), ("review.power_vcd", ""), ("review.power_scope", "")):

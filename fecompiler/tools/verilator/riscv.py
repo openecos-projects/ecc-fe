@@ -9,6 +9,7 @@ from typing import Any
 
 from fecompiler.catalog.registry import workspace_core
 from fecompiler.tools.verilator.coremark import _program_compile_settings
+from fecompiler.tools.verilator.memory import parse_ranges
 from fecompiler.tools.verilator.sim_settings import _option_value
 from fecompiler.utility.json import json_read_strict
 
@@ -31,7 +32,7 @@ def extensions(march: str) -> set[str]:
     return set(parts)
 
 
-def reference_contract(workspace: dict[str, Any], args: list[str]) -> dict[str, str]:
+def reference_contract(workspace: dict[str, Any], args: list[str]) -> dict[str, Any]:
     if "--diff" not in args:
         return {}
     if sum(a == "--ref" or a.startswith("--ref=") for a in args) != 1:
@@ -46,6 +47,7 @@ def reference_contract(workspace: dict[str, Any], args: list[str]) -> dict[str, 
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if digest == SPIKE_SHA256:
         isa = "rv32im_zbc_zicsr"
+        memory = ["0x80000000-0x87ffffff"]
     else:
         manifest = Path(f"{model}.json")
         data = json_read_strict(manifest)
@@ -54,6 +56,9 @@ def reference_contract(workspace: dict[str, Any], args: list[str]) -> dict[str, 
         if data.get("abi") != REFERENCE_ABI:
             raise ValueError(f"expected reference ABI {REFERENCE_ABI} in {manifest}")
         isa = str(data.get("isa", ""))
+        memory = data.get("memory_ranges", [])
+        if "memory_ranges" in data and not parse_ranges(memory, "reference memory_ranges"):
+            raise ValueError("reference memory_ranges must contain at least one range")
     settings = _program_compile_settings(workspace)
     if any(flag.startswith(("-march", "-mabi")) for flag in settings["extra_cflags"]):
         raise ValueError("use sim.compile_march and sim.compile_mabi instead of extra target flags")
@@ -71,4 +76,4 @@ def reference_contract(workspace: dict[str, Any], args: list[str]) -> dict[str, 
                    for item in core.isa if item.startswith("rv32i")):
             raise ValueError(f"CPU adapter {core.id} does not declare support for {march}")
     return {"sha256": digest, "abi": REFERENCE_ABI, "isa": isa,
-            "march": march, "mabi": settings["mabi"]}
+            "march": march, "mabi": settings["mabi"], **({"memory_ranges": memory} if memory else {})}

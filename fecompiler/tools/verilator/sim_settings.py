@@ -103,10 +103,14 @@ def _sim_ldflags_args(workspace: dict[str, Any]) -> list[str]:
 def _sim_run_args(workspace: dict[str, Any]) -> list[str]:
     args = [str(arg) for arg in workspace.get("sim_run_args", []) or []]
     if not _sim_difftest_supported(workspace):
-        return _strip_difftest_args(args)
+        args = _strip_difftest_args(args)
     result = []
     for arg in args:
-        if arg == "-d":
+        if arg == "-i":
+            result.append("--image")
+        elif arg.startswith("-i"):
+            result.append("--image=" + arg[2:])
+        elif arg == "-d":
             result.append("--diff")
         elif arg == "-r":
             result.append("--ref")

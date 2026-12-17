@@ -52,6 +52,7 @@ from fecompiler.tools.verilator.lint import (  # noqa: F401
     build_lint_summary,
     parse_verilator_diagnostics,
 )
+from fecompiler.tools.verilator.memory import MemoryMap, memory_map
 from fecompiler.tools.verilator.parallel import (
     _map_in_order,
 )
@@ -110,22 +111,30 @@ class VerilatorSimStep(BaseStep):
         init_sim_subflow(step)
         self._clear_previous_run_outputs(step)
         try:
-            reference = reference_contract(workspace, _sim_run_args(workspace))
+            args = _sim_run_args(workspace)
+            reference = reference_contract(workspace, args)
             sources, selection = program_plan(workspace)
+            memory = memory_map(tool_config(workspace), args, reference, built=bool(sources))
         except (OSError, ValueError) as error:
-            message = f"CPU simulation preflight failed: {error}"
-            for directory in (step.log["dir"], step.report["dir"]):
-                (Path(directory) / "log.txt").write_text(message + "\n", encoding="utf-8")
-            json_write(Path(step.report["dir"]) / "cases.json", {
-                "schema_version": 1, "suite": _sim_suite_name(workspace),
-                "run_id": "", "cases": [], "preflight_error": str(error),
-            })
-            update_substep_ok(step, SimSubFlowEnum.compile.value, False, info={"error": message})
+            self._preflight_failed(step, workspace, SimSubFlowEnum.compile, str(error))
             self._write_report(step)
             return
         compiled = self._run_compile(step, workspace)
-        self._run_simulate(step, workspace, compiled, reference, sources, selection)
+        self._run_simulate(step, workspace, compiled, reference, sources, selection, memory)
         self._write_report(step)
+
+    @staticmethod
+    def _preflight_failed(step: WorkspaceStep, workspace: dict[str, Any], phase: SimSubFlowEnum,
+                          error: str) -> None:
+        message = f"CPU simulation preflight failed: {error}"
+        (Path(step.report["dir"]) / "log.txt").write_text(message + "\n", encoding="utf-8")
+        with (Path(step.log["dir"]) / "log.txt").open("a", encoding="utf-8") as stream:
+            stream.write(message + "\n")
+        json_write(Path(step.report["dir"]) / "cases.json", {
+            "schema_version": 1, "suite": _sim_suite_name(workspace),
+            "run_id": "", "cases": [], "preflight_error": error,
+        })
+        update_substep_ok(step, phase.value, False, info={"error": message})
 
     def check_result(self, step: WorkspaceStep) -> bool:
         compile_state, compile_info = self._substep_status(step, SimSubFlowEnum.compile.value)
@@ -276,8 +285,8 @@ class VerilatorSimStep(BaseStep):
         return cases if isinstance(cases, list) else []
 
     def _run_simulate(self, step: WorkspaceStep, workspace: dict[str, Any],
-                      compiled: bool, reference: dict[str, str], sources: list[Path],
-                      selection: dict[str, Any]) -> None:
+                      compiled: bool, reference: dict[str, Any], sources: list[Path],
+                      selection: dict[str, Any], memory: MemoryMap | None) -> None:
         sim_bin = Path(step.output["dir"]) / f"{workspace['design']}_sim"
         sim_log = Path(step.report["dir"]) / "log.txt"
         build_log = Path(step.report["dir"]) / "build_programs.log.txt"
@@ -334,6 +343,16 @@ class VerilatorSimStep(BaseStep):
         run_args = _sim_run_args(workspace)
         disabled_reason = difftest_unavailable_reason(workspace) or "Difftest was not requested"
         cases = _effective_sim_cases(images, run_args)
+        # Validate the whole selection before starting even the first parallel case.
+        for case in cases:
+            case["program"] = _sim_case_program(workspace, case["image"], sources)
+            if memory:
+                try:
+                    case["memory"] = memory.check(case["program"], built=bool(sources))
+                except (OSError, ValueError) as error:
+                    self._preflight_failed(step, workspace, SimSubFlowEnum.simulate,
+                                           f"{case['name']}: {error}")
+                    return
         runs_root.mkdir(parents=True, exist_ok=True)
         case_root.mkdir(parents=True, exist_ok=True)
         run_id = _run_tag()
@@ -405,6 +424,8 @@ class VerilatorSimStep(BaseStep):
             ):
                 case_ok = False
             metrics = _sim_case_metrics(run_args, rc, output, case_ok)
+            if "memory" in case:
+                metrics["memory"] = case["memory"]
             if reference and case_ok and not metrics["difftest"].get("register_round_trip"):
                 output += "\nFAILED: missing reference ABI check, update the SoC driver\n"
                 case_ok = False
@@ -435,7 +456,7 @@ class VerilatorSimStep(BaseStep):
                 "suite": suite,
                 "image": image,
                 "image_sha256": _case_image_sha256(image),
-                "program": _sim_case_program(workspace, image, sources),
+                "program": case["program"],
                 "returncode": rc,
                 "ok": case_ok,
                 "log": str(logs["output_log"]),

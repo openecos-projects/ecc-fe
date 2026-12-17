@@ -387,6 +387,24 @@ PARAMETERS = (
         "Save an ordered JSON Lines trace of CPU commits for each difftest case.",
     ),
     ParameterSchema(
+        "sim.cpu_fetch_ranges",
+        "sim_cpu_fetch_ranges",
+        "string_list",
+        [],
+        "sim",
+        "CPU instruction fetch ranges at the SoC socket, inclusive START-END. Empty means unknown.",
+        advanced=True,
+    ),
+    ParameterSchema(
+        "sim.cpu_data_ranges",
+        "sim_cpu_data_ranges",
+        "string_list",
+        [],
+        "sim",
+        "CPU data access ranges for linked data and stack, inclusive START-END. Empty means unknown.",
+        advanced=True,
+    ),
+    ParameterSchema(
         "sim.coverage",
         "sim_coverage",
         "boolean",
@@ -603,6 +621,10 @@ def validate_value(value: object, schema: ParameterSchema) -> None:
         valid_type = False
     if not valid_type:
         raise ValueError(f"expected {schema.value_type}")
+    if schema.param in {"sim.cpu_fetch_ranges", "sim.cpu_data_ranges"}:
+        from fecompiler.tools.verilator.memory import parse_ranges
+
+        parse_ranges(value, schema.param)
     if schema.param == "testbench.required" and isinstance(value, list):
         names = [name.strip() for name in value]
         if not all(names) or len(names) != len(set(names)):

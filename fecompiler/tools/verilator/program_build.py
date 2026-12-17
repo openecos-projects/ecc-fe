@@ -93,23 +93,29 @@ def _record(
         "command": [str(item) for item in command],
         "source": {str(source): _sha256(source)},
         "image_sha256": _sha256(image),
+        "elf_sha256": _sha256(image.with_name(source.stem + ".elf")),
+        "binary_sha256": _sha256(image.with_name(source.stem + ".bin")),
         **shared,
     }
 
 
-def _compiler(env: Mapping[str, str]) -> dict[str, Any]:
-    """Identify the compiler the script would use: where it is and which file."""
+def compiler_name(env: Mapping[str, str]) -> str:
+    """Follow build_test.sh's toolchain selection for GCC and objdump."""
     prefix = env.get("RISCV_PREFIX", "")
     names = (f"{prefix}gcc",) if prefix else _COMPILERS
-    for name in names:
-        found = shutil.which(name, path=env.get("PATH"))
-        if found:
-            try:
-                stat = Path(found).resolve().stat()
-            except OSError:
-                break
-            return {"path": found, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-    return {}
+    return next((name for name in names if shutil.which(name, path=env.get("PATH"))), "")
+
+
+def _compiler(env: Mapping[str, str]) -> dict[str, Any]:
+    """Identify the compiler the script would use: where it is and which file."""
+    found = shutil.which(compiler_name(env), path=env.get("PATH"))
+    if not found:
+        return {}
+    try:
+        stat = Path(found).resolve().stat()
+    except OSError:
+        return {}
+    return {"path": found, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
 def _sha256(path: Path) -> str:
@@ -119,4 +125,4 @@ def _sha256(path: Path) -> str:
         return ""
 
 
-__all__ = ["is_current", "record", "record_path", "shared_inputs"]
+__all__ = ["compiler_name", "is_current", "record", "record_path", "shared_inputs"]

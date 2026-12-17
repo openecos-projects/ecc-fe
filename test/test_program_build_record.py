@@ -129,6 +129,19 @@ def test_an_image_that_is_gone_or_was_replaced_is_out_of_date(soc, tmp_path) -> 
     assert _current(script, source, command, image, env) is False
 
 
+@pytest.mark.parametrize("extension", ["elf", "bin"])
+def test_memory_layout_inputs_cannot_be_replaced(soc, tmp_path, extension):
+    env = {"PATH": os.environ["PATH"]}
+    output = tmp_path / "out"
+    output.mkdir()
+    artifact = output / f"add.{extension}"
+    artifact.write_bytes(b"original")
+    script, source, command, image = _built(soc, output, env)
+    assert _current(script, source, command, image, env)
+    artifact.write_bytes(b"modified")
+    assert not _current(script, source, command, image, env)
+
+
 def test_another_output_directory_is_another_build(soc, tmp_path) -> None:
     env = {"PATH": os.environ["PATH"]}
     script, source, command, image = _built(soc, tmp_path / "out", env)

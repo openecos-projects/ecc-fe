@@ -41,6 +41,7 @@ def run_probe(project: Path, top: str, filelist: Path, *, fault: bool = False):
     assert case["name"] == "registers.soc"
     assert hashlib.sha256(Path(case["image"]).read_bytes()).hexdigest() == case["image_sha256"]
     assert payload["program_selection"]["mode"] == "selected"
+    assert case["metrics"]["memory"]["stack"] is None
     diff = case["metrics"]["difftest"]
     assert diff["register_round_trip"] and diff["source"] in {"rvfi", "difftest_step"}
     if fault:

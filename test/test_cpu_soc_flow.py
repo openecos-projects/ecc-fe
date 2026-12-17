@@ -202,6 +202,10 @@ class TestCpuSocFlow(unittest.TestCase):
         metrics = cases[0].get("metrics", {}).get("difftest", {})
         self.assertTrue(metrics.get("enabled"))
         self.assertEqual(metrics.get("status"), "passed")
+        memory = cases[0]["metrics"]["memory"]
+        self.assertEqual(memory["stack"], "0x80001000-0x80008fff")
+        self.assertEqual(memory["reference_ranges"], ["0x80000000-0x87ffffff"])
+        self.assertEqual(memory["unchecked"], ["cpu_fetch", "cpu_data"])
 
     def test_cpu_soc_sim_run_history_retains_add_logs(self):
         engine, ws = _new_engine()

@@ -184,12 +184,19 @@ def _step_configuration(
     if step_name == "sim" and (
         merged.get("sim_build_all_programs") or merged.get("sim_program_names") or merged.get("sim_program_sources")
     ):
-        from fecompiler.tools.verilator.programs import program_plan
+        from fecompiler.tools.verilator.programs import _build_test_script, program_plan
 
         try:
             sources, selection = program_plan(merged)
             configuration["program_selection"] = selection
             configuration["program_sha256"] = {str(path): _file_sha256(path) for path in sources}
+            script = _build_test_script(merged).resolve()
+            common = script.parent.parent / "tests/common"
+            configuration["program_layout_sha256"] = {
+                str(path): _file_sha256(path)
+                for path in (script, common / "linker.ld", common / "start.S", common / "soc_bootloader.ld",
+                             common / "soc_bootloader.S")
+            }
         except (OSError, ValueError) as error:
             configuration["program_selection_error"] = str(error)
     # A setting that names files also depends on what is in them.
