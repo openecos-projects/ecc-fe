@@ -1083,6 +1083,36 @@ def test_approval_tracks_constraint_contents_at_the_same_path(external, project,
     assert json.loads(manifest.read_text())["constraints"]["sdc"]["sha256"] == hashlib.sha256(original).hexdigest()
 
 
+@pytest.mark.parametrize("target", ["source", "bundle", "header", "library", "sdc", "filelist"])
+def test_export_checks_actual_contents_without_approval_policy(project, monkeypatch, capsys, target):
+    def replace_after_check(rtl, design, destination):
+        path = {
+            "source": rtl["files"][0]["path"],
+            "bundle": rtl["files"][0]["path"],
+            "header": rtl["headers"][0]["path"],
+            "library": Path(rtl["libdirs"][0]) / "helper.v",
+            "sdc": "constraints/" + sdc.name,
+            "filelist": "design.f",
+        }[target]
+        (destination / path).write_text("changed after standalone check")
+        return {"status": "pass"}
+
+    sdc = _sdc(project)
+    monkeypatch.setattr(handoff_handler, "_standalone_check", replace_after_check)
+    args = ["--bundle"] if target != "source" else []
+    code, records = _call(capsys, "handoff", "--project", str(project), "--sdc", str(sdc), *args)
+    assert code == 1 and "changed during export" in records[0]["reason"]
+    assert not (project / "handoff/default/handoff.json").exists()
+
+
+def test_handoff_rechecks_original_run_after_copy(project, monkeypatch, capsys):
+    inspections = iter([({}, True), ({"prepare": "step inputs changed"}, True)])
+    monkeypatch.setattr(cli_commands, "_inspect_staleness", lambda *args: next(inspections))
+    code, records = _call(capsys, "handoff", "--project", str(project), "--bundle")
+    assert code == 1 and "changed during export" in records[0]["reason"]
+    assert not (project / "handoff/default/handoff.json").exists()
+
+
 @pytest.mark.parametrize("target", ["source", "bundle", "library"])
 def test_approved_file_replaced_during_export_is_blocked(external, project, monkeypatch, capsys, target):
     def replace_source(rtl, design, destination):

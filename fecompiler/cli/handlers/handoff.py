@@ -249,11 +249,20 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
 
     design = _design(parameters, workspace, design_inputs, top, clock)
     tools = _tools(steps, parameters, flow)
-    approval_inputs = None
-    if config and policy.get("require_approvals") and not blockers:
+    require_approvals = bool(policy.get("require_approvals"))
+    snapshot = None
+    if not blockers:
         try:
-            approval_inputs = _approval_design(design_inputs, design, constraints, tools)
-            audit = check_approvals(config.path.parent, workspace, flow["steps"], policy, approval_inputs)
+            snapshot = _export_snapshot(design_inputs, design, constraints, tools, require_approvals)
+        except (OSError, ValueError) as error:
+            return _reject_handoff(context, destination, failure_record(
+                "handoff_inputs_unavailable", error, workspace=context.workspace_dir,
+            ))
+    if config and require_approvals and snapshot:
+        try:
+            if design_inputs["unresolved_includes"]:
+                raise ValueError("unresolved includes cannot establish approval scope")
+            audit = check_approvals(config.path.parent, workspace, flow["steps"], policy, snapshot)
         except (OSError, ValueError, KeyError, TypeError) as error:
             audit = {"failures": [f"approval inputs: {error}"]}
         evidence["approvals"] = audit
@@ -268,11 +277,10 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         destination.mkdir(parents=True, exist_ok=True)
         # A manifest from an earlier call must not outlive a failed one.
         (destination / MANIFEST_NAME).unlink(missing_ok=True)
-        rtl = (
-            _bundle(design_inputs, destination)
-            if command_input.bundle
-            else _reference(design_inputs)
-        )
+        if command_input.bundle:
+            rtl = _bundle(design_inputs, destination)
+        else:
+            rtl = dict(snapshot["rtl"]) if snapshot else _reference(design_inputs)
         (destination / FILELIST_NAME).write_text(_filelist_text(rtl), encoding="utf-8")
         rtl["filelist"] = FILELIST_NAME
         handed_constraints = {
@@ -317,12 +325,20 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
             )
         if check["status"] == "fail":
             blockers.append({"step": "handoff", "reason": "standalone elaboration failed"})
-        if approval_inputs and not blockers:
-            # Compare against the files actually exported, not just the paths
-            # inspected before copying and standalone elaboration.
-            if not _matches_approval(approval_inputs, destination, rtl, handed_constraints["sdc"]):
+        if snapshot and not blockers:
+            # The workspace lock cannot prevent an editor changing external RTL
+            # or a file in the bundle during copying or standalone elaboration.
+            stale, checked = _inspect_staleness(workspace, raw_steps)
+            try:
+                matches = _matches_snapshot(
+                    snapshot, destination, rtl, handed_constraints["sdc"], require_approvals,
+                )
+            except (OSError, ValueError):
+                matches = False
+            if stale or not checked or not matches:
                 return CommandResult.err([error_record(
-                    "handoff_not_ready", reason="approved inputs changed during export",
+                    "handoff_not_ready", reason="inputs changed during export or could not be verified",
+                    remediation_cmd=_target_cmd("ecc-fe run --resume", context),
                 )])
         manifest = {
             "schema_version": HANDOFF_SCHEMA_VERSION,
@@ -955,44 +971,46 @@ def _reference(inputs: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _library_digests(rtl: dict, root: Path) -> list:
+def _library_digests(rtl: dict, root: Path, require_approvals: bool) -> list:
     # Preserve search order and file names, but allow a bundle to relocate.
     result = []
     incdirs = [root / directory for directory in rtl["incdirs"]]
     for directory in rtl["libdirs"]:
-        files = library_files(root / directory, rtl["libexts"])
+        path = root / directory
+        files = library_files(path, rtl["libexts"]) if require_approvals or path.is_dir() else []
         headers, unresolved = _include_closure(files, incdirs)
-        if unresolved:
+        if unresolved and require_approvals:
             raise ValueError("unresolved library includes cannot establish approval scope")
         result.append([(path.name, _sha256(path)) for path in [*files, *headers]])
     return result
 
 
-def _approval_design(inputs: dict, design: dict, constraints: Path | None, tools: dict) -> dict:
+def _export_snapshot(
+    inputs: dict, design: dict, constraints: Path | None, tools: dict, require_approvals: bool,
+) -> dict:
     """Bind the actual export, including choices made after the flow ran."""
-    if inputs["unresolved_includes"]:
-        raise ValueError("unresolved includes cannot establish approval scope")
     return {
         **design, "rtl": _reference(inputs), "tools": tools, "ecc_fe": ecc_fe_version(),
-        "libraries": _library_digests(inputs, Path()),
+        "libraries": _library_digests(inputs, Path(), require_approvals),
         "sdc": _sha256(constraints) if constraints else None,
     }
 
 
-def _matches_approval(approved: dict, destination: Path, rtl: dict, sdc: dict | None) -> bool:
-    if (sdc or {}).get("sha256") != approved["sdc"]:
+def _matches_snapshot(
+    snapshot: dict, destination: Path, rtl: dict, sdc: dict | None, require_approvals: bool,
+) -> bool:
+    if (destination / FILELIST_NAME).read_text(encoding="utf-8") != _filelist_text(rtl):
         return False
-    if sdc and _sha256(destination / sdc["path"]) != approved["sdc"]:
+    if (sdc or {}).get("sha256") != snapshot["sdc"]:
+        return False
+    if sdc and _sha256(destination / sdc["path"]) != snapshot["sdc"]:
         return False
     for key in ("files", "headers"):
-        for source, exported in zip(approved["rtl"][key], rtl[key], strict=True):
+        for source, exported in zip(snapshot["rtl"][key], rtl[key], strict=True):
             if (exported["sha256"] != source["sha256"]
                     or _sha256(destination / exported["path"]) != source["sha256"]):
                 return False
-    try:
-        return _library_digests(rtl, destination) == approved["libraries"]
-    except ValueError:
-        return False
+    return _library_digests(rtl, destination, require_approvals) == snapshot["libraries"]
 
 
 def _bundle(inputs: dict[str, Any], destination: Path) -> dict[str, Any]:

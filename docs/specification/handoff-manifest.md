@@ -52,6 +52,12 @@ also applies to runs merged for coverage. Use `run --rerun` to regenerate
 missing provenance in legacy runs. An unsuccessful freshness inspection
 blocks a complete handoff.
 
+Before publishing a complete manifest, ECC-FE checks freshness again and
+compares the exported RTL, headers, library files, filelist and SDC with the
+inputs captured for export. This also applies without an approval policy and
+with `--no-check`. Later changes to files outside the workspace lock are
+still possible. Consumers should verify the recorded digests at import.
+
 | Error | Meaning |
 | --- | --- |
 | `handoff_not_ready` | A step failed, has not run, or is stale; or a CPU was simulated on a selection of its test suite and not all of it (`sim.cases` is not `all`). `blockers` lists them. |

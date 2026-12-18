@@ -2073,6 +2073,9 @@ ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可�
 - 默认还会用 slang 只凭清单内容把设计单独编译一遍，确认它离开前端环境也成立；
   不成立时报 `handoff_design_incomplete`，日志在 `standalone_check.log`。
 - `--allow-incomplete` 可以强行生成，清单里会标明 `incomplete` 和原因。
+- 写入正式清单前，交接会再次检查运行结果，并核对导出文件与交接开始时的内容。
+  若此时 RTL、头文件、库文件、导出的 `design.f` 或时序约束发生变化，请检查
+  是否有其他程序同时写入。确认输入稳定后，重新运行受影响的步骤并交接。
 - 时序约束：`ecc-fe handoff --sdc ./constraints/top.sdc` 把一份 SDC 随设计一起交接，
   也可以事先用 `ecc-fe param set design.sdc <文件>` 记在工程里（对之后新建的 run
   生效）。前端流程不读取它，只在清单的 `constraints.sdc` 里记下路径和哈希，
