@@ -128,6 +128,24 @@ def test_runs_list_on_a_new_project_is_empty_and_says_what_to_do(project, capsys
     assert records[0]["next_cmd"].startswith("ecc-fe run")
 
 
+@pytest.mark.parametrize("name", ["default", "experiment"])
+def test_interrupted_status_resumes_the_same_project_run(project, capsys, monkeypatch, name):
+    run = _create_run(capsys, project, name)
+    _set_states(run, prepare=StateEnum.Ongoing)
+    flow = run / "home/flow.json"
+    stored = flow.read_bytes()
+    monkeypatch.chdir(project)
+    selector = [] if name == "default" else ["--project", str(project), "--run-id", name]
+    code, records = _call(capsys, "status", *selector)
+    assert code == 0 and records[0]["state"] == "interrupted"
+    command = shlex.split(records[0]["resume_cmd"])
+    assert command == ["ecc-fe", "run", "--resume", "--project", str(project), "--run-id", name]
+    assert flow.read_bytes() == stored
+    monkeypatch.chdir(project.parent)
+    code, resumed = _call(capsys, *command[1:])
+    assert code == 0 and resumed[-1]["workspace"] == str(run)
+
+
 def test_runs_list_marks_a_broken_run_instead_of_failing(project, capsys) -> None:
     run_dir = _create_run(capsys, project, "default")
     (run_dir / "home" / "flow.json").write_text("{", encoding="utf-8")
