@@ -56,7 +56,7 @@ def test_explicit_missing_riscv_prefix_does_not_fall_back(monkeypatch, tmp_path)
     assert "riscv-gcc" not in found
 
 
-def test_cdc_is_opt_in_and_lists_its_own_dependencies(monkeypatch, tmp_path, capsys):
+def test_specialized_suites_are_opt_in_and_list_their_own_dependencies(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(acceptance, "preflight", lambda suite: (
         ({}, ["sby"]) if suite == "cdc" else ({"ecc-fe": "local"}, [])
     ))
@@ -71,3 +71,13 @@ def test_cdc_is_opt_in_and_lists_its_own_dependencies(monkeypatch, tmp_path, cap
     row, = json.loads(capsys.readouterr().out)["suites"]
     assert row["suite"] == "cdc" and row["missing"] == ["sby"]
     assert row["status"] == "missing_dependencies"
+
+
+def test_crossing_preflight_only_needs_static_tools(monkeypatch):
+    monkeypatch.setattr(acceptance.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(acceptance, "tool_executable", lambda name: (
+        None if name == "clockcross" else f"/bin/{name}"
+    ))
+    tools, missing = acceptance.preflight("crossings")
+    assert set(tools) == {"ecc-fe", "yosys", "rtl-buddy-cdc"}
+    assert missing == ["clockcross"]

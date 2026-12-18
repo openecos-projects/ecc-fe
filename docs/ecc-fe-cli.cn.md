@@ -810,7 +810,10 @@ ecc-fe run --run-id crossings --to review
 里的 CDC / RDC 和源码位置。`rtl_review.json` 包含合并后的问题和检查状态，
 `clockcross.json` 保存工具原始路径、时钟域和复位域，工具故障可查 `clockcross.log`。
 
-- `completed` 表示工具完成分析。请核对报告中的警告、黑盒模块和被忽略的约束。
+- `completed` 表示工具执行结束。查看 `clockcross.analysis_limits`，其中
+  `blackbox_instances` 列出不透明实例及可用的源码位置，`ignored_constraint_notes`
+  记录工具明确跳过的约束。黑盒内部路径没有分析。遇到黑盒或约束需要复核时，
+  汇总提示关注，也不自动把上轮消失的跨域问题标为已解决。
 - `violations` 表示工具发现错误。用户 RTL 中未豁免的错误会阻止 review 通过。
 - `unavailable` 或 `skipped` 表示缺少工具、Yosys 未成功或顶层参数覆盖超出整数范围。
   这时仍可查看其他检查的结果。安装工具后可执行 `ecc-fe run --run-id crossings --only review --force`。
@@ -889,6 +892,18 @@ ecc-fe run --run-id dual --to review --set review.sdc=clocks.sdc
 路径截断时可能显示 `partial`。漏写异步分组可能让工具识别到的异步路径数为零。
 `violations` 表示有待核查的提示，详见 `rtl_buddy_cdc.json`。这些提示单独列出，
 由设计者复核。启动失败、报告异常或超时会阻止 Review 通过，可查 `rtl_buddy_cdc.log`。
+
+### 跨域静态回归
+
+准备好 Yosys、Clockcross 0.1.0 和 rtl-buddy-cdc 0.8.2 后，在 ECC-FE 仓库根目录执行：
+
+```bash
+uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py --suite crossings
+```
+
+该套件跑 44 个 CDC/RDC 用例，包括跨域违例、复位旁路、黑盒和跳过的时钟约束。
+汇总中的 `review_reports` 指向每个用例的结构化报告。CI 显式运行此套件。
+本地默认的组合、时序和 CPU 验收仍沿用原有的工具要求。
 
 ### 双时钟协议回归
 

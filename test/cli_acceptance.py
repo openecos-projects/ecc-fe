@@ -25,11 +25,20 @@ SUITES = {
     "sequential": (("gate_regression.py", "--suite", "sequential"), ("stimulus_regression.py",)),
     "cpu": (("cross_core_regression.py",),),
     "cdc": (("cdc_protocol_regression.py",), ("formal_regression.py",)),
+    "crossings": (("cdc_regression.py",),),
 }
+OPT_IN = {"cdc", "crossings"}
 
 
 def preflight(suite: str) -> tuple[dict[str, str], list[str]]:
-    tools = {name: shutil.which(name) for name in ("ecc-fe", "g++", "make")}
+    tools = {"ecc-fe": shutil.which("ecc-fe")}
+    if suite == "crossings":
+        tools.update((name, tool_executable(name)) for name in ("yosys", "clockcross", "rtl-buddy-cdc"))
+        return (
+            {name: path for name, path in tools.items() if path},
+            [name for name, path in tools.items() if not path],
+        )
+    tools.update((name, shutil.which(name)) for name in ("g++", "make"))
     tools["slang"] = shutil.which(_slang_cmd())
     tools["verilator"] = shutil.which(verilator_cmd())
     if suite == "cpu":
@@ -103,6 +112,8 @@ def run_suite(suite: str, directory: Path, output: Path, check_tools: bool) -> d
         for script, *args in SUITES[suite]:
             if script == "cdc_protocol_regression.py":
                 args.extend(("--output", str(directory / "protocol")))
+            if script == "cdc_regression.py":
+                args.extend(("--output", str(directory / "static")))
             log = directory / Path(script).with_suffix(".log")
             result["logs"].append(str(log))
             with log.open("w") as stream:
@@ -113,7 +124,14 @@ def run_suite(suite: str, directory: Path, output: Path, check_tools: bool) -> d
                 result["exit_code"] = child.returncode
                 return result
         try:
-            result["bundles"] = evidence(directory, suite)
+            if suite == "crossings":
+                from cdc_regression import CASES
+
+                reports = sorted((directory / "static").glob("*/runs/check/review_fe/report/rtl_review.json"))
+                assert {path.parents[4].name for path in reports} == CASES.keys(), reports
+                result["review_reports"] = [str(path) for path in reports]
+            else:
+                result["bundles"] = evidence(directory, suite)
             if suite == "cdc":
                 protocol = directory / "protocol"
                 result["protocol_reports"] = [
@@ -134,7 +152,7 @@ def run_suite(suite: str, directory: Path, output: Path, check_tools: bool) -> d
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=SUITES, action="append", help="Repeat to select multiple suites (cdc is opt-in)")
+    parser.add_argument("--suite", choices=SUITES, action="append", help="Repeat to select suites (cdc and crossings are opt-in)")
     parser.add_argument("--output", type=Path, default=ROOT / "build/cli-acceptance",
                         help="Parent directory for a fresh run and its summary")
     parser.add_argument("--check-tools", action="store_true", help="Check dependencies without running the suites")
@@ -146,7 +164,7 @@ def main() -> int:
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(dir=output, prefix="run-"))
     print(f"Run directory {run}", file=sys.stderr, flush=True)
-    suites = list(dict.fromkeys(args.suite or [name for name in SUITES if name != "cdc"]))
+    suites = list(dict.fromkeys(args.suite or [name for name in SUITES if name not in OPT_IN]))
     with ThreadPoolExecutor(max_workers=len(suites)) as pool:
         futures = [pool.submit(run_suite, name, run / name, output, args.check_tools) for name in suites]
         results = [future.result() for future in futures]
