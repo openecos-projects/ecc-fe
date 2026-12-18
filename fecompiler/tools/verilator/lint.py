@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fecompiler.data.workspace import WorkspaceStep
-from fecompiler.tools.common.process import run_tool, tool_timeout
+from fecompiler.tools.common.process import run_tool, tool_exit_reason, tool_timeout
 from fecompiler.tools.common.rtl_inputs import (
     incdirs,
     rtl_files,
@@ -122,9 +122,11 @@ class VerilatorLintStep(BaseStep):
                 session_dir=Path(step.log["dir"]),
             )
             returncode = result.returncode
-            output = result.output.strip() or "lint OK"
+            output = result.output.strip()
             if result.timed_out:
                 output += f"\n%Error: verilator lint did not finish within {timeout:g}s"
+            elif not output:
+                output = f"%Error: verilator lint {tool_exit_reason(returncode)}" if returncode else "lint OK"
         except OSError as exc:
             returncode = 127
             output = f"%Error: failed to execute verilator: {exc}"

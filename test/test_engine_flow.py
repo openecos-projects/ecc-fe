@@ -23,6 +23,7 @@ from fecompiler.cli.workspace import _apply_default_sim_smoke_suite, _apply_sim_
 from fecompiler.soc.registry import soc_runtime_options
 from fecompiler.allflow.builder import DEFAULT_FLOW_STEPS
 from fecompiler.allflow.profile import GENERIC_RTL
+from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.common.rtl_inputs import (
     prepared_inputs_current,
     rtl_files,
@@ -3436,6 +3437,29 @@ def test_build_all_programs_emit_separate_case_images(tmp_path, monkeypatch):
     cases = _sim_cases_from_images(images, ["--diff"])
     assert [case["name"] for case in cases] == ["add.soc", "bit.soc"]
     assert all("--timeout-ok" not in case["args"] for case in cases)
+
+
+@pytest.mark.parametrize(("step", "runner", "success_text"), [
+    ("elab", "fecompiler.tools.slang.runner", "Build succeeded"),
+    ("lint", "fecompiler.tools.verilator.lint", "lint OK"),
+])
+@pytest.mark.parametrize(("code", "reason"), [(19, "code 19"), (-15, "signal 15"), (0, "")])
+def test_quiet_tool_exit_reports_its_actual_outcome(
+    tmp_path, monkeypatch, step, runner, success_text, code, reason
+):
+    engine, _ = _build_engine(tmp_path)
+    monkeypatch.setattr(f"{runner}.run_tool", lambda *a, **kw: ToolResult(code, "  \n"))
+    state = engine.run_step(step)
+    report = Path(engine.get_workspace_step(step).report["dir"])
+    output = (report / "log.txt").read_text()
+    summary = json.loads((report / f"{step}_summary.json").read_text())
+    if code == 0:
+        assert state == StateEnum.Success and success_text in output
+    else:
+        assert state == StateEnum.Incomplete
+        assert success_text not in output and reason in output
+        assert summary["summary"]["errors"] > 0
+        assert reason in summary["diagnostics"][0]["message"]
 
 
 def test_elab_check_result_rejects_20_errors_log(tmp_path):

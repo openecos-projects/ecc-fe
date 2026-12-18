@@ -9,7 +9,7 @@ from typing import Any
 from fecompiler.resources import tool_command
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.data.workspace import WorkspaceStep
-from fecompiler.tools.common.process import run_tool, tool_timeout
+from fecompiler.tools.common.process import run_tool, tool_exit_reason, tool_timeout
 from fecompiler.tools.common.tool_config import config_list, design_parameter_overrides
 from fecompiler.tools.common.rtl_inputs import (
     defines,
@@ -202,9 +202,12 @@ class SlangElabStep(BaseStep):
                 session_dir=Path(step.log["dir"]),
             )
             returncode = result.returncode
-            output = result.output.strip() or "Build succeeded: 0 errors, 0 warnings"
+            output = result.output.strip()
             if result.timed_out:
                 output += f"\nerror: slang did not finish within {timeout:g}s"
+            elif not output:
+                output = (f"error: slang {tool_exit_reason(returncode)}" if returncode
+                          else "Build succeeded: 0 errors, 0 warnings")
         except OSError as exc:
             returncode = 127
             output = f"error: failed to execute slang: {exc}"
