@@ -795,6 +795,21 @@ done
   对失败用例运行 `ecc-fe report failure --run-id busy`，修正输入文件后用
   `ecc-fe run --run-id busy --from review` 重跑。做正式交接前还需跑完项目其余步骤。
 
+### 工艺库估算回归
+
+准备一份同时包含时序与功耗模型的标准单元 Liberty 库，以及能读取该库的 Yosys、EQY 和
+OpenSTA。在 ECC-FE 源码根目录执行：
+
+```bash
+uv run --frozen --group test --python 3.11 python -B test/ppa_regression.py --liberty /path/to/cells.lib
+```
+
+输出目录的 `summary.json` 记录库摘要、面积、等价性、时序裕量、估算功耗和反例结果。
+脚本用一个 8 位计数器验证四种运行。无库时基础 Review 可通过。提供库和通过的时钟约束后，
+映射、等价性、时序和功耗一起通过。故意收紧时钟与省略约束时，Review 应当失败。
+默认采用 5 ns 作为通过场景的周期，可用 `--period` 为不同的库调整。
+功耗使用 OpenSTA 默认活动率。该套件独立于常规无 PDK 验收运行。
+
 ### 跨时钟域和跨复位域预检
 
 注册表提供 `tool:clockcross` 后，可执行 `ecc-fe resource install clockcross`，
