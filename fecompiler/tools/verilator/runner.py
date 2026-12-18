@@ -27,9 +27,8 @@ from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.fe.subflow import update_substep_ok
 from fecompiler.tools.verilator import coverage
 from fecompiler.tools.verilator.build_stamp import (
+    build_status,
     record_build,
-    same_command,
-    stale_reason,
     stamp_path,
 )
 from fecompiler.tools.verilator.cases import (
@@ -205,13 +204,13 @@ class VerilatorSimStep(BaseStep):
         build_inputs = [*files, *cpp_sources]
 
         rebuild_note = ""
-        clean = clean_build_requested()
-        if clean:
+        incremental = False
+        if clean_build_requested():
             rebuild_note = "clean build requested: rebuilding from scratch\n"
-        elif workspace.get("sim_reuse_binary"):
-            # A program is reused only while it is what this build would produce.
-            reason = stale_reason(sim_bin, obj_dir, cmd, build_inputs)
-            if reason is None:
+        else:
+            status = build_status(sim_bin, cmd, build_inputs)
+            incremental = obj_dir.is_dir() and status.incremental
+            if workspace.get("sim_reuse_binary") and status.stale_reason is None:
                 (Path(step.log["dir"]) / "log.txt").write_text(
                     f"reuse existing sim binary: {sim_bin}\n",
                     encoding="utf-8",
@@ -223,12 +222,9 @@ class VerilatorSimStep(BaseStep):
                     info={"skipped": "reuse binary", "sim_bin": str(sim_bin)},
                 )
                 return True
-            rebuild_note = f"not reusing {sim_bin}: {reason}; rebuilding\n"
+            if workspace.get("sim_reuse_binary"):
+                rebuild_note = f"not reusing {sim_bin}: {status.stale_reason}; rebuilding\n"
 
-        # Objects in the build directory were made with the recorded command.
-        # With the same command make rebuilds only what changed; with another
-        # one (flags, sources, top) nothing in there can be trusted.
-        incremental = not clean and obj_dir.is_dir() and same_command(sim_bin, cmd)
         if obj_dir.exists() and not incremental:
             shutil.rmtree(obj_dir)
         stamp_path(sim_bin).unlink(missing_ok=True)

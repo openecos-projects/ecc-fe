@@ -2886,6 +2886,41 @@ def test_sim_rebuilds_a_reused_binary_when_an_input_changed(tmp_path, monkeypatc
     assert f"{target} changed since it was built; rebuilding" in log
 
 
+@pytest.mark.parametrize("reuse", [False, True])
+@pytest.mark.parametrize("edited", ["rtl", "included_header", "testbench"])
+def test_sim_rebuilds_objects_when_a_restored_input_is_older(tmp_path, monkeypatch, reuse, edited):
+    engine, ws, rtl, header, tb, compiles = _reusable_sim_workspace(tmp_path, monkeypatch)
+    ws["sim_reuse_binary"] = reuse
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 1
+    sim = Path(ws["directory"]) / "sim_verilator"
+    leftover = sim / "obj_dir/old.o"
+    leftover.write_text("object compiled from the original source")
+    target = {"rtl": rtl, "included_header": header, "testbench": tb}[edited]
+    stat = target.stat()
+    target.write_text(target.read_text() + "// restored from an archive\n")
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 1
+    assert not leftover.exists()
+
+
+def test_sim_rebuilds_legacy_stamp_even_with_matching_input_hashes(tmp_path, monkeypatch):
+    engine, ws, _, _, _, compiles = _reusable_sim_workspace(tmp_path, monkeypatch)
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 1
+    sim = Path(ws["directory"]) / "sim_verilator"
+    stamp = sim / "output/chip_sim.build.json"
+    stamp.write_text(json.dumps({**json.loads(stamp.read_text()), "schema_version": 2}))
+    leftover = sim / "obj_dir/old.o"
+    leftover.write_text("object of uncertain origin")
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 1
+    assert not leftover.exists()
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 0
+
+
 @pytest.mark.parametrize("replace", ["launcher", "payload", "program"])
 def test_sim_does_not_reuse_a_changed_tool_or_binary(tmp_path, monkeypatch, replace):
     launcher = tmp_path / "verilator"

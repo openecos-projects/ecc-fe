@@ -16,11 +16,13 @@ import os
 import shlex
 import shutil
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from fecompiler.tools.common.tool_identity import executable_identity
 
-_SCHEMA_VERSION = 2
+# Older stamps could record new source digests against stale object files.
+_SCHEMA_VERSION = 3
 
 
 def _tool(command: Sequence[str]) -> dict:
@@ -41,59 +43,50 @@ def record_build(
     )
 
 
-def stale_reason(
-    program: Path, build_dir: Path, command: Sequence[str], inputs: Iterable[str]
-) -> str | None:
-    """Return why *program* cannot be reused, or ``None`` when it is current."""
+@dataclass(frozen=True, slots=True)
+class BuildStatus:
+    stale_reason: str | None
+    incremental: bool = False
+
+
+def build_status(program: Path, command: Sequence[str], inputs: Iterable[str]) -> BuildStatus:
+    """Decide whether the binary or just its intermediate objects can be reused."""
     if not program.is_file():
-        return "the program does not exist"
+        return BuildStatus("the program does not exist")
     try:
         recorded = json.loads(stamp_path(program).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return "it has no build record"
+        return BuildStatus("it has no build record")
     if not isinstance(recorded, dict) or recorded.get("schema_version") != _SCHEMA_VERSION:
-        return "its build record is not readable"
+        return BuildStatus("its build record is not readable")
     if recorded.get("command") != [str(item) for item in command]:
-        return "the build command changed"
+        return BuildStatus("the build command changed")
     if recorded.get("tool") != _tool(command):
-        return "the Verilator installation changed"
+        return BuildStatus("the Verilator installation changed")
     if not _matches_program(program, recorded):
-        return "the simulation binary changed"
+        return BuildStatus("the simulation binary changed")
     files = recorded.get("files")
     if not isinstance(files, dict):
-        return "its build record is not readable"
-    # Judge by the files the build is known to have read; the dependency
-    # files in the build directory still describe exactly that build.
-    current = {path: _sha256(Path(path)) for path in files}
-    current.update({path: _sha256(Path(path)) for path in _explicit(inputs)})
-    changed = sorted(path for path, digest in current.items() if files.get(path) != digest)
-    if changed:
-        more = f" and {len(changed) - 1} more" if len(changed) > 1 else ""
-        return f"{changed[0]}{more} changed since it was built"
-    return None
+        return BuildStatus("its build record is not readable")
+    paths = set(files) | _explicit(inputs)
+    changed = sorted(path for path in paths if not files.get(path) or files[path] != _sha256(Path(path)))
+    if not changed:
+        return BuildStatus(None, incremental=True)
+
+    # Make only notices newer prerequisites. Archives and checkouts can restore
+    # changed sources with timestamps older than the objects they should replace.
+    try:
+        built = max(program.stat().st_mtime_ns, stamp_path(program).stat().st_mtime_ns)
+        incremental = all(path in files and Path(path).stat().st_mtime_ns > built for path in changed)
+    except OSError:
+        incremental = False
+    more = f" and {len(changed) - 1} more" if len(changed) > 1 else ""
+    return BuildStatus(f"{changed[0]}{more} changed since it was built", incremental=incremental)
 
 
 def _matches_program(program: Path, recorded: dict) -> bool:
     return bool(recorded.get("program_sha256")) and os.access(program, os.X_OK) and (
         recorded["program_sha256"] == _sha256(program)
-    )
-
-
-def same_command(program: Path, command: Sequence[str]) -> bool:
-    """Whether the last recorded build of *program* used exactly *command*.
-
-    Then its build directory holds objects made with the same options, and
-    make can be trusted to rebuild only what changed.
-    """
-    try:
-        recorded = json.loads(stamp_path(program).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return (
-        isinstance(recorded, dict) and recorded.get("schema_version") == _SCHEMA_VERSION
-        and recorded.get("command") == [str(item) for item in command]
-        and recorded.get("tool") == _tool(command)
-        and _matches_program(program, recorded)
     )
 
 
@@ -148,4 +141,4 @@ def _sha256(path: Path) -> str:
         return ""
 
 
-__all__ = ["record_build", "same_command", "stale_reason", "stamp_path"]
+__all__ = ["BuildStatus", "build_status", "record_build", "stamp_path"]
