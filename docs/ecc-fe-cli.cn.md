@@ -645,7 +645,8 @@ ecc-fe doctor --step sim
 前端 catalog 和资源清单。Yosys 和 clockcross 是 review 的可选工具，
 缺失时 `doctor` 提示 `attention`。
 
-Slang 和 Verilator 的 `--version` 必须成功返回可识别的工具版本。
+版本探测命令必须成功并输出版本信息。Slang、Verilator、Yosys、Clockcross、
+rtl-buddy-cdc 还要能从输出中识别出对应工具的版本行。
 `tool_version_unavailable` 表示未能确认版本，`tool_too_old` 表示版本低于要求。
 Verilator 至少需要 5.0。若使用自定义启动脚本，请转发工具的版本输出和退出码。
 
@@ -1408,6 +1409,12 @@ Slang 按 `ECOS_SLANG`、`SLANG` 的顺序读取非空设置，Verilator 按 `EC
 未指定时，优先使用已启用且完整的独立安装，再找受管工具套件附带的副本，最后搜索
 系统 `PATH`。只有命令名时按进程的 `PATH` 搜索。相对路径请写成 `./tools/slang`，
 相对于启动 CLI 的目录解析。
+
+Yosys 依次使用 `YOSYS`、`ECOS_YOSYS`、`ECOS_OSS_CAD_BIN` 指定的命令，随后是
+`CHIPCOMPILER_OSS_CAD_DIR`、`ECOS_ELECTRON_OSS_CAD_DIR`、`ECOS_OSS_CAD_DIR`
+指定的套件目录下的 `bin/yosys`。第一个非空设置生效，即使不可执行也不会改用其他安装。
+未设置时先搜索 `PATH`，再检查本机 Bazel 缓存。默认预检缺少 Yosys 只提示 `attention`，
+要求工艺映射等依赖 Yosys 的操作时，`doctor` 会报告失败。
 
 `doctor`、实际运行、运行记录与交接使用同一选择。切换工具后，用
 `ecc-fe status --run-id <运行名>` 查看受影响的步骤，再用

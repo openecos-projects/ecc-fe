@@ -1387,13 +1387,11 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             candidates = (tool_command(check_id),)
         path = _find_executable(candidates)
         version = _tool_version(path, check_id) if path else None
-        if check_id == "sta" and not version:
-            path = None
         minimum = _MINIMUM_TOOL_VERSIONS.get(check_id)
         version_error = None
-        if path and (minimum or check_id == "slang"):
+        if path:
             found = _version_tuple(version)
-            if not found:
+            if not version or (minimum and not found):
                 version_error = "tool_version_unavailable"
             elif minimum and found < minimum:
                 version_error = "tool_too_old"
@@ -2445,9 +2443,9 @@ def _tool_version(executable: str, name: str) -> str | None:
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if name in {"slang", "verilator", "cocotb-config", "sta"} and result.returncode:
+    if result.returncode:
         return None
-    if name in {"slang", "verilator"}:
+    if name in {"slang", "verilator", "yosys", "clockcross", "rtl-buddy-cdc"}:
         # Wrappers may print unrelated version numbers before the tool's banner.
         banner = re.compile(rf"^{name}\s+(?:version\s+)?v?\d+\.\d+", re.IGNORECASE)
         for line in (result.stdout + "\n" + result.stderr).splitlines():

@@ -431,7 +431,7 @@ installation as a group or not at all:
 | --- | --- | --- |
 | Verilator | `ECOS_VERILATOR`, `VERILATOR_ROOT` | either of them to something else, or `VERILATOR` |
 | slang | `ECOS_SLANG` | it to something else, or `SLANG` |
-| Yosys | `CHIPCOMPILER_OSS_CAD_DIR`, `ECOS_ELECTRON_OSS_CAD_DIR` | either of them to something else, or `YOSYS`, `ECOS_YOSYS`, `ECOS_OSS_CAD_BIN` |
+| Yosys | `CHIPCOMPILER_OSS_CAD_DIR`, `ECOS_ELECTRON_OSS_CAD_DIR` | either of them to something else, or `YOSYS`, `ECOS_YOSYS`, `ECOS_OSS_CAD_BIN`, `ECOS_OSS_CAD_DIR` |
 | RISC-V toolchain | `RISCV`, `RISCV_TOOLCHAIN`, `RISCV_PREFIX` | any of them to something else |
 
 So a Verilator named with `ECOS_VERILATOR` runs with its own data directory,
