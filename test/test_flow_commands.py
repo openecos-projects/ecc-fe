@@ -145,6 +145,16 @@ def test_diagnostics_never_fall_back_to_a_template_for_a_named_run(cpu_project, 
     assert not (cpu_project / "runs/gone").exists()
 
 
+def test_declared_parameters_match_the_settings_tracked_by_each_step(monkeypatch, tmp_path, capsys):
+    project = _rtl_project(monkeypatch, tmp_path, capsys, testbench=True)
+    for step in step_names():
+        record, = _ok(capsys, "flow", "show", step, "--project", str(project))
+        stale = record["stale_when"]
+        assert set(record["parameters"]) == set(stale["parameters"]) | set(stale["parameters_not_tracked"])
+    params = _ok(capsys, "param", "list", "--all", "--step", "sim", "--project", str(project))
+    assert any(record.get("param") == "design.parameters" for record in params)
+
+
 def test_flow_list_of_a_direct_workspace(monkeypatch, tmp_path, capsys):
     _isolate(monkeypatch, tmp_path)
     workspace = tmp_path / "ws"

@@ -138,6 +138,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "review_waivers", "review_sdc", "review_sync_groups", "review_rtl_buddy_cdc",
             "review_liberty", "review_equivalence", "review_timing", "review_timing_corners",
             "review_power", "review_power_vcd", "review_power_scope", "design_parameters",
+            "Frequency max [MHz]", "frequency_max",
         ),
         config_files=("review_sdc", "review_liberty", "review_timing_corners", "review_power_vcd"),
         source_files=(

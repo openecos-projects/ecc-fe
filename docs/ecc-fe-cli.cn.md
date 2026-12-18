@@ -1521,6 +1521,11 @@ run 保持可复现。单次实验使用可重复的 `ecc-fe run --set key=value
 同一个列表中，例如 `--set 'design.parameters=["WIDTH=8","DEPTH=16"]'`。
 每项都要写成 `NAME=value`，名称区分大小写，同名重复赋值会在替换旧 run 之前报错。
 
+`review` 按该运行的 `design.frequency_mhz` 做结构预检。目标频率达到 200 MHz
+且组合块数量超过时序块数量两倍时，会提示检查组合逻辑路径。这条提示只依据 RTL
+结构，实际时序估算的时钟周期仍由 `review.sdc` 决定。运行记录缺少频率跟踪时，
+`status` 会提示从 `review` 开始重跑，可用 `ecc-fe run --run-id <运行名> --resume` 更新。
+
 查看某个 run 实际使用的参数（而不是工程当前的设置）：
 
 ```bash
