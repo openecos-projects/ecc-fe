@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fecompiler.catalog.registry import (
+    DEFAULT_SOC_HARNESS_ID,
     adapter_incompatibility,
     catalog_payload,
     cpu_filelist_supports_difftest,
@@ -36,6 +37,7 @@ class ContractIssue:
     entry_type: str = ""
     entry_id: str = ""
     path: str = ""
+    resource_id: str = ""
 
     def to_dict(self) -> dict[str, str]:
         return {
@@ -45,6 +47,7 @@ class ContractIssue:
             "entry_type": self.entry_type,
             "entry_id": self.entry_id,
             "path": self.path,
+            **({"resource_id": self.resource_id} if self.resource_id else {}),
         }
 
 
@@ -55,12 +58,17 @@ class ContractCheckResult:
     counts: dict[str, int]
     issues: list[ContractIssue] = field(default_factory=list)
 
+    @property
+    def missing_resources(self) -> list[str]:
+        return list(dict.fromkeys(issue.resource_id for issue in self.issues if issue.resource_id))
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
             "summary": self.summary,
             "counts": dict(self.counts),
             "issues": [issue.to_dict() for issue in self.issues],
+            **({"missing_resources": self.missing_resources} if self.missing_resources else {}),
         }
 
 
@@ -122,7 +130,10 @@ def check_workspace_contracts(workspace: dict[str, Any], step: str | None) -> Co
     elif soc_list:
         issues.extend(_soc_filelist_issues(Path(soc_list), soc.data, check_top=step in {"elab", "lint"}))
     elif step not in {"prepare", "review"}:
-        issues.append(_issue("error", "missing_soc_filelist", f"Missing SoC RTL for {soc.id}", "soc", soc.id))
+        issues.append(_issue(
+            "error", "missing_soc_filelist", f"Missing SoC RTL for {soc.id}", "soc", soc.id,
+            resource_id=_soc_resource(soc.id, root, soc.data.get("directory", "")),
+        ))
 
     incompatible = adapter_incompatibility(core, soc) if core and soc else ""
     if incompatible:
@@ -173,7 +184,10 @@ def _check_cpu_entry(root: Path, entry: dict[str, Any]) -> list[ContractIssue]:
         return issues
 
     parsed = parse_filelist(filelist_path)
-    issues.extend(_filelist_missing_issues(parsed, "cpu", entry_id))
+    bundled = filelist_path.is_relative_to(root / "fecompiler/adapters")
+    issues.extend(_filelist_missing_issues(
+        parsed, "cpu", entry_id, cpu_tree=root / "fecompiler/thirdparty" if bundled else None,
+    ))
     if entry.get("supports_difftest") is True and not cpu_filelist_supports_difftest(filelist_path):
         issues.append(_issue("error", "missing_difftest_adapter",
                              "CPU filelist must provide ECOS_DIFFTEST and a difftest_step or difftest_rvfi_step import",
@@ -204,6 +218,12 @@ def _check_cpu_entry(root: Path, entry: dict[str, Any]) -> list[ContractIssue]:
     return issues
 
 
+def _soc_resource(entry_id: str, root: Path, directory: str | Path) -> str:
+    if entry_id == DEFAULT_SOC_HARNESS_ID and (root / directory).resolve() == root / "fecompiler/thirdparty/SoC":
+        return "ecc-fe-soc-ysyx-am"
+    return ""
+
+
 def _check_soc_entry(
     root: Path, entry: dict[str, Any], workspace: dict[str, Any] | None = None,
 ) -> list[ContractIssue]:
@@ -225,7 +245,10 @@ def _check_soc_entry(
         issues.append(_issue("error", "missing_soc_directory", "sim-ready SoC requires directory", "soc", entry_id))
         return issues
     if not directory.is_dir():
-        issues.append(_issue("error", "soc_directory_not_found", f"SoC directory not found: {directory}", "soc", entry_id, str(directory)))
+        issues.append(_issue(
+            "error", "soc_directory_not_found", f"SoC directory not found: {directory}",
+            "soc", entry_id, str(directory), resource_id=_soc_resource(entry_id, root, directory),
+        ))
         return issues
 
     manifest = _load_json(directory / "manifest.json")
@@ -334,7 +357,9 @@ def _require_nonempty_list(
     return [_issue("error", f"missing_{field_name}", f"sim-ready {entry_type} requires {field_name}", entry_type, entry_id)]
 
 
-def _filelist_missing_issues(parsed: Filelist, entry_type: str, entry_id: str) -> list[ContractIssue]:
+def _filelist_missing_issues(
+    parsed: Filelist, entry_type: str, entry_id: str, *, cpu_tree: Path | None = None,
+) -> list[ContractIssue]:
     return [
         _issue(
             "error",
@@ -343,6 +368,7 @@ def _filelist_missing_issues(parsed: Filelist, entry_type: str, entry_id: str) -
             entry_type,
             entry_id,
             str(parsed.path),
+            resource_id="ecc-fe-cpu-rtl" if cpu_tree and path.is_relative_to(cpu_tree) else "",
         )
         for path in parsed.missing
     ]
@@ -421,6 +447,8 @@ def _issue(
     entry_type: str = "",
     entry_id: str = "",
     path: str = "",
+    *,
+    resource_id: str = "",
 ) -> ContractIssue:
     return ContractIssue(
         severity=severity,
@@ -429,4 +457,5 @@ def _issue(
         entry_type=entry_type,
         entry_id=entry_id,
         path=path,
+        resource_id=resource_id,
     )

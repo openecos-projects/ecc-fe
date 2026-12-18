@@ -652,6 +652,17 @@ Yosys 和 clockcross 是 review 的可选工具，缺失时提示 `attention`。
 保留全环境检查，`frontend_catalog` 的 `scope` 为 `all`。要在任意目录检查全部
 CPU 和 SoC 适配器，可执行 `ecc-fe catalog check` 或 `ecc-fe workspace catalog-check --json`。
 
+CPU 工程可以在安装资源前创建。`init` 会为缺少的受管资源分别给出 `init_issue`
+警告。`check`、`doctor`、`catalog check` 和 `catalog validate` 的 JSON 结果中，
+`missing_resources` 列出缺少的资源包，`remediation_cmd` 给出第一条修复命令。
+缺少多个包时，`remediation_cmds` 列出全部安装命令。用户文件清单中的缺失文件
+需要按报错路径修复。
+
+| 缺少的内容 | 对应命令 |
+|---|---|
+| 内置 CPU 适配器引用的第三方 RTL | `ecc-fe resource install ecc-fe-cpu-rtl` |
+| 默认 ysyxSoC 外壳 | `ecc-fe resource install ecc-fe-soc-ysyx-am` |
+
 版本探测命令必须成功并输出版本信息。Slang、Verilator、Yosys、Clockcross、
 rtl-buddy-cdc 还要能从输出中识别出对应工具的版本行。
 `tool_version_unavailable` 表示未能确认版本，`tool_too_old` 表示版本低于要求。
@@ -1584,8 +1595,10 @@ ecc-fe catalog check
 ecc-fe catalog validate --core-id picorv32 --test-suite-id smoke
 ```
 
-`catalog check` 检查静态 catalog 契约。`catalog validate` 检查指定 CPU、SoC、
-工具链和测试套件组合，并输出归一化后的配置和支持级别，不会启动编译或仿真。
+`catalog check` 检查全部静态 catalog 契约。`catalog validate` 检查指定 CPU、SoC、
+工具链和测试套件组合，并核对所选适配器的本地文件。缺少必需文件时退出码为 1。
+`support_level` 描述组合的支持级别，`status` 表示本次检查的结果。两条命令均不编译或仿真。
+开发工具和差分参考库请在工程中用 `ecc-fe check --step sim` 另行检查。
 如何判断能否与参考模型比对，见[判断 CPU 能否做差分验证](#判断-cpu-能否做差分验证)。
 
 ## 从寄存器规格生成外设

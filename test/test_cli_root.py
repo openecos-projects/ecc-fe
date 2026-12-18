@@ -60,7 +60,9 @@ def test_custom_cpu_checks_only_its_own_rtl_and_selected_soc(monkeypatch, tmp_pa
         return code, next(r for r in records if r.get("check") == "frontend_catalog")
 
     assert catalog_check("prepare")[0] == 0
-    assert catalog_check("elab")[1]["status"] == "fail"
+    unavailable = catalog_check("elab")[1]
+    assert unavailable["status"] == "fail"
+    assert unavailable["remediation_cmd"] == "ecc-fe resource install ecc-fe-soc-ysyx-am"
     monkeypatch.setenv("ECOS_FE_SOC_ROOT", str(thirdparty / "SoC"))
     record = catalog_check("elab")[1]
     assert record["status"] == "pass", record
@@ -69,6 +71,7 @@ def test_custom_cpu_checks_only_its_own_rtl_and_selected_soc(monkeypatch, tmp_pa
     (tmp_path / "cpu.f").write_text("lost-user-rtl.sv\n")
     code, record = catalog_check("prepare")
     assert code == 1 and "lost-user-rtl.sv" in record["error"]
+    assert not record.get("missing_resources") and not record.get("remediation_cmd")
 
 
 def test_builtin_cpu_checks_ignore_unselected_cores(monkeypatch, tmp_path, capsys):
@@ -79,6 +82,7 @@ def test_builtin_cpu_checks_ignore_unselected_cores(monkeypatch, tmp_path, capsy
     code, records = _cli_json(capsys, *args)
     record = next(r for r in records if r.get("check") == "frontend_catalog")
     assert code == 1 and "picorv32.v" in record["error"]
+    assert record["remediation_cmd"] == "ecc-fe resource install ecc-fe-cpu-rtl"
     selected = tmp_path / "partial/thirdparty/picorv32"
     selected.mkdir(parents=True)
     shutil.copy(thirdparty / "picorv32/picorv32.v", selected)
@@ -86,6 +90,38 @@ def test_builtin_cpu_checks_ignore_unselected_cores(monkeypatch, tmp_path, capsy
     code, records = _cli_json(capsys, *args)
     assert code == 0, records
     assert _cli_json(capsys, "catalog", "check")[0] == 1
+    assert _cli_json(capsys, "catalog", "validate", "--core-id", "picorv32")[0] == 0
+
+
+def test_cli_reports_split_resources_without_blocking_offline_creation(monkeypatch, tmp_path, capsys):
+    thirdparty = _split_runtime(monkeypatch, tmp_path)
+    monkeypatch.setenv("ECC_FE_PROGRAM", "ecc fe")
+    cpu, soc = "ecc-fe-cpu-rtl", "ecc-fe-soc-ysyx-am"
+    code, records = _cli_json(capsys, "catalog", "check")
+    assert code == 1 and records[0]["missing_resources"] == [cpu, soc]
+    assert records[0]["remediation_cmds"] == [f"ecc fe resource install {key}" for key in (cpu, soc)]
+    for args in (("offline",), ("--workspace", "direct")):
+        code, records = _cli_json(capsys, "init", *args, "--core-id", "picorv32")
+        assert code == 0
+        warnings = [r for r in records if r["kind"] == "init_issue" and r["severity"] == "warning"]
+        assert [r["remediation_cmd"] for r in warnings] == [
+            f"ecc fe resource install {key}" for key in (cpu, soc)
+        ]
+
+    args = ("catalog", "validate", "--core-id", "picorv32")
+    code, records = _cli_json(capsys, *args)
+    assert code == 1 and records[0]["status"] == "fail"
+    assert records[0]["missing_resources"] == [cpu, soc]
+    assert "can run" not in records[0]["summary"]
+    monkeypatch.setenv("ECOS_FE_SOC_ROOT", str(thirdparty / "SoC"))
+    code, records = _cli_json(capsys, *args)
+    assert code == 1 and records[0]["missing_resources"] == [cpu]
+    assert records[0]["remediation_cmd"] == "ecc fe resource install ecc-fe-cpu-rtl"
+    monkeypatch.setenv("ECOS_FE_RESOURCE_ROOTS", str(thirdparty))
+    code, records = _cli_json(capsys, *args)
+    assert code == 0 and records[0]["status"] == "pass"
+    assert not records[0].get("missing_resources")
+    assert _cli_json(capsys, "check", "--project", "offline", "--step", "prepare")[0] == 0
 
 
 def _custom_cpu_source(module_name: str = "top") -> str:

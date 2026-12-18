@@ -44,6 +44,7 @@ from fecompiler.cli.core.records import (
     normalize_state,
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult, OutputMode
+from fecompiler.cli.handlers.catalog import resource_hints
 from fecompiler.cli.handlers.handoff import clock_port_of
 from fecompiler.cli.handlers.param import check_applicability, load_parameters
 from fecompiler.cli.project.config import (
@@ -197,19 +198,28 @@ def _init_workspace(
         "next_cmd": disclosure_cmd("ecc-fe doctor", context.workspace_dir),
     }
     return (
-        CommandResult.ok([*_init_warnings(result), *notes, record])
+        CommandResult.ok([*_init_warnings(result, parameters), *notes, record])
         if result.response == "success"
         else CommandResult.err([record])
     )
 
 
-def _init_warnings(result: object) -> list[dict[str, object]]:
+def _init_warnings(result: object, parameters: dict[str, object]) -> list[dict[str, object]]:
     """What the checks of the inputs accepted but want the user to know."""
     data = getattr(result, "data", None)
     warnings = data.get("validation_warnings") if isinstance(data, dict) else None
-    if not isinstance(warnings, list):
-        return []
-    return [{"kind": "init_issue", **issue} for issue in warnings if isinstance(issue, dict)]
+    records = [
+        {"kind": "init_issue", **issue} for issue in (warnings or []) if isinstance(issue, dict)
+    ]
+    if parameters.get("frontend_design_kind") == "cpu_core":
+        contract = check_workspace_contracts(parameters, None)
+        for resource in contract.missing_resources:
+            records.append({
+                "kind": "init_issue", "severity": "warning", "code": "missing_resource",
+                "resource_id": resource, "message": f"Selected adapter needs files from {resource}.",
+                "remediation_cmd": invoked(f"ecc-fe resource install {resource}"),
+            })
+    return records
 
 
 def _init_project(command_input: InitInput) -> CommandResult:
@@ -289,7 +299,7 @@ def _init_project(command_input: InitInput) -> CommandResult:
     project_arg = name
     return CommandResult.ok(
         [
-            *_init_warnings(result),
+            *_init_warnings(result, parameters),
             *notes,
             {
                 "kind": "project_init",
@@ -1494,8 +1504,9 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             "summary": contract.summary,
             "counts": contract.counts,
             "remediation_cmd": None
-            if contract.ok
+            if contract.ok or settings
             else invoked("ecc-fe workspace catalog-check --json"),
+            **resource_hints(contract),
         }
         if not contract.ok:
             record["error"] = contract.issues[0].message
