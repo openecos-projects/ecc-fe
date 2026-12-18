@@ -1284,7 +1284,35 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         )
 
     records: list[dict[str, object]] = []
-    settings = _doctor_settings(context)
+    workspace_error: str | None = None
+    config_error: str | None = None
+    if not context.workspace_mode and command_input.run_id is not None:
+        # Like flow and param, never fall back to the template for a saved run.
+        loaded = load_parameters(context, of_run=True)
+        if isinstance(loaded, CommandResult):
+            return loaded
+        workspace, settings, config = loaded
+        diagnostic_workspace = context.workspace_dir
+    else:
+        # The project preview is independent of flow.run. A missing project
+        # still gets the workspace diagnostic and its init command below.
+        diagnostic_workspace = context.workspace_dir if context.workspace_mode else str(context.template_dir)
+        try:
+            workspace = load_existing_workspace(diagnostic_workspace)
+            settings = _doctor_settings(workspace)
+        except (OSError, TypeError, ValueError) as error:
+            workspace = None
+            settings = {}
+            workspace_error = str(error)
+        try:
+            config = load_project_config(context.config_dir)
+        except (OSError, ValueError) as error:
+            config = None
+            config_error = str(error)
+        if workspace and not context.workspace_mode:
+            settings = next_run_parameters(settings, config)
+    if workspace:
+        settings["directory"] = diagnostic_workspace
     rtl = settings if settings.get("frontend_design_kind") == "generic_rtl" else {}
     if settings and not rtl:
         # Resolve newly installed resources on the in-memory copy only.
@@ -1326,7 +1354,7 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         else:
             records.append({**record, "status": "pass", "path": str(path)})
     # An RTL project's settings can enable or disable sim after template creation.
-    steps = tuple(name for name, _ in profile_flow_steps(rtl)) if rtl else _flow_step_names(context)
+    steps = tuple(name for name, _ in profile_flow_steps(rtl)) if rtl else None
     plan = rtl.get("testbench_coverage_plan")
     if plan and command_input.step in (None, "", "sim"):
         try:
@@ -1512,20 +1540,9 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             record["error"] = contract.issues[0].message
         records.append(record)
 
-    diagnostic_workspace = context.workspace_dir
-    if not context.workspace_mode and not all(
-        path.is_file() for path in workspace_markers(diagnostic_workspace)
-    ):
-        diagnostic_workspace = str(context.template_dir)
     workspace_expected = (
         command_input.workspace is not None or not context.workspace_mode
     )
-    workspace_error: str | None = None
-    try:
-        workspace = load_existing_workspace(diagnostic_workspace)
-    except (OSError, TypeError, ValueError) as error:
-        workspace = None
-        workspace_error = str(error)
     if workspace_expected or any(
         path.exists() for path in workspace_markers(diagnostic_workspace)
     ):
@@ -1543,15 +1560,7 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                 else _init_target_cmd(context),
             }
         )
-        config_status = "missing"
-        config_error: str | None = None
-        try:
-            config_status = (
-                "pass" if load_project_config(context.config_dir) else "missing"
-            )
-        except (OSError, ValueError) as error:
-            config_status = "invalid"
-            config_error = str(error)
+        config_status = "invalid" if config_error is not None else "pass" if config else "missing"
         records.append(
             {
                 "kind": "doctor_check",
@@ -2360,21 +2369,9 @@ def _doctor_difftest(settings: dict[str, object]) -> list[dict[str, object]]:
     return [reference, driver]
 
 
-def _doctor_settings(context: CommandContext) -> dict[str, object]:
-    for directory in (context.workspace_dir, context.template_dir):
-        if not directory:
-            continue
-        try:
-            parameters = read_json_object(Path(directory) / "home" / "parameters.json")
-        except (OSError, TypeError, ValueError):
-            continue
-        if directory == context.template_dir:
-            try:
-                parameters = next_run_parameters(parameters, load_project_config(context.config_dir))
-            except (OSError, TypeError, ValueError):
-                pass  # A malformed project is diagnosed by the workspace check.
-        return {**parameters, "directory": directory}
-    return {}
+def _doctor_settings(workspace: dict[str, object] | None) -> dict[str, object]:
+    """Load a template or direct workspace. Tool-only checks have no settings."""
+    return read_json_object(Path(str(workspace["parameters_path"]))) if workspace else {}
 
 
 def _step_outside_flow(

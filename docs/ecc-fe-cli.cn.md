@@ -641,7 +641,17 @@ ecc-fe doctor --step elab
 ecc-fe doctor --step sim
 ```
 
-在工程内，`doctor` 和 `check` 按当前设计和步骤选择工具和资源。通用 RTL 工程
+在工程内，`doctor` 和 `check` 与 `flow list`、`param show` 使用相同的配置选择规则。
+省略 `--run-id` 时按模板和当前工程参数检查下一次运行，即使 `flow.run` 指向的运行已存在。
+要检查旧运行或它创建时的 `--set` 参数，显式指定 `--run-id`。运行不存在时返回
+`run_not_found`。直接指定 `--workspace` 时只读该工作区的参数。
+
+```bash
+ecc-fe check --step sim                         # 预览当前工程的仿真配置
+ecc-fe doctor --step sim --run-id default       # 检查已有 default 运行
+```
+
+两条命令按所选设计和步骤检查工具和资源。通用 RTL 工程
 不检查 CPU 和 SoC 目录。CPU 工程的 `frontend_catalog` 只核对选中的 CPU、
 SoC 及当前文件清单，`scope` 为 `workspace`。自带 CPU 源码时无需安装其他内核。
 尚未配置 SoC 文件清单时，可先对 CPU 执行 `prepare` 和 `review`。

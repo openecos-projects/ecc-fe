@@ -102,6 +102,49 @@ def test_an_rtl_design_with_a_testbench_is_simulated(monkeypatch, tmp_path, caps
     assert steps[-1]["in_flow"] is True
 
 
+@pytest.mark.parametrize("command", ["check", "doctor"])
+@pytest.mark.parametrize("run_id", ["default", "nightly"])
+def test_diagnostics_preview_the_next_run_unless_a_run_is_named(
+    monkeypatch, tmp_path, capsys, command, run_id,
+):
+    project = _rtl_project(monkeypatch, tmp_path, capsys, testbench=False)
+    target = ["--project", str(project)]
+    config = project / "ecc-fe.toml"
+    if run_id != "default":
+        config.write_text(config.read_text().replace('run = "default"', f'run = "{run_id}"'))
+    _ok(capsys, "run", *target, "--to", "prepare", "--set", "review.liberty=saved.lib")
+    saved = project / "runs" / run_id
+    params = saved / "home/parameters.json"
+    original = params.read_bytes()
+    _ok(capsys, "param", "set", "testbench.suite", "absent.json", *target)
+    summary, *_ = _ok(capsys, "flow", "list", *target)
+    assert "sim" in summary["steps"]
+
+    code, records = _call(capsys, command, *target)
+    assert code == 1
+    checks = {r["check"]: r for r in records if "check" in r}
+    assert checks["workspace"]["path"] == str(project / ".ecc-fe/template")
+    assert "absent.json" in checks["testbench.suite"]["error"]
+    assert "review.liberty" not in checks
+
+    code, records = _call(capsys, command, *target, "--run-id", run_id)
+    assert code == 1
+    checks = {r["check"]: r for r in records if "check" in r}
+    assert checks["workspace"]["path"] == str(saved)
+    assert "saved.lib" in checks["review.liberty"]["error"]
+    assert "testbench.suite" not in checks
+    assert params.read_bytes() == original
+
+
+@pytest.mark.parametrize("command", ["check", "doctor"])
+def test_diagnostics_never_fall_back_to_a_template_for_a_named_run(cpu_project, capsys, command):
+    code, records = _call(capsys, command, "--project", str(cpu_project), "--run-id", "gone", "--step", "prepare")
+    assert code == 1
+    assert records[0]["error"] == "run_not_found"
+    assert records[0]["run"] == "gone"
+    assert not (cpu_project / "runs/gone").exists()
+
+
 def test_flow_list_of_a_direct_workspace(monkeypatch, tmp_path, capsys):
     _isolate(monkeypatch, tmp_path)
     workspace = tmp_path / "ws"

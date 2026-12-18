@@ -74,10 +74,16 @@ def _qor_freshness(workspace: dict, flow: dict, context: CommandContext) -> dict
     return {"freshness": "current"}
 
 
+def _doctor_cmd(context: CommandContext, step: str) -> str:
+    """Point at the run behind this report, including an implicit default run."""
+    command = f"ecc-fe doctor --step {step}"
+    if context.workspace_mode:
+        return disclosure_cmd(command, context.workspace_dir)
+    return disclosure_cmd(command, project=context.project, run_id=context.run_id or "default")
+
+
 def _review_scope(context: CommandContext) -> dict[str, object]:
     """Use the fingerprinted step report, even in workspaces without frontend_detail.json."""
-    from fecompiler.cli.commands import _target_cmd
-
     path = _report_directory(Path(context.workspace_dir), "review") / "review.rpt"
     names = CORE_CHECKS + OPTIONAL_CHECKS
     unknown = {"status": "unknown", "outcomes": dict.fromkeys(names, "unknown")}
@@ -101,7 +107,7 @@ def _review_scope(context: CommandContext) -> dict[str, object]:
     outcomes = {name: review_outcome(name, check) for name, check in checks.items()}
     scope = {"status": status, "checks": checks, "outcomes": outcomes}
     if "unavailable" in outcomes.values():
-        scope["doctor_cmd"] = _target_cmd("ecc-fe doctor --step review", context)
+        scope["doctor_cmd"] = _doctor_cmd(context, "review")
     return scope
 
 
@@ -825,7 +831,7 @@ def failure(command_input: CommandInput, context: CommandContext) -> CommandResu
     }
     if step == "sim" and causes:
         if any(cause["category"] == "sim_preflight" for cause in causes):
-            record["doctor_cmd"] = disclosure_cmd("ecc-fe doctor --step sim", **target)
+            record["doctor_cmd"] = _doctor_cmd(context, "sim")
         _case_commands(context, detail, shown)
         counts: dict[str, int] = {}
         for cause in causes:
