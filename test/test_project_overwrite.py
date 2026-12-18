@@ -151,6 +151,25 @@ def test_overwrite_with_a_broken_template_keeps_the_previous_run(
     assert _run_entries(project_run) == ["experiment"]
 
 
+@pytest.mark.parametrize("damage", ["template", "schema"])
+def test_overwrite_preserves_run_when_state_is_ambiguous(project_run, capsys, damage):
+    if damage == "template":
+        path = project_run.parents[1] / ".ecc-fe/template/home/flow.json"
+        path.write_text('{"steps":null}')
+    else:
+        path = project_run / "home/home.json"
+        path.write_text('{"schema_version":99,"schema_version":1}')
+    before = path.read_bytes()
+    code, payload = _overwrite(capsys, project_run)
+    assert code == 1
+    record = payload["records"][0]
+    assert record["error"] == ("workspace_failed" if damage == "template" else "overwrite_refused")
+    assert str(path) in record["reason"]
+    assert path.read_bytes() == before
+    assert (project_run / "result.txt").read_text() == "previous result\n"
+    assert _run_entries(project_run) == ["experiment"]
+
+
 def test_overwrite_removes_directories_left_by_an_interrupted_overwrite(
     project_run, capsys
 ) -> None:

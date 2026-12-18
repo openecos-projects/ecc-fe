@@ -6,7 +6,13 @@ from typing import Any
 
 from fecompiler.allflow.profile import flow_steps
 from fecompiler.data.step import StateEnum
-from fecompiler.data.workspace import WorkspaceDataError, flow_step_problem, load_workspace
+from fecompiler.data.workspace import (
+    WorkspaceDataError,
+    flow_step_problem,
+    load_flow,
+    load_workspace,
+    read_workspace_object,
+)
 from fecompiler.tools.common.tool_config import tool_config
 
 
@@ -30,7 +36,7 @@ def flow_profile_problem(workspace: dict, steps: object) -> str | None:
 
 def read_profile_flow(workspace: dict) -> dict:
     path = Path(workspace["flow_path"])
-    flow = read_json_object(path)
+    flow = read_workspace_object(path)
     problem = flow_profile_problem(workspace, flow.get("steps"))
     if problem:
         raise WorkspaceDataError(path, problem)
@@ -63,13 +69,22 @@ def workspace_markers(directory: str) -> tuple[Path, Path, Path]:
     )
 
 
-def load_existing_workspace(directory: str) -> dict[str, Any] | None:
+def load_existing_workspace(directory: str, *, validate_steps: bool = False) -> dict[str, Any] | None:
     markers = workspace_markers(directory)
-    if not all(path.is_file() for path in markers):
+    if not any(path.is_file() for path in markers):
         return None
     for path in markers:
-        read_json_object(path)
-    return load_workspace(directory)
+        if not path.is_file():
+            raise WorkspaceDataError(path, "missing or unreadable workspace file")
+    workspace = load_workspace(directory)
+    _, flow_path, _ = markers
+    # Diagnostics and incomplete handoff can inspect malformed step lists.
+    # A template or a workspace about to be rewritten must be usable as a flow.
+    if validate_steps:
+        load_flow(flow_path)
+    else:
+        read_workspace_object(flow_path)
+    return workspace
 
 
 def read_json_object(path: Path) -> dict[str, Any]:

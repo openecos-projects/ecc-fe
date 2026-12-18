@@ -42,7 +42,7 @@ from fecompiler.cli.handlers.handoff_timing import timing_notes
 from fecompiler.cli.project.config import load_project_config, run_setting_differences
 from fecompiler.cli.project.layout import enclosing_project
 from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing_workspace, read_json_object
-from fecompiler.data.workspace import flow_step_problem
+from fecompiler.data.workspace import flow_step_problem, read_workspace_object
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.filelist import Filelist, include_dirs, library_files, parse_filelist
 from fecompiler.tools.common.sv_includes import include_targets
@@ -131,8 +131,8 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
                 "workspace_not_found", workspace=context.workspace_dir,
                 remediation_cmd=invoked("ecc-fe run"),
             ))
-        flow = read_json_object(Path(workspace["flow_path"]))
-        parameters = read_json_object(Path(workspace["parameters_path"]))
+        flow = read_workspace_object(Path(workspace["flow_path"]))
+        parameters = read_workspace_object(Path(workspace["parameters_path"]))
     except (OSError, TypeError, ValueError) as error:
         return _reject_handoff(context, destination, failure_record(
             "workspace_unreadable", error, workspace=context.workspace_dir,

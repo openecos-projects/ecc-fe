@@ -482,7 +482,7 @@ def _load(
             if context.workspace_mode or of_run
             else str(context.template_dir)
         )
-        workspace = load_existing_workspace(workspace_dir)
+        workspace = load_existing_workspace(workspace_dir, validate_steps=context.workspace_mode)
         if workspace is None and of_run:
             return CommandResult.err(
                 [

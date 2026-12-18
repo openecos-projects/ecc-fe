@@ -10,6 +10,7 @@ from pathlib import Path
 from fecompiler.allflow.steps import step_definitions
 from fecompiler.cli.workspace_access import load_existing_workspace, workspace_markers
 from fecompiler.tools.common.process import stop_step_sessions
+from fecompiler.utility.atomic_write import atomic_write_json
 
 TEMPLATE_RELATIVE = Path(".ecc-fe") / "template"
 _STAGING_MARK = ".staging-"
@@ -128,7 +129,7 @@ def _replacement_leftovers(destination: Path) -> list[Path]:
 
 def _clone_template(source: str, destination: Path, *, published_path: Path) -> None:
     source_path = Path(source).expanduser().resolve()
-    if load_existing_workspace(str(source_path)) is None:
+    if load_existing_workspace(str(source_path), validate_steps=True) is None:
         raise ValueError(f"Project workspace template is invalid: {source_path}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.mkdir()
@@ -203,10 +204,7 @@ def _rewrite_home_paths(home: Path, source: Path, destination: Path) -> None:
         with path.open(encoding="utf-8") as stream:
             payload = json.load(stream)
         rewritten = _replace_path_prefix(payload, str(source), str(destination))
-        path.write_text(
-            json.dumps(rewritten, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        atomic_write_json(path, rewritten)
 
 
 def _rewrite_origin_paths(origin: Path, source: Path, destination: Path) -> None:

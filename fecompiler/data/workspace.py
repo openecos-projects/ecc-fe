@@ -147,11 +147,8 @@ def workspace_schema_version(directory: str | Path) -> int:
     than this ecc-fe understands, so it is never read or modified by guesswork.
     """
     project_dir = Path(directory).expanduser().resolve()
-    try:
-        home = _read_json(project_dir / "home" / "home.json")
-    except (OSError, ValueError):
-        home = {}
-    found = home.get("schema_version", 1) if isinstance(home, dict) else 1
+    home = read_workspace_object(project_dir / "home" / "home.json", missing_ok=True)
+    found = home.get("schema_version", 1)
     if isinstance(found, bool) or not isinstance(found, int) or found < 1:
         raise UnsupportedWorkspaceSchemaError(project_dir, found)
     if found > WORKSPACE_SCHEMA_VERSION:
@@ -297,7 +294,7 @@ def load_workspace(directory: str) -> dict[str, Any] | None:
     home_path    = project_dir / "home" / "home.json"
     origin_dir   = project_dir / "origin"
 
-    parameters   = _read_json(params_path)
+    parameters   = read_workspace_object(params_path)
     design       = str(parameters.get("Design", project_dir.name))
     top_module   = str(parameters.get("Top module", "top"))
 
@@ -367,9 +364,7 @@ def flow_step_problem(steps: object) -> str | None:
 
 
 def load_flow(flow_path: Path) -> dict[str, Any]:
-    flow = _read_json(flow_path)
-    if not isinstance(flow, dict):
-        raise WorkspaceDataError(flow_path, "expected a JSON object")
+    flow = read_workspace_object(flow_path)
     problem = flow_step_problem(flow.get("steps"))
     if problem:
         raise WorkspaceDataError(flow_path, problem)
@@ -668,11 +663,27 @@ def _pick_first(origin_dir: Path, suffixes: list[str]) -> str | None:
     return None
 
 
-def _read_json(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    with path.open(encoding="utf-8") as f:
-        return json.load(f)
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON field {key!r}")
+        result[key] = value
+    return result
+
+
+def read_workspace_object(path: Path, *, missing_ok: bool = False) -> dict[str, Any]:
+    """Never treat damaged metadata as legacy defaults or take the last of two states."""
+    try:
+        with path.open(encoding="utf-8") as stream:
+            data = json.load(stream, object_pairs_hook=_unique_fields)
+    except (OSError, ValueError, RecursionError) as error:
+        if missing_ok and isinstance(error, FileNotFoundError) and not path.is_symlink():
+            return {}
+        raise WorkspaceDataError(path, str(error)) from error
+    if not isinstance(data, dict):
+        raise WorkspaceDataError(path, "expected a JSON object")
+    return data
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:

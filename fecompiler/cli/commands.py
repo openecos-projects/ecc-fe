@@ -92,6 +92,7 @@ from fecompiler.cli.workspace_access import (
 from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import (
     UnsupportedWorkspaceSchemaError,
+    WorkspaceDataError,
     load_flow,
     workspace_schema_version,
 )
@@ -1122,7 +1123,7 @@ def _run_project(command_input: RunInput, context: CommandContext) -> CommandRes
             )
         try:
             workspace_schema_version(run_dir)
-        except UnsupportedWorkspaceSchemaError as error:
+        except (UnsupportedWorkspaceSchemaError, WorkspaceDataError) as error:
             return CommandResult.err(
                 [
                     error_record(

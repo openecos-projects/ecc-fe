@@ -133,7 +133,10 @@ Linux 上如果主程序被强制终止，可先用 `ecc-fe status --run-id fast
 显示 `io_error`，先查看错误信息里的文件路径和系统错误码。例如 `Errno 28` 表示没有可用空间。
 排除原因后再执行 `--resume`。若连工作区状态也无法写入，保留终端报错，恢复磁盘空间后再检查运行状态。
 
-如果 `status` 报 `workspace_unreadable`，先看报错中的文件路径和原因。`runs list` 会将对应
+如果 `status` 报 `workspace_unreadable`，先看报错中的文件路径和原因。工作区的
+`home/home.json`、`home/parameters.json`、`home/flow.json` 都必须能解析为 JSON 对象。
+同一对象中出现重复字段时，ECC-FE 会拒绝读取，即使两个值相同。旧工程的 `home.json`
+没有 `schema_version` 字段时仍按版本 1 读取。`runs list` 会将损坏的
 运行标为 `unreadable`，其余运行仍可查看。只缺少预期步骤时，`run --resume` 可以按已保存的
 参数补回并执行缺失步骤。若步骤列表为空、重复、乱序或包含无法解析的记录，续跑和重置都会
 保留原文件并报错。请从同一次运行的完整备份恢复，或在工程目录用新的运行名重新执行，例如
