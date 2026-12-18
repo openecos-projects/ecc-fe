@@ -17,7 +17,7 @@ ecc-fe handoff --run-id fast --allow-incomplete
 | File | Content |
 | --- | --- |
 | `handoff.json` | The manifest described below. |
-| `design.f` | The same design as a filelist: `+incdir+`, `+define+`, `-y`, `+libext+`, then the sources. |
+| `design.f` | Filelist for Slang and Verilator with `+incdir+`, `+define+`, `-y`, `+libext+`, `-GNAME=value` from `design.parameters`, then the sources. |
 | `standalone_check.log` | Output of the standalone elaboration, when it ran. |
 | `rtl/` | Only with `--bundle`: a copy of the sources and headers. |
 
@@ -42,6 +42,14 @@ so that a consumer needs no knowledge of them:
 - headers are found by following `` `include `` from the sources through the
   include directories, whether or not the filelist names them;
 - library directories and suffixes (`-y`, `+libext+`).
+
+For a literal include, Slang looks beside the including file first, while
+Verilator searches the ordered include directories. If the local file and
+the first directory match resolve to different files, handoff fails with
+`handoff_inputs_unavailable` and names both paths. This conservative check
+also covers nested includes, conditional branches and library sources.
+For ECC import, list the required library files explicitly in the original
+filelist and rerun the flow. The pinned ECC importer rejects `-y` directories.
 
 ## Readiness
 
@@ -223,13 +231,23 @@ the CPU's. A consumer must not treat `null` as `none`.
 
 `constraints`:
 
-The flow does not read timing constraints; it passes a file on. The file is
+The handoff passes the timing file through unchanged. The file is
 the one given to `handoff --sdc <file>`, otherwise the run's `design.sdc`
 parameter (a path relative to the project is resolved from it). `sdc.path` is
 absolute, or `constraints/<file name>` beside the manifest in a bundle.
 `handoff` fails with `handoff_sdc_not_found` when the file named does not
-exist. Nothing checks that the constraints agree with `design.clock_port` or
-`design.frequency_mhz`; that is for the consumer to decide.
+exist. The CLI reports advisory `handoff_issue` records before the final
+`handoff` result. They do not change the manifest or its readiness status.
+
+- `ecc_timing_format` flags inputs outside ECC's five-string TOML
+  [template](../../test/riscv/ysyx-timing.toml), including raw SDC scripts.
+- `ecc_clock_unverified` means that the frontend could not read all the
+  primary clocks as literal `create_clock -name NAME -period NS [get_ports PORT]`
+  declarations, one per line. No Tcl is evaluated.
+- `ecc_clock_mismatch` compares the first such declaration with
+  `design.clock_port` and `design.frequency_mhz`. On successful timing import
+  ECC uses the declared clock. Check the effective frequency in the import
+  result. The consumer remains responsible for validating all constraints.
 
 `rtl`:
 

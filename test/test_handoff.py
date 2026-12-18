@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import shutil
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 from fecompiler.cli import commands as cli_commands
 from fecompiler.cli import main as cli_main
 from fecompiler.cli.handlers import handoff as handoff_handler
+from fecompiler.cli.handlers.handoff_timing import timing_notes
 from fecompiler.cli.handlers.handoff import (
     HANDOFF_KIND,
     HANDOFF_SCHEMA_VERSION,
@@ -167,6 +169,22 @@ def test_generated_filelist_carries_incdirs_and_defines(project, rtl, capsys) ->
     assert f"-y {rtl.parent / 'lib'}" in lines
     assert "+libext+.v" in lines
     assert lines[-3:] == [str(rtl / "top.sv"), str(rtl / "a" / "util.sv"), str(rtl / "b" / "util.sv")]
+
+
+@pytest.mark.parametrize("options", [(), ("--bundle",)])
+def test_filelist_keeps_run_parameters_as_single_arguments(project, capsys, options):
+    path = project / "runs/default/home/parameters.json"
+    values = json.loads(path.read_text())
+    overrides = ["WIDTH=3", "MASK=8'hFF", 'LABEL="a b"']
+    values["design_parameters"] = overrides
+    path.write_text(json.dumps(values))
+
+    code, records = _call(capsys, "handoff", "--project", str(project), *options)
+    assert code == 0, records
+    assert _manifest(project, "handoff/default")["design"]["parameters"] == overrides
+    lines = Path(records[-1]["filelist"]).read_text().splitlines()
+    arguments = [shlex.split(line) for line in lines if line.startswith(("-G", '"-G'))]
+    assert arguments == [[f"-G{value}"] for value in overrides]
 
 
 # --- bundle -----------------------------------------------------------------
@@ -814,6 +832,43 @@ def test_includes_are_followed_through_headers(tmp_path) -> None:
     assert unresolved == []
 
 
+@pytest.mark.parametrize("options", [(), ("--bundle",)])
+def test_conflicting_local_and_search_headers_retire_manifest(project, rtl, capsys, options):
+    args = ("handoff", "--project", str(project), *options)
+    assert _call(capsys, *args)[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    assert manifest.is_file()
+    local = _write(rtl / "a/defs.svh", "`define WIDTH 3\n")
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[0]["error"] == "handoff_inputs_unavailable"
+    for path in (local, rtl / "inc/defs.svh", rtl / "a/util.sv"):
+        assert str(path) in records[0]["message"]
+    assert not manifest.exists()
+
+
+def test_nested_include_checks_only_the_first_search_hit(tmp_path):
+    source = _write(tmp_path / "top.sv", '`include "sub/a.svh"\n')
+    _write(tmp_path / "sub/a.svh", '`include "defs.svh"\n')
+    local = _write(tmp_path / "sub/defs.svh", "`define WIDTH 3\n")
+    other = _write(tmp_path / "inc/defs.svh", "`define WIDTH 8\n")
+    headers, _ = _include_closure([source], [local.parent, other.parent])
+    assert local in headers and other not in headers
+    with pytest.raises(ValueError, match="ambiguous.*defs.svh"):
+        _include_closure([source], [other.parent, local.parent])
+    headers, _ = _include_closure([source], [other.parent], scope_only=True)
+    assert local in headers and other in headers
+
+
+def test_ambiguous_library_include_cannot_be_bypassed(project, rtl, capsys):
+    library = rtl.parent / "lib"
+    _write(library / "helper.v", '`include "defs.svh"\nmodule helper; endmodule\n')
+    _write(library / "defs.svh", "`define WIDTH 2\n")
+    code, records = _call(capsys, "handoff", "--project", str(project), "--no-check", "--allow-incomplete")
+    assert code == 1 and records[0]["error"] == "handoff_inputs_unavailable"
+    assert str(library / "defs.svh") in records[0]["message"]
+    assert not (project / "handoff/default/handoff.json").exists()
+
+
 # --- timing constraints -----------------------------------------------------
 
 
@@ -827,7 +882,8 @@ def test_constraints_named_at_handoff_are_described_by_reference(project, tmp_pa
     exit_code, records = _call(capsys, "handoff", "--project", str(project), "--sdc", str(sdc))
 
     assert exit_code == 0
-    assert records[0]["sdc"] == str(sdc)
+    assert records[0]["code"] == "ecc_timing_format"
+    assert records[-1]["sdc"] == str(sdc)
     described = _manifest(project, "handoff", "default")["constraints"]["sdc"]
     assert described["path"] == str(sdc)
     assert len(described["sha256"]) == 64
@@ -846,7 +902,8 @@ def test_a_bundle_takes_the_constraints_along(project, tmp_path, capsys) -> None
     )
 
     assert exit_code == 0
-    assert records[0]["sdc"] == "constraints/design.sdc"
+    assert records[0]["code"] == "ecc_timing_format"
+    assert records[-1]["sdc"] == "constraints/design.sdc"
     described = json.loads((out / "handoff.json").read_text(encoding="utf-8"))["constraints"]["sdc"]
     assert described["path"] == "constraints/design.sdc"
     assert (out / "constraints" / "design.sdc").read_text(encoding="utf-8") == sdc.read_text(encoding="utf-8")
@@ -868,13 +925,58 @@ def test_the_runs_own_setting_is_used_and_resolved_from_the_project(project, tmp
 
     assert exit_code == 0
     # The run's setting is not the project's, which the handoff also says.
-    assert [record["kind"] for record in records] == ["handoff_issue", "handoff"]
+    assert [record["code"] for record in records[:-1]] == ["run_settings_differ", "ecc_timing_format"]
+    assert records[-1]["kind"] == "handoff"
     assert records[-1]["sdc"] == str(sdc)
 
     # The option given now wins over the setting.
     other = _sdc(tmp_path, "create_clock -period 2 [get_ports clk]\n")
     _, records = _call(capsys, "handoff", "--project", str(project), "--sdc", str(other))
     assert records[-1]["sdc"] == str(other)
+
+
+@pytest.mark.parametrize(("primary", "expected"), [
+    ("create_clock -name main -period 10 [get_ports clk]", None),
+    ("create_clock -name main -period 5 [get_ports clk]", "ecc_clock_mismatch"),
+    ("create_clock -name main -period 10 [get_ports d]", "ecc_clock_mismatch"),
+    ("create_clock -name main -period $T [get_ports clk]", "ecc_clock_unverified"),
+    ("create_clock -name main -period 0 [get_ports clk]", "ecc_clock_unverified"),
+    ("", "ecc_clock_unverified"),
+])
+def test_ecc_timing_advice_preserves_handoff(project, tmp_path, capsys, primary, expected):
+    # Detect the five fields by content, even with an .sdc suffix.
+    sdc = _sdc(tmp_path, f'primary_clocks = "{primary}"\n'
+               'generated_clocks = ""\nclock_groups = ""\nio_constraints = ""\ntiming_exceptions = ""\n')
+    code, records = _call(capsys, "handoff", "--project", str(project), "--bundle", "--sdc", str(sdc))
+    assert code == 0 and records[-1]["status"] == "complete"
+    assert [row["code"] for row in records[:-1]] == ([expected] if expected else [])
+    if expected:
+        assert (records[0]["kind"], records[0]["severity"]) == ("handoff_issue", "warning")
+    manifest = _manifest(project, "handoff/default")
+    assert manifest["design"]["frequency_mhz"] == 100 and manifest["design"]["clock_port"] == "clk"
+    assert (project / "handoff/default" / manifest["constraints"]["sdc"]["path"]).read_bytes() == sdc.read_bytes()
+
+
+def test_ecc_primary_clock_requires_consistent_literal_declarations(tmp_path):
+    template = (Path(__file__).parent / "riscv/ysyx-timing.toml").read_text()
+    design = {"clock_port": "clk", "clock_port_source": "parameter", "frequency_mhz": 100}
+    first = "create_clock -name fast -period 5 [get_ports clk]"
+    second = "create_clock -name slow -period 10 [get_ports aux]"
+
+    def notes(text):
+        path = _sdc(tmp_path, template.replace(template.splitlines()[0], "primary_clocks = " + json.dumps(text)))
+        return timing_notes(path, design)
+
+    issue, = notes(f"# primary\n{first}\n{second}")
+    assert issue["code"] == "ecc_clock_mismatch"
+    assert (issue["frequency_mhz"], issue["constrained_frequency_mhz"]) == (100, 200)
+    assert (issue["clock_port"], issue["constrained_port"]) == ("clk", "clk")
+    for tail in (first, second.replace("aux", "clk"), "set invalid 1"):
+        assert notes(f"{first}\n{tail}")[0]["code"] == "ecc_clock_unverified"
+    design.update(clock_port=None, clock_port_source="none")
+    assert notes(second)[0]["code"] == "ecc_clock_mismatch"
+    for invalid in (template + "unknown = 1\n", template.replace('io_constraints = ""', 'io_constraints = 1')):
+        assert timing_notes(_sdc(tmp_path, invalid), design)[0]["code"] == "ecc_timing_format"
 
 
 def test_missing_constraints_are_refused_before_anything_is_written(project, tmp_path, capsys) -> None:

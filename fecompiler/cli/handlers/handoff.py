@@ -38,6 +38,7 @@ from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.core.version_info import ecc_fe_version
 from fecompiler.cli.handlers.approvals import check_approvals
 from fecompiler.cli.handlers.coverage_history import _passing_cases, check_verification, coverage_history
+from fecompiler.cli.handlers.handoff_timing import timing_notes
 from fecompiler.cli.project.config import load_project_config, run_setting_differences
 from fecompiler.cli.project.layout import enclosing_project
 from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing_workspace, read_json_object
@@ -281,7 +282,9 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
             rtl = _bundle(design_inputs, destination)
         else:
             rtl = dict(snapshot["rtl"]) if snapshot else _reference(design_inputs)
-        (destination / FILELIST_NAME).write_text(_filelist_text(rtl), encoding="utf-8")
+        (destination / FILELIST_NAME).write_text(
+            _filelist_text(rtl, design["parameters"]), encoding="utf-8"
+        )
         rtl["filelist"] = FILELIST_NAME
         handed_constraints = {
             "sdc": _handed_off_constraints(
@@ -325,6 +328,8 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
             )
         if check["status"] == "fail":
             blockers.append({"step": "handoff", "reason": "standalone elaboration failed"})
+        sdc = handed_constraints["sdc"]
+        timing_issues = timing_notes(destination / sdc["path"], design) if sdc else []
         if snapshot and not blockers:
             # The workspace lock cannot prevent an editor changing external RTL
             # or a file in the bundle during copying or standalone elaboration.
@@ -383,6 +388,7 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         [
             *_setting_notes(context),
             *_clock_notes(clock, top),
+            *timing_issues,
             {
                 "kind": "handoff",
                 "status": manifest["flow"]["status"],
@@ -585,7 +591,7 @@ def _scope_files(parsed: Filelist, headers: list[Path], incdirs: list[Path]) -> 
     for directory in parsed.libdirs:
         if directory.is_dir():
             library = library_files(directory, parsed.libexts)
-            included, _ = _include_closure(library, incdirs)
+            included, _ = _include_closure(library, incdirs, scope_only=True)
             files.update(path.resolve() for path in library)
             files.update(included)
     return files
@@ -606,7 +612,7 @@ def _check_cpu_scope(
     # Filelist entries and include targets are already resolved. A library
     # search, however, can also pick up a symlink to an environment file.
     soc_dirs = include_dirs(soc)
-    soc_headers, _ = _include_closure(list(soc.files), soc_dirs)
+    soc_headers, _ = _include_closure(list(soc.files), soc_dirs, scope_only=True)
     harness = _scope_files(soc, soc_headers, soc_dirs)
     overlap = sorted(_scope_files(cpu, headers, incdirs) & harness)
     if overlap:
@@ -685,7 +691,7 @@ def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
 
 
 def _include_closure(
-    files: list[Path], incdirs: list[Path]
+    files: list[Path], incdirs: list[Path], *, scope_only: bool = False,
 ) -> tuple[list[Path], list[dict[str, str]]]:
     """Follow `include directives to every header the design reads."""
     found: dict[Path, None] = {}
@@ -702,19 +708,31 @@ def _include_closure(
         except OSError:
             continue
         for name in _INCLUDE.findall(text):
-            target = next(
-                (
-                    candidate.resolve()
-                    for candidate in (current.parent / name, *(base / name for base in incdirs))
-                    if candidate.is_file()
-                ),
-                None,
-            )
-            if target is None:
+            # Slang checks beside the includer first. Verilator searches
+            # +incdir in order. Neither tool needs later directory hits.
+            local = current.parent / name
+            targets = [local.resolve()] if local.is_file() else []
+            for base in incdirs:
+                candidate = base / name
+                if candidate.is_file():
+                    resolved = candidate.resolve()
+                    if resolved not in targets:
+                        targets.append(resolved)
+                    break
+            if not targets:
                 unresolved.append({"include": name, "from": str(current)})
-            elif target not in visited:
-                found[target] = None
-                pending.append(target)
+            # For CPU/SoC overlap checks, include both possible dependencies
+            # without requiring the excluded simulation harness to be portable.
+            if len(targets) > 1 and not scope_only:
+                raise ValueError(
+                    f"ambiguous include {name!r} in {current}: local {targets[0]} "
+                    f"differs from the first include path match {targets[1]}. "
+                    "Use a unique include path or adjust +incdir order and rerun the flow."
+                )
+            for target in targets:
+                if target not in visited:
+                    found[target] = None
+                    pending.append(target)
     return list(found), unresolved
 
 
@@ -763,7 +781,7 @@ def _constraints_file(command_input: HandoffInput, workspace: dict[str, Any]) ->
 def _handed_off_constraints(
     constraints: Path | None, destination: Path, *, bundle: bool
 ) -> dict[str, str] | None:
-    """Describe the constraints file; the flow passes it on without reading it."""
+    """Describe the constraints file and pass it on unchanged."""
     directory = destination / CONSTRAINTS_DIR
     if directory.exists():
         shutil.rmtree(directory)
@@ -1000,7 +1018,8 @@ def _export_snapshot(
 def _matches_snapshot(
     snapshot: dict, destination: Path, rtl: dict, sdc: dict | None, require_approvals: bool,
 ) -> bool:
-    if (destination / FILELIST_NAME).read_text(encoding="utf-8") != _filelist_text(rtl):
+    expected = _filelist_text(rtl, snapshot["parameters"])
+    if (destination / FILELIST_NAME).read_text(encoding="utf-8") != expected:
         return False
     if (sdc or {}).get("sha256") != snapshot["sdc"]:
         return False
@@ -1125,7 +1144,7 @@ def _standalone_check(
     }
 
 
-def _filelist_text(rtl: dict[str, Any]) -> str:
+def _filelist_text(rtl: dict[str, Any], parameters: list[str]) -> str:
     """Render the design as a filelist; paths are relative to it when bundled."""
     lines = ["# Generated by ecc-fe handoff. Paths are "
              + ("relative to this file." if rtl["bundled"] else "absolute.")]
@@ -1134,5 +1153,12 @@ def _filelist_text(rtl: dict[str, Any]) -> str:
     lines.extend(f"-y {path}" for path in rtl["libdirs"])
     if rtl["libexts"]:
         lines.append("+libext+" + "+".join(rtl["libexts"]))
+    for override in parameters:
+        # Slang and Verilator both accept the joined form. Protect SV
+        # apostrophes and quoted strings from the command file tokenizer.
+        option = f"-G{override}"
+        if not re.fullmatch(r"[\w=.+-]+", option):
+            option = json.dumps(option, ensure_ascii=False)
+        lines.append(option)
     lines.extend(entry["path"] for entry in rtl["files"])
     return "\n".join(lines) + "\n"

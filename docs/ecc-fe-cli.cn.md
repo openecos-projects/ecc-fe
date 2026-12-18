@@ -739,7 +739,7 @@ cat runs/timed/review_fe/report/timing.json
   多时钟、变量、任意 Tcl、路径例外及其他未支持命令均会阻止本项通过。
 - `review.sdc` 决定本次分析的周期。请自行对齐 `design.frequency_mhz` 和交接用的
   `design.sdc`。预检不会改写交接配置。此处假设理想时钟，未提取布线寄生参数，也未加外部负载。
-  ECC `a440541e` 只接收五个 TOML 字符串字段组成的时序文件。通过 `handoff --sdc`
+  导入回归使用的 ECC `46c3985e` 只接收五个 TOML 字符串字段组成的时序文件。通过 `handoff --sdc`
   附带普通 SDC 时，后端会提示 `fe_handoff_sdc_not_imported`，保留原有约束。
   可将 ECC 模板的 `primary_clocks` 和 `io_constraints` 填好，保留另外三个字段，
   把该文件交给 `design.sdc`。导入后核对 `ecc.toml` 中的 `design.sdc` 和实际延时设置。
@@ -2041,9 +2041,17 @@ ecc-fe handoff                         # 写到 handoff/<run-id>/，RTL 按路�
 ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可以拷走
 ```
 
-目录里有 `handoff.json`（清单）和 `design.f`（同一份设计的 filelist，带 `+incdir+`
-和 `+define+`）。
+目录里有 `handoff.json`（清单）和供 Slang、Verilator 使用的 `design.f`（文件列表）。
+后者包含 `+incdir+`、`+define+` 和本次运行的顶层参数覆盖（如 `-GWIDTH=3`）。
+ECC 导入时从 JSON 重建文件列表，无需再次传入这些参数。
 
+- 同一个 `include` 的搜索结果必须一致。Slang 先查引用文件所在目录，Verilator
+  按包含目录顺序查找。如果两个位置命中不同文件，交接会报 `handoff_inputs_unavailable`，
+  列出引用方和两个路径。请使用唯一的头文件路径或调整包含目录顺序，再重新运行流程。
+  静态扫描也会检查条件编译分支中的字面量引用。
+- ECC-FE 可以打包 `-y` 库目录。当前 ECC 导入器会拒绝这种清单并报
+  `fe_handoff_unsupported`。交给 ECC 前，请在原始文件列表中显式列出需要的库文件，
+  去掉对应的 `-y` 项，重新运行并交接。
 - CPU 工程在仿真时使用 ysyxSoC，交接时从原始 `cpu_filelist` 读取设计，
   保留 CPU 顶层、源码、头文件和宏。CPU 清单中显式列出的适配器和差分监视器也会保留。
   例如 `ysyx_00000000` 示例保留 `ECOS_DIFFTEST`，仿真顶层 `ecos_sim_top`
@@ -2081,8 +2089,18 @@ ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可�
   是否有其他程序同时写入。确认输入稳定后，重新运行受影响的步骤并交接。
 - 时序约束：`ecc-fe handoff --sdc ./constraints/top.sdc` 把一份 SDC 随设计一起交接，
   也可以事先用 `ecc-fe param set design.sdc <文件>` 记在工程里（对之后新建的 run
-  生效）。前端流程不读取它，只在清单的 `constraints.sdc` 里记下路径和哈希，
+  生效）。交接在清单的 `constraints.sdc` 里记下路径和哈希，
   `--bundle` 时复制到 `constraints/` 下。文件不存在时报 `handoff_sdc_not_found`。
+  交接命令会按 [ECC 时序模板](../test/riscv/ysyx-timing.toml) 检查文件内容，不执行 Tcl。
+  以下 `handoff_issue` 警告不改写文件，也不改变交接状态。使用 `--json` 时，最后一条记录是交接结果。
+  - `ecc_timing_format` 表示文件不符合 ECC 要求的五个顶层 TOML 字符串字段。
+    普通 SDC 也可以随包交付，ECC 导入时会保留后端原有约束。
+  - `ecc_clock_mismatch` 表示模板中第一个主时钟与交接设计的端口或频率不同。
+    例如前端设为 100 MHz，模板中周期为 5 ns，ECC 导入该模板后采用 200 MHz。
+    请核对 `primary_clocks` 和 `ecc rtl import --plain` 输出的 `frequency_mhz`。
+  - `ecc_clock_unverified` 表示无法核对全部主时钟。交接只识别模板形式的
+    `create_clock -name CLK_clk -period 10 [get_ports clk]`，每行一个时钟。
+    使用其他形式时，请在 ECC 导入后核对实际生效的约束。
 - 时钟：清单的 `design.clock_port` 按和 `init` 相同的规则确定。没有时钟的设计写成
   `clock_port: null`、`clock_port_source: "none"`，命令输出里同样有 `no_clock_port`
   提醒。要改用别的端口，或者 init 时没有指明，用 `ecc-fe handoff --clock <端口>`，
