@@ -1,0 +1,65 @@
+name: ECC-FE CLI acceptance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cli-acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: 0.11.12
+          enable-cache: true
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make bsdextrautils
+
+      - name: Install ECC-FE verification tools
+        run: |
+          uv run --frozen --group test --python 3.11 ecc-fe resource install yosys --version 20260827
+          uv run --frozen --group test --python 3.11 ecc-fe resource install slang --version 11.0
+          uv run --frozen --group test --python 3.11 ecc-fe resource install verilator --version 5.050
+          uv run --frozen --group test --python 3.11 ecc-fe resource install riscv-toolchain --version 2026.06.06
+
+      - name: Test acceptance entry point
+        run: uv run --frozen --group test --python 3.11 pytest -q test/test_cli_acceptance.py
+
+      - name: Run CLI acceptance
+        shell: bash
+        run: |
+          tool_env="$RUNNER_TEMP/ecc-fe-tools.sh"
+          uv run --frozen --group test --python 3.11 ecc-fe resource env --shell bash > "$tool_env"
+          source "$tool_env"
+          uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py
+
+      - name: Keep CLI results and handoff bundles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecc-fe-cli-acceptance
+          path: |
+            build/cli-acceptance/*/summary.json
+            build/cli-acceptance/*/*/*.log
+            build/cli-acceptance/**/sim_verilator/report/cases.json
+            build/cli-acceptance/**/sim_verilator/report/coverage.json
+            build/cli-acceptance/**/handoff/*/**
+          retention-days: 7

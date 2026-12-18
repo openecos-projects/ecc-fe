@@ -1157,6 +1157,39 @@ ECC-FE 会检查已知的平台和程序布局，将缺少声明的部分列入 
 无法核对 ELF 段和栈。要启用 CPU 范围检查，请从源码构建测试程序。
 静态范围检查不覆盖运行时指针、实际栈深、堆和外设访问，仍需运行仿真和差分验证。
 
+### 用命令行验收组合电路、时序电路和 CPU
+
+从 ECC-FE 源码根目录执行。先初始化固定的 CPU RTL 子模块，并将 Slang、Verilator、
+Yosys、Icarus Verilog（含 `vvp`）、RISC-V GNU 工具链、主机 C++ 编译器和 Make
+加入环境。CPU 编译还需要 `hexdump`，Spike 参考库随源码检出。工具安装版本见
+[CLI 验收工作流](../.github/workflows/cli-acceptance.yml)。运行无需桌面、Agent、AI 服务或 PDK。
+
+```bash
+git submodule update --init --recursive
+uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py
+```
+
+这也是 CI 实际调用的命令。可追加 `--check-tools` 预检，或用
+`--suite combinational`、`--suite sequential` 或 `--suite cpu` 单独复跑。
+`--suite` 可以重复指定。每次都在 `build/cli-acceptance/` 下创建新目录，可通过
+`--output /path/to/results` 指定其它父目录。
+
+| 类别 | 验收内容 |
+| --- | --- |
+| 组合电路 | 4 位加法器穷举、独立参考和门级对照。综合时注入差异后定位首个不同样本，复跑并确认交接被拒绝。 |
+| 时序电路 | FIFO 的独立队列比对、门级对照与覆盖率，计数器边沿、复位及激励回归。注入 FIFO 读出错误后，参考模型须检出并阻止交接。 |
+| CPU | YSYX、PicoRV32、Ibex 在 ysyxSoC 上跑完全部适用程序，逐指令与 Spike 比对，并验证写回错误阻止交接。PicoRV32 另跑 M 扩展。交接只含 CPU 设计。 |
+
+三类成功样例都要导出交接包，并用 Slang 在包内独立展开，确认交给后端的 RTL
+及其依赖可以独立读取。标准输出和本次目录中的 `summary.json` 内容相同。
+其中 `suites` 列出工具路径、日志、用例报告、交接清单、比对计数和 `replay_command`。
+退出码 0 表示所选验证通过，或预检工具齐备。任何套件失败、工具缺失或交接证据缺失
+都会返回非零。故障注入用例只有在确认预期差异和交接阻断后才算验收通过。
+可在同一工具环境复制 `replay_command`，用新目录重跑失败套件。
+
+这里的全量指每个样例声明的全部适用用例。对只有 RTL 的新项目，自动激励可检查是否能运行
+以及输入响应。功能是否符合规格仍需要独立的预期。工艺库相关的面积、时序和功耗估算以及后端实现另行验收。
+
 ### CPU 全套差分与交接
 
 在 ECC-FE 源码根目录运行下列命令。先将 Slang、Verilator、RISC-V 交叉编译器、

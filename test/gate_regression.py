@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import shlex
 import subprocess
@@ -61,19 +62,24 @@ def run(path: str, name: str, *flags: str, failed: bool = False, rtl: bool = Fal
     return sim
 
 
-def main() -> None:
-    root = Path(tempfile.mkdtemp(prefix="ecc-fe-gate-"))
+def export(path: str, name: str, source: Path) -> None:
+    options = ("--project", path, "--run-id", name)
+    handoff = cli("handoff", *options, "--bundle")[-1]
+    assert handoff["status"] == "complete" and handoff["standalone_check"] == "pass", handoff
+    bundle = Path(handoff["path"]).parent / "rtl"
+    assert [p.read_bytes() for p in bundle.rglob("*") if p.is_file()] == [source.read_bytes()]
+    records = cli("report", "coverage", *options)
+    assert records[0]["status"] == "ok", records
+
+
+def combinational(root: Path) -> None:
     good = project(root, "adder", ADDER.replace(
         "`ifdef SYNTHESIS\n  assign y = a - b;\n`else\n  assign y = a + b;\n`endif",
         "assign y = a + b;",
     ))
-    run(good, "adder_pass")
-    handoff = cli("handoff", "--project", good, "--run-id", "adder_pass", "--bundle")[-1]
-    assert handoff["status"] == "complete" and handoff["standalone_check"] == "pass"
-    bundle = Path(handoff["path"]).parent / "rtl"
-    assert {p.name: p.read_bytes() for p in bundle.rglob("*") if p.is_file()} == {
-        "adder.sv": (root / "adder.sv").read_bytes()
-    }
+    result = run(good, "adder_pass", "testbench.reference=adder", "testbench.coverage=true")
+    assert result["stimulus"]["scoreboard"] == {"compared": 256, "mismatches": 0}
+    export(good, "adder_pass", root / "adder.sv")
     faulty = project(root, "adder_fault", ADDER)
     failed = run(faulty, "adder_mismatch", failed=True)
     replay = cli(*shlex.split(failed["feedback"]["replay_cmd"])[1:], fail="gate_equivalence")
@@ -87,10 +93,6 @@ def main() -> None:
     ))
     run(switched, "switch_off")
     run(switched, "switch_on", 'testbench.plusargs=["+fault"]', failed=True)
-    counter = project(root, "counter", COUNTER)
-    run(counter, "counter_pass", rtl=True)
-    falling = project(root, "falling", COUNTER.replace("posedge clk", "negedge clk or posedge reset"))
-    run(falling, "falling_async", rtl=True)
     parameterized = project(root, "wide", PARAMETER_ADDER)
     run(parameterized, "wide", 'design.parameters=["W=12"]', "testbench.samples=32",
         "testbench.reference=adder")
@@ -99,10 +101,45 @@ def main() -> None:
     rounds = result["feedback"]["rounds"]
     assert len(rounds) > 1, rounds
     assert len({r["gate_equivalence"]["vectors_sha256"] for r in rounds}) == len(rounds)
+
+
+def sequential(root: Path) -> None:
+    counter = project(root, "counter", COUNTER)
+    run(counter, "counter_pass", rtl=True)
+    falling = project(root, "falling", COUNTER.replace("posedge clk", "negedge clk or posedge reset"))
+    run(falling, "falling_async", rtl=True)
     fifo = project(root, "queue", FIFO)
-    run(fifo, "fifo", "testbench.reset=rst_n:low", "testbench.fifo_depth=4",
-        "testbench.samples=32", "testbench.reference=fifo", mode="fifo")
+    options = ("testbench.reset=rst_n:low", "testbench.fifo_depth=4", "testbench.seed=37",
+               "testbench.reference=fifo", "testbench.coverage=true")
+    result = run(fifo, "fifo", *options, mode="fifo")
+    board = result["stimulus"]["scoreboard"]
+    assert board["compared"] > 0 and board["reads"] > 0 and board["mismatches"] == 0, board
+    export(fifo, "fifo", root / "queue.sv")
+    faulty = project(root, "queue_fault", FIFO.replace("mem[rd];", "mem[rd] ^ 8'h01;"))
+    select = ("--project", faulty, "--run-id", "fifo_mismatch")
+    records = cli("run", *select, "--set", "testbench.stimulus=fifo",
+                  *(arg for item in options for arg in ("--set", item)), fail="reference")
+    sim = next(item for item in records if item.get("step") == "sim")
+    case, = json.loads(Path(sim["report"]).with_name("cases.json").read_text())["cases"]
+    assert not case["ok"] and case["failure"]["kind"] == "reference_mismatch", case
+    blocked = cli("handoff", *select, "--bundle", fail="reference")
+    assert blocked[0]["error"] == "handoff_not_ready", blocked
+    assert not (Path(faulty) / "handoff/fifo_mismatch/handoff.json").exists()
+    print("fifo_mismatch rejected and handoff blocked", flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=("combinational", "sequential"))
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Run without -O to keep validation enabled")
+    root = Path(tempfile.mkdtemp(prefix="ecc-fe-gate-"))
     print("artifacts", root, flush=True)
+    if args.suite in (None, "combinational"):
+        combinational(root)
+    if args.suite in (None, "sequential"):
+        sequential(root)
 
 
 if __name__ == "__main__":
