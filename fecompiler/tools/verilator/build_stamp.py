@@ -21,8 +21,8 @@ from pathlib import Path
 
 from fecompiler.tools.common.tool_identity import executable_identity
 
-# Older stamps could record new source digests against stale object files.
-_SCHEMA_VERSION = 3
+# Earlier stamps could reuse objects after a change in header or library lookup.
+_SCHEMA_VERSION = 4
 
 
 def _tool(command: Sequence[str]) -> dict:
@@ -68,7 +68,10 @@ def build_status(program: Path, command: Sequence[str], inputs: Iterable[str]) -
     files = recorded.get("files")
     if not isinstance(files, dict):
         return BuildStatus("its build record is not readable")
-    paths = set(files) | _explicit(inputs)
+    explicit = _explicit(inputs)
+    if explicit != recorded.get("inputs"):
+        return BuildStatus("the resolved build inputs changed")
+    paths = set(files).union(explicit)
     changed = sorted(path for path in paths if not files.get(path) or files[path] != _sha256(Path(path)))
     if not changed:
         return BuildStatus(None, incremental=True)
@@ -91,18 +94,20 @@ def _matches_program(program: Path, recorded: dict) -> bool:
 
 
 def _stamp(program: Path, build_dir: Path, command: Sequence[str], inputs: Iterable[str]) -> dict[str, object]:
-    paths = {*_explicit(inputs), *_dependencies(build_dir)}
+    explicit = _explicit(inputs)
+    paths = {*explicit, *_dependencies(build_dir)}
     return {
         "schema_version": _SCHEMA_VERSION,
         "command": [str(item) for item in command],
         "tool": _tool(command),
         "program_sha256": _sha256(program),
+        "inputs": explicit,
         "files": {path: _sha256(Path(path)) for path in sorted(paths)},
     }
 
 
-def _explicit(inputs: Iterable[str]) -> set[str]:
-    return {str(Path(item).expanduser().resolve()) for item in inputs if str(item).strip()}
+def _explicit(inputs: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(str(Path(item).expanduser().resolve()) for item in inputs if str(item).strip()))
 
 
 def _dependencies(build_dir: Path) -> set[str]:

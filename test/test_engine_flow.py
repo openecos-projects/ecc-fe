@@ -2871,6 +2871,36 @@ def test_sim_reuses_a_binary_that_matches_its_inputs(tmp_path, monkeypatch):
     assert compiles() == 0
 
 
+@pytest.mark.parametrize("kind", ["include", "library"])
+@pytest.mark.parametrize("reuse", [False, True])
+def test_sim_rebuilds_objects_when_a_new_search_hit_shadows_an_old_one(tmp_path, monkeypatch, kind, reuse):
+    engine, ws, rtl, _, _, compiles = _reusable_sim_workspace(tmp_path, monkeypatch)
+    ws["sim_reuse_binary"] = reuse
+    first = tmp_path / "first"
+    first.mkdir()
+    filelist = tmp_path / "sources.f"
+    filelist.write_text("+incdir+first\n-y first -y lib +libext+.rtl\nchip_top.v\n")
+    ws["input_filelist"] = str(filelist)
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/helper.rtl").write_text("module helper; endmodule\n")
+    rtl.write_text('`include "defs.vh"\nmodule chip_top(); helper u(); endmodule\n')
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 1
+    leftover = Path(ws["directory"]) / "sim_verilator/obj_dir/old.o"
+    leftover.write_text("object using the previous search hit")
+
+    if kind == "include":
+        (first / "defs.vh").write_text("`define WIDTH 1\n")
+    else:
+        (first / "helper.rtl").write_text("module helper; wire a; endmodule\n")
+
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 1
+    assert not leftover.exists()
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == (0 if reuse else 1)
+
+
 @pytest.mark.parametrize("edited", ["rtl", "included_header", "testbench"])
 def test_sim_rebuilds_a_reused_binary_when_an_input_changed(tmp_path, monkeypatch, edited):
     engine, ws, rtl, header, tb, compiles = _reusable_sim_workspace(tmp_path, monkeypatch)
