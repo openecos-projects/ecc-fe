@@ -12,11 +12,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shlex
+import shutil
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-_SCHEMA_VERSION = 1
+from fecompiler.tools.common.tool_identity import executable_identity
+
+_SCHEMA_VERSION = 2
+
+
+def _tool(command: Sequence[str]) -> dict:
+    return executable_identity("verilator", shutil.which(str(command[0])))
 
 
 def stamp_path(program: Path) -> Path:
@@ -28,7 +36,7 @@ def record_build(
 ) -> None:
     """Write the stamp of a program that was just built."""
     stamp_path(program).write_text(
-        json.dumps(_stamp(build_dir, command, inputs), indent=2, sort_keys=True) + "\n",
+        json.dumps(_stamp(program, build_dir, command, inputs), indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
 
@@ -47,6 +55,10 @@ def stale_reason(
         return "its build record is not readable"
     if recorded.get("command") != [str(item) for item in command]:
         return "the build command changed"
+    if recorded.get("tool") != _tool(command):
+        return "the Verilator installation changed"
+    if not _matches_program(program, recorded):
+        return "the simulation binary changed"
     files = recorded.get("files")
     if not isinstance(files, dict):
         return "its build record is not readable"
@@ -61,6 +73,12 @@ def stale_reason(
     return None
 
 
+def _matches_program(program: Path, recorded: dict) -> bool:
+    return bool(recorded.get("program_sha256")) and os.access(program, os.X_OK) and (
+        recorded["program_sha256"] == _sha256(program)
+    )
+
+
 def same_command(program: Path, command: Sequence[str]) -> bool:
     """Whether the last recorded build of *program* used exactly *command*.
 
@@ -71,16 +89,21 @@ def same_command(program: Path, command: Sequence[str]) -> bool:
         recorded = json.loads(stamp_path(program).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(recorded, dict) and recorded.get("command") == [
-        str(item) for item in command
-    ]
+    return (
+        isinstance(recorded, dict) and recorded.get("schema_version") == _SCHEMA_VERSION
+        and recorded.get("command") == [str(item) for item in command]
+        and recorded.get("tool") == _tool(command)
+        and _matches_program(program, recorded)
+    )
 
 
-def _stamp(build_dir: Path, command: Sequence[str], inputs: Iterable[str]) -> dict[str, object]:
+def _stamp(program: Path, build_dir: Path, command: Sequence[str], inputs: Iterable[str]) -> dict[str, object]:
     paths = {*_explicit(inputs), *_dependencies(build_dir)}
     return {
         "schema_version": _SCHEMA_VERSION,
         "command": [str(item) for item in command],
+        "tool": _tool(command),
+        "program_sha256": _sha256(program),
         "files": {path: _sha256(Path(path)) for path in sorted(paths)},
     }
 

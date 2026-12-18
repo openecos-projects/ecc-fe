@@ -98,6 +98,46 @@ def test_doctor_checks_the_exact_runner_selection(tmp_path, monkeypatch, capsys,
     assert command() == str(tmp_path / "missing")
 
 
+def test_yosys_selection_is_explicit_and_matches_doctor(tmp_path, monkeypatch, capsys):
+    from fecompiler.resources import tool_executable
+    from fecompiler.tools.review.yosys_env import _yosys_resolution_report
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    directory = tmp_path / "bin"
+    directory.mkdir()
+    for name in ("yosys", "custom"):
+        tool = directory / name
+        tool.write_text("#!/bin/sh\necho 'Yosys 0.68'\n")
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(directory))
+    monkeypatch.setenv("ECOS_YOSYS", str(directory / "yosys"))
+    monkeypatch.setenv("YOSYS", "custom")
+    assert tool_executable("yosys") == str(directory / "custom")
+    for override in ("./missing", "custom"):
+        (directory / "custom").chmod(0o644)
+        monkeypatch.setenv("YOSYS", override)
+        assert not tool_executable("yosys")
+        assert not _yosys_resolution_report()[0]["executable"]
+        assert cli_main.run(["doctor", "--step", "review", "--json"]) == 0
+        check = next(r for r in json.loads(capsys.readouterr().out)["records"] if r.get("check") == "yosys")
+        assert check["status"] == "attention" and check["path"] is None
+        assert "YOSYS" in check["remediation"]
+
+
+@pytest.mark.parametrize("output,code", [("Yosys 0.68", 1), ("wrapper 1.0", 0), ("", 0)])
+def test_doctor_does_not_pass_failed_yosys_probe(tmp_path, monkeypatch, capsys, output, code):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    tool = tmp_path / "broken"
+    tool.write_text(f"#!/bin/sh\necho '{output}'\nexit {code}\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("YOSYS", str(tool))
+    assert cli_main.run(["doctor", "--step", "review", "--json"]) == 0
+    check = next(r for r in json.loads(capsys.readouterr().out)["records"] if r.get("check") == "yosys")
+    assert check["status"] == "attention" and check["error"] == "tool_version_unavailable"
+    assert check["version"] is None
+
+
 @pytest.mark.parametrize("step", ["review", "elab", "lint"])
 def test_static_checks_do_not_probe_the_cpu_compiler(tmp_path, monkeypatch, capsys, step):
     monkeypatch.chdir(tmp_path)
@@ -140,6 +180,15 @@ def test_cpu_doctor_uses_the_build_prefix_and_requires_companion_tools(tmp_path,
     install("custom-", "objdump", "objcopy")
     complete = check()
     assert complete["status"] == "pass" and complete["path"] == str(tmp_path / "custom-gcc")
+
+    monkeypatch.setattr("fecompiler.cli.commands._doctor_settings", lambda context: {"sim_program_names": ["add"]})
+    monkeypatch.setenv("HEXDUMP_BIN", "chosen-hex")
+    install("", "hexdump")
+    missing_hex = check()
+    assert missing_hex["status"] == "fail" and missing_hex["missing_tools"] == ["chosen-hex"]
+    assert "HEXDUMP_BIN" in missing_hex["remediation"] and not missing_hex["remediation_cmd"]
+    install("", "chosen-hex")
+    assert check()["status"] == "pass"
 
 
 # --- nothing chosen: the managed tool, completely ----------------------------
@@ -235,7 +284,7 @@ def test_a_slang_named_by_the_plain_variable_is_not_overridden(tmp_path) -> None
     assert "ECOS_SLANG" not in env
 
 
-@pytest.mark.parametrize("variable", ["YOSYS", "ECOS_YOSYS", "ECOS_OSS_CAD_BIN"])
+@pytest.mark.parametrize("variable", ["YOSYS", "ECOS_YOSYS", "ECOS_OSS_CAD_BIN", "ECOS_OSS_CAD_DIR"])
 def test_a_yosys_of_the_users_own_gets_no_managed_suite_directory(tmp_path, variable) -> None:
     _managed(tmp_path, "yosys")
     env = _env(tmp_path, **{variable: "/opt/oss-cad/bin/yosys"})

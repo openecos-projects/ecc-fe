@@ -11,6 +11,8 @@ from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
 
+from fecompiler.allflow.steps import PROGRAM_TOOLS
+
 MANIFEST_SCHEMA_VERSION = 3
 
 _TOOL_HEALTH_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -74,7 +76,10 @@ _RUNTIME_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 _CROSSING_TOOL_ENV = {"clockcross": "ECOS_CLOCKCROSS", "rtl-buddy-cdc": "ECOS_RTL_BUDDY_CDC"}
+YOSYS_SUITE_DIRS = ("CHIPCOMPILER_OSS_CAD_DIR", "ECOS_ELECTRON_OSS_CAD_DIR", "ECOS_OSS_CAD_DIR")
+_YOSYS_EXECUTABLES = ("YOSYS", "ECOS_YOSYS", "ECOS_OSS_CAD_BIN")
 _TOOL_VARIABLES = {
+    "yosys": (*_YOSYS_EXECUTABLES, *YOSYS_SUITE_DIRS),
     "slang": ("ECOS_SLANG", "SLANG"),
     "verilator": ("ECOS_VERILATOR", "VERILATOR"),
     **{name: (variable,) for name, variable in _CROSSING_TOOL_ENV.items()},
@@ -90,6 +95,8 @@ def tool_command(name: str) -> str:
     """Keep the selected command for diagnostics and resolve paths before changing cwd."""
     variable = tool_variable(name)
     command = os.path.expanduser(os.environ[variable].strip()) if variable else name
+    if variable in YOSYS_SUITE_DIRS:
+        command = os.path.join(command, "bin", "yosys.exe" if os.name == "nt" else "yosys")
     if os.path.dirname(command):
         return os.path.abspath(command)
     found = shutil.which(command)
@@ -98,6 +105,10 @@ def tool_command(name: str) -> str:
 
 def tool_executable(name: str) -> str | None:
     """Resolve the same tool for execution and the run's provenance."""
+    if name in PROGRAM_TOOLS:
+        from fecompiler.tools.verilator.program_build import program_tool
+
+        return program_tool(name, os.environ)
     if name == "yosys":
         from fecompiler.tools.review.yosys_env import _resolve_yosys
 
@@ -374,7 +385,7 @@ def activate_managed_resources(
                 "CHIPCOMPILER_OSS_CAD_DIR": str(root),
                 "ECOS_ELECTRON_OSS_CAD_DIR": str(root),
             },
-            chosen_by=("YOSYS", "ECOS_YOSYS", "ECOS_OSS_CAD_BIN"),
+            chosen_by=(*_YOSYS_EXECUTABLES, "ECOS_OSS_CAD_DIR"),
         )
     if "riscv-toolchain" in runtime_tools:
         executable, root = runtime_tools["riscv-toolchain"]

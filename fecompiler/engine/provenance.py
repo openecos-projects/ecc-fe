@@ -7,11 +7,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fecompiler.allflow.steps import find_step_definition, step_directory
+from fecompiler.allflow.steps import builds_programs, find_step_definition, step_directory
 from fecompiler.resources import frontend_repo_root, tool_executable
 from fecompiler.tools.common.rtl_inputs import incdirs, rtl_files, workspace_input_fingerprint
 from fecompiler.tools.common.sv_includes import included_files
 from fecompiler.tools.common.tool_config import config_paths, resolve_config_path, resolve_liberty
+from fecompiler.tools.common.tool_identity import executable_identity
 from fecompiler.tools.common.verification_suite import read_suite, suite_sources, suite_tools
 from fecompiler.utility.json import json_read
 
@@ -183,9 +184,7 @@ def _step_configuration(
         configuration["effective_difftest_support"] = supports_difftest(merged)
         configuration["program_entry_offset"] = core.program_entry_offset if core else ""
         configuration["cpu_isa"] = core.isa if core else []
-    if step_name == "sim" and (
-        merged.get("sim_build_all_programs") or merged.get("sim_program_names") or merged.get("sim_program_sources")
-    ):
+    if step_name == "sim" and builds_programs(merged):
         from fecompiler.tools.verilator.programs import _build_test_script, program_plan
 
         try:
@@ -273,7 +272,7 @@ def _tool_identity(step_name: str, tool: str, configuration: dict[str, Any]) -> 
         )
     ]
     executables = {
-        name: _path_identity(tool_executable(name) or name)
+        name: executable_identity(name, tool_executable(name), mapping=bool(configuration.get("review_liberty")))
         for name in (definition.executables_for(configuration) if definition else ())
     }
     return {
@@ -285,20 +284,6 @@ def _tool_identity(step_name: str, tool: str, configuration: dict[str, Any]) -> 
         },
         "executables": executables,
     }
-
-
-def _path_identity(raw_path: str) -> dict[str, Any]:
-    path = Path(raw_path).expanduser()
-    if not path.is_absolute():
-        return {"path": raw_path, "available": False}
-    resolved = path.resolve()
-    identity: dict[str, Any] = {"path": str(resolved), "available": resolved.is_file()}
-    try:
-        stat = resolved.stat()
-    except OSError:
-        return identity
-    identity.update({"size": stat.st_size, "mtime_ns": stat.st_mtime_ns})
-    return identity
 
 
 def _file_sha256(path: Path) -> str:

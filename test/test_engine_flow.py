@@ -2886,6 +2886,30 @@ def test_sim_rebuilds_a_reused_binary_when_an_input_changed(tmp_path, monkeypatc
     assert f"{target} changed since it was built; rebuilding" in log
 
 
+@pytest.mark.parametrize("replace", ["launcher", "payload", "program"])
+def test_sim_does_not_reuse_a_changed_tool_or_binary(tmp_path, monkeypatch, replace):
+    launcher = tmp_path / "verilator"
+    payload = tmp_path / "verilator_bin"
+    for path in (launcher, payload):
+        path.write_text("old")
+        path.chmod(0o755)
+    monkeypatch.setenv("ECOS_VERILATOR", str(launcher))
+    monkeypatch.delenv("VERILATOR_BIN", raising=False)
+    engine, ws, _, _, _, compiles = _reusable_sim_workspace(tmp_path, monkeypatch)
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 1
+    sim = Path(ws["directory"]) / "sim_verilator"
+    leftover = sim / "obj_dir/old.o"
+    leftover.write_text("old")
+    target = {"launcher": launcher, "payload": payload, "program": sim / "output/chip_sim"}[replace]
+    stat = target.stat()
+    target.write_bytes(b"x" * stat.st_size)
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 1
+    assert not leftover.exists()
+
+
 def test_sim_rebuilds_when_the_build_options_changed(tmp_path, monkeypatch):
     engine, ws, _rtl, _header, _tb, compiles = _reusable_sim_workspace(tmp_path, monkeypatch)
     assert engine.run_step("sim", rerun=True) == StateEnum.Success

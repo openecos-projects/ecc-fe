@@ -14,6 +14,7 @@ same guarantees:
 
 from __future__ import annotations
 
+import math
 import os
 import signal
 import subprocess
@@ -67,7 +68,7 @@ def tool_timeout(kind: str) -> float | None:
         seconds = float(raw)
     except ValueError:
         return float(default)
-    if seconds < 0:
+    if not math.isfinite(seconds) or seconds < 0:
         return float(default)
     return seconds or None
 

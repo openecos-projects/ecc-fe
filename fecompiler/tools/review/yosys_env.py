@@ -11,37 +11,28 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from fecompiler.tools.review.probe_common import (
-    _unique_strings,
-)
+from fecompiler.resources import YOSYS_SUITE_DIRS, tool_command, tool_variable
 
 
 def _resolve_yosys() -> str:
     # Resolve before the tool switches to the review or gate simulation directory.
-    for candidate in _yosys_candidate_paths():
-        path = Path(candidate).expanduser()
-        if path.is_file():
-            return str(path.absolute())
-    found = shutil.which("yosys")
-    return str(Path(found).absolute()) if found else ""
+    for _, path in _yosys_candidates():
+        if path.is_absolute() and path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return ""
 
 
-def _yosys_candidate_paths() -> list[str]:
-    candidates: list[str] = []
+def _yosys_candidates() -> list[tuple[str, Path]]:
+    # Explicit selections must not silently fall back to an unrelated suite.
+    variable = tool_variable("yosys")
+    if variable:
+        return [(variable, Path(tool_command("yosys")))]
     executable_name = "yosys.exe" if os.name == "nt" else "yosys"
-
-    for env_name in ("YOSYS", "ECOS_YOSYS", "ECOS_OSS_CAD_BIN"):
-        value = os.getenv(env_name, "").strip()
-        if value:
-            candidates.append(value)
-
-    for env_name in ("CHIPCOMPILER_OSS_CAD_DIR", "ECOS_ELECTRON_OSS_CAD_DIR", "ECOS_OSS_CAD_DIR"):
-        value = os.getenv(env_name, "").strip()
-        if value:
-            candidates.append(str(Path(value) / "bin" / executable_name))
-
-    candidates.extend(str(path) for path in _bazel_oss_cad_yosys_candidates(executable_name))
-    return _unique_strings(candidates)
+    found = shutil.which("yosys")
+    if found:
+        return [("PATH", Path(found).absolute())]
+    return [("BAZEL_OSS_CAD_SUITE", path.absolute())
+            for path in _bazel_oss_cad_yosys_candidates(executable_name)]
 
 
 def _bazel_oss_cad_yosys_candidates(executable_name: str) -> list[Path]:
@@ -140,7 +131,7 @@ def _plugin_dir_has_slang(plugin_dir: Path) -> bool:
 
 
 def _yosys_root_from_env() -> Path | None:
-    for env_name in ("CHIPCOMPILER_OSS_CAD_DIR", "ECOS_ELECTRON_OSS_CAD_DIR", "ECOS_OSS_CAD_DIR"):
+    for env_name in YOSYS_SUITE_DIRS:
         value = os.getenv(env_name, "").strip()
         if value:
             return Path(value)
@@ -156,30 +147,11 @@ def _yosys_not_found_reason() -> str:
 
 
 def _yosys_resolution_report() -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    sources: list[tuple[str, str]] = []
-    for env_name in ("YOSYS", "ECOS_YOSYS", "ECOS_OSS_CAD_BIN"):
-        value = os.getenv(env_name, "").strip()
-        if value:
-            sources.append((env_name, value))
-    executable_name = "yosys.exe" if os.name == "nt" else "yosys"
-    for env_name in ("CHIPCOMPILER_OSS_CAD_DIR", "ECOS_ELECTRON_OSS_CAD_DIR", "ECOS_OSS_CAD_DIR"):
-        value = os.getenv(env_name, "").strip()
-        if value:
-            sources.append((env_name, str(Path(value) / "bin" / executable_name)))
-    path_candidate = shutil.which("yosys")
-    if path_candidate:
-        sources.append(("PATH", path_candidate))
-    for candidate in _bazel_oss_cad_yosys_candidates(executable_name):
-        sources.append(("BAZEL_OSS_CAD_SUITE", str(candidate)))
-
-    for source, path in sources:
-        rows.append({
-            "source": source,
-            "path": path,
-            "exists": Path(path).exists(),
-        })
-    return rows
+    return [
+        {"source": source, "path": str(path), "exists": path.exists(),
+         "executable": path.is_absolute() and path.is_file() and os.access(path, os.X_OK)}
+        for source, path in _yosys_candidates()
+    ]
 
 
 def _select_yosys_frontend(yosys: str, inputs: dict[str, Any]) -> str:

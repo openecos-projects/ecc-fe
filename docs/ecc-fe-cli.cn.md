@@ -645,13 +645,15 @@ ecc-fe doctor --step sim
 前端 catalog 和资源清单。Yosys 和 clockcross 是 review 的可选工具，
 缺失时 `doctor` 提示 `attention`。
 
-Slang 和 Verilator 的 `--version` 必须成功返回可识别的工具版本。
+版本探测命令必须成功并输出版本信息。Slang、Verilator、Yosys、Clockcross、
+rtl-buddy-cdc 还要能从输出中识别出对应工具的版本行。
 `tool_version_unavailable` 表示未能确认版本，`tool_too_old` 表示版本低于要求。
 Verilator 至少需要 5.0。若使用自定义启动脚本，请转发工具的版本输出和退出码。
 
 CPU 工程的 `doctor --step sim` 按 ysyxSoC 构建脚本的顺序选择 RISC-V GCC。
 设置 `RISCV_PREFIX` 后只检查该前缀，包含 `gcc`、`ld`、`objdump` 和 `objcopy`。
-如果只找到编译器，`missing_tools` 会列出缺少的配套工具。通用 RTL 仿真无需 RISC-V 工具链。
+编译测试程序时还会检查 `HEXDUMP_BIN` 指定的命令，默认使用 `hexdump`。
+`missing_tools` 会列出缺少的配套工具。通用 RTL 仿真无需 RISC-V 工具链。
 
 ### 核对 Review 使用的设计
 
@@ -1409,9 +1411,21 @@ Slang 按 `ECOS_SLANG`、`SLANG` 的顺序读取非空设置，Verilator 按 `EC
 系统 `PATH`。只有命令名时按进程的 `PATH` 搜索。相对路径请写成 `./tools/slang`，
 相对于启动 CLI 的目录解析。
 
+Yosys 依次使用 `YOSYS`、`ECOS_YOSYS`、`ECOS_OSS_CAD_BIN` 指定的命令，随后是
+`CHIPCOMPILER_OSS_CAD_DIR`、`ECOS_ELECTRON_OSS_CAD_DIR`、`ECOS_OSS_CAD_DIR`
+指定的套件目录下的 `bin/yosys`。第一个非空设置生效，即使不可执行也不会改用其他安装。
+未设置时先搜索 `PATH`，再检查本机 Bazel 缓存。默认预检缺少 Yosys 只提示 `attention`，
+要求工艺映射等依赖 Yosys 的操作时，`doctor` 会报告失败。
+
 `doctor`、实际运行、运行记录与交接使用同一选择。切换工具后，用
 `ecc-fe status --run-id <运行名>` 查看受影响的步骤，再用
 `ecc-fe run --run-id <运行名> --resume` 更新结果后交接。
+
+步骤记录包含可读取的工具文件的 SHA-256 摘要。即使原路径、大小和修改时间相同，
+替换工具内容也会让对应步骤及下游结果过期。对于常见安装布局，还会核对
+`verilator_bin`、Yosys 的 `libexec/yosys`、Slang 插件及映射时使用的 ABC 文件。
+自定义启动脚本间接调用的其他程序和系统动态库不一定在跟踪范围内。
+升级后首次检查旧工程时，旧记录缺少工具摘要，按提示用 `--resume` 重跑。
 
 想用自己装的工具而不是受管版本时，设置对应的环境变量即可，例如
 `ECOS_VERILATOR=/opt/verilator/bin/verilator`。同一个工具的几个变量是成组处理的：
@@ -1510,16 +1524,18 @@ CLI 会根据现有 workspace 生成这份基线文件；只读命令不会修�
 
 几点说明：
 
-- 仿真程序是增量构建的：编译参数和源文件列表没变时，只重编变了的部分。
+- 仿真程序支持增量构建。Verilator 启动程序、对应的 `verilator_bin` 或已构建的
+  仿真程序被替换后，下一次构建会重新生成目标文件。旧版构建记录首次使用时需要重建。
 - ysyxSoC 的 `tests/programs/*.c` 是共同用例，CoreMark 单独运行。
   扩展用例放在 `tests/programs/isa/<最低指令集>/*.c`，例如 `isa/rv32im/mul-div.c`。
   选取规则按 `sim.compile_march` 声明的扩展匹配，文件名须唯一。
   显式点名不适用的程序会报错。列在 `handoff.required_cases` 中的 `mul-div.soc`
   即使被列为不适用，缺跑也会阻止交接。所选程序的源码或清单改变后需重新仿真。
 - 普通程序和 CoreMark 都会检查差分错误、坏陷阱和周期超时。即使仿真进程返回零，出现这些信息也会失败。用例日志超过 32 MiB 时，从完整日志逐行提取判定和计分信息。原文保存在 `report/runs/<运行编号>/cases/<用例>/raw.log`，跟随运行历史清理。单行或提取的内容超过 1,048,576 个字符时停止判定并报错，请减少打印。
-- 整套 cpu-tests 的时间主要花在编译测试程序上。它们并行编译，并且没变的不再
-  重编：程序源文件、公共运行库、编译选项、编译器都没变时直接用上次的镜像，
-  `report/build_programs.log.txt` 里记为 `up to date`。
+- cpu-tests 并行编译测试程序。程序源码、公共运行库、编译选项、构建工具和产物
+  均未变化时，`report/build_programs.log.txt` 里记为 `up to date`。
+  替换 `gcc`、`ld`、`objdump`、`objcopy` 或 `hexdump` 后，`sim` 结果会过期，
+  `ecc-fe run --resume` 会重新编译镜像。
 - 想不复用任何东西、全部从头构建时加 `--clean`：
   `ecc-fe run --only sim --clean`。它会重建仿真程序（清空 `obj_dir`）并重编所有
   测试程序。`--clean` 要和 `--only`、`--from` 或 `--rerun` 一起用。
