@@ -1393,6 +1393,9 @@ JSON 字符串数组。以 `-` 开头的值使用 `--value=<值>`，避免被命
 选项。在工程模式中，每次有效变更只更新工程配置，供后续新 run 使用；已存在的
 run 保持可复现。单次实验使用可重复的 `ecc-fe run --set key=value`，覆盖会写入
 该 run 的 `home/cli-param-overrides.json`，不会写回工程配置。
+一次命令可用多个 `--set` 设置不同的键，每个键只能出现一次。多个 RTL 顶层参数应放在
+同一个列表中，例如 `--set 'design.parameters=["WIDTH=8","DEPTH=16"]'`。
+每项都要写成 `NAME=value`，名称区分大小写，同名重复赋值会在替换旧 run 之前报错。
 
 查看某个 run 实际使用的参数（而不是工程当前的设置）：
 

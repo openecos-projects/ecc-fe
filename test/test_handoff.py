@@ -187,6 +187,16 @@ def test_filelist_keeps_run_parameters_as_single_arguments(project, capsys, opti
     assert arguments == [[f"-G{value}"] for value in overrides]
 
 
+def test_handoff_rejects_duplicate_parameters_in_a_legacy_run(project, capsys):
+    path = project / "runs/default/home/parameters.json"
+    values = json.loads(path.read_text())
+    values["design_parameters"] = ["WIDTH=4", "WIDTH=6"]
+    path.write_text(json.dumps(values))
+    code, records = _call(capsys, "handoff", "--project", str(project))
+    assert code != 0 and "duplicate parameter name: WIDTH" in str(records)
+    assert not (project / "handoff/default/handoff.json").exists()
+
+
 # --- bundle -----------------------------------------------------------------
 
 

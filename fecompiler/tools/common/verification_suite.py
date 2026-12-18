@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from fecompiler.tools.common.tool_config import design_parameter_overrides
+from fecompiler.tools.common.tool_config import validate_design_parameters
 
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _SIGNAL = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*")
@@ -63,9 +63,7 @@ def _validate_case(case: dict[str, Any]) -> None:
     for key in ("parameters", "plusargs"):
         if key in case:
             case[key] = _strings(case[key], key)
-    parameters = design_parameter_overrides({"design_parameters": case.get("parameters", [])})
-    if len({item.split("=", 1)[0] for item in parameters}) != len(parameters):
-        raise ValueError("duplicate parameter name")
+    validate_design_parameters(case.get("parameters", []))
     if "seeds" in case:
         seeds = case["seeds"]
         if not isinstance(seeds, list) or not seeds or not all(

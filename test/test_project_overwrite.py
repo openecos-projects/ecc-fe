@@ -83,6 +83,41 @@ def test_overwrite_replaces_the_run_and_records_its_own_location(
     ) == {"design.frequency_mhz": 175.0}
 
 
+@pytest.mark.parametrize(("options", "problem"), [
+    (("--set", "design.frequency_mhz=111", "--set", "design.frequency_mhz=222"),
+     "duplicate --set parameter: design.frequency_mhz"),
+    (("--set", 'design.parameters=["WIDTH=4"," WIDTH=6"]'), "duplicate parameter name: WIDTH"),
+    (("--set", 'design.parameters=["WIDTH= "]'), "NAME=value"),
+    (("--set", 'design.parameters=[""]'), "NAME=value"),
+])
+def test_bad_settings_cannot_replace_a_run(project_run, capsys, options, problem):
+    saved = project_run / "home/parameters.json"
+    before = saved.read_bytes()
+    code, result = _overwrite(capsys, project_run, *options)
+    assert code == 2, result
+    assert result["records"][0]["error"] == "invalid_parameter"
+    assert problem in result["records"][0]["reason"]
+    assert saved.read_bytes() == before
+    assert (project_run / "result.txt").read_text() == "previous result\n"
+    assert _run_entries(project_run) == ["experiment"]
+
+
+def test_ambiguous_parameters_cannot_be_saved_or_read(project_run, capsys):
+    project = project_run.parents[1]
+    path = project / "ecc-fe.toml"
+    before = path.read_text()
+    values = '["WIDTH=4","WIDTH=5"]'
+    code, result = _json_call(
+        capsys, "param", "set", "design.parameters", values, "--project", str(project)
+    )
+    assert code == 2 and "duplicate parameter name: WIDTH" in result["records"][0]["reason"]
+    assert path.read_text() == before
+    path.write_text(before.replace("[params]\n", f'[params]\n"design.parameters" = {values}\n'))
+    code, result = _overwrite(capsys, project_run)
+    assert code != 0 and "duplicate parameter name: WIDTH" in str(result)
+    assert (project_run / "result.txt").exists()
+
+
 def test_failed_overwrite_keeps_the_previous_run(
     project_run, capsys, monkeypatch
 ) -> None:

@@ -50,7 +50,12 @@ from fecompiler.tools.common.sv_module import (
     module_port_contract_from_files,
     strip_sv_comments,
 )
-from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path, tool_config
+from fecompiler.tools.common.tool_config import (
+    config_text,
+    design_parameter_overrides,
+    resolve_config_path,
+    tool_config,
+)
 from fecompiler.tools.slang.discovery import DiscoveryError, read_interface
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.program import invoked
@@ -249,7 +254,12 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
             reason="named by --sdc" if command_input.sdc else "named by design.sdc of this run",
         ))
 
-    design = _design(parameters, workspace, design_inputs, top, clock)
+    try:
+        design = _design(parameters, workspace, design_inputs, top, clock)
+    except ValueError as error:
+        return _reject_handoff(context, destination, failure_record(
+            "handoff_inputs_unavailable", error, workspace=context.workspace_dir,
+        ))
     tools = _tools(steps, parameters, flow)
     require_approvals = bool(policy.get("require_approvals"))
     snapshot = None
@@ -755,7 +765,7 @@ def _design(
         # known, the consumer must be told.
         "clock_port_source": clock.source,
         "frequency_mhz": frequency,
-        "parameters": config_list(workspace, "design_parameters"),
+        "parameters": design_parameter_overrides(workspace),
         # Always null in schema version 1; see the manifest's `constraints`.
         "sdc": None,
     }
