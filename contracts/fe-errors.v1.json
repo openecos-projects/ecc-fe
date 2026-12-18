@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "domain": "frontend",
+  "owner": "ecos-studio/ecc-fe",
+  "slice_version": "1.0.0",
+  "requires_core": ">=1.0.0",
+  "visibility": "public",
+  "namespaces": ["frontend", "simulation"],
+  "codes": {
+    "frontend.lint_failed": {
+      "category": "validation",
+      "default_severity": "error",
+      "retry_mode": "with_changes",
+      "summary_en": "RTL lint reported errors preventing handoff.",
+      "summary_zh": "RTL 静态检查未通过，请修复源码错误。"
+    },
+    "frontend.elaboration_failed": {
+      "category": "validation",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Frontend elaboration failed to resolve design hierarchy.",
+      "summary_zh": "前端展开失败，无法解析设计层次。"
+    },
+    "frontend.handoff_invalid": {
+      "category": "contract",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Frontend-to-backend handoff manifest failed digest or schema validation.",
+      "summary_zh": "前后端交接清单（handoff.json）摘要或 Schema 校验失败。"
+    },
+    "simulation.compile_failed": {
+      "category": "validation",
+      "default_severity": "error",
+      "retry_mode": "with_changes",
+      "summary_en": "Simulation testbench or RTL compilation failed.",
+      "summary_zh": "仿真测试激励或 RTL 编译失败。"
+    },
+    "simulation.assertion_failed": {
+      "category": "domain_gate",
+      "default_severity": "error",
+      "retry_mode": "with_changes",
+      "summary_en": "Simulation completed with failing assertions or verification checks.",
+      "summary_zh": "仿真执行完成，但存在失败的断言或功能检查项。"
+    },
+    "simulation.timed_out": {
+      "category": "resource",
+      "default_severity": "blocker",
+      "retry_mode": "with_resources",
+      "cli_exit_code": 124,
+      "summary_en": "Simulation exceeded its execution deadline.",
+      "summary_zh": "仿真运行超过允许的时间上限。"
+    }
+  }
+}
