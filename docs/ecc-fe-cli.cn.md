@@ -1122,6 +1122,10 @@ ecc-fe catalog validate --cpu-filelist examples/ysyx_00000000/filelist.cpu.f \
 无法静态确认时显示 `attention`。预检通过只表示没有发现已知的不兼容，运行时仍须
 逐个用例提供校验证据。
 
+若创建 CPU 工程后才安装 ysyxSoC 或 Spike，`check` 和 `doctor` 会在内存中按当前资源
+重新解析 CPU 测试的默认差分参数。原有模板和运行记录保持不变。指定的独立参考库
+仍按原路径检查。要查看上一次实际失败的原因，请使用 `report failure`。
+
 `sim` 在编译前重复检查。若预检失败，执行 `ecc-fe report failure --run-id <运行编号>`
 查看 `sim_preflight` 原因及 `doctor_cmd`。修复后先复查路径，再用
 `ecc-fe run --run-id <运行编号> --resume` 继续。标准驱动清单变化会使差分运行的旧结果过期。

@@ -4,6 +4,8 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
+
 from fecompiler.catalog.registry import catalog_payload
 from fecompiler.cli import commands as cli_commands
 from fecompiler.cli import main as cli_main
@@ -122,6 +124,39 @@ def test_cli_reports_split_resources_without_blocking_offline_creation(monkeypat
     assert code == 0 and records[0]["status"] == "pass"
     assert not records[0].get("missing_resources")
     assert _cli_json(capsys, "check", "--project", "offline", "--step", "prepare")[0] == 0
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_difftest_diagnostics_follow_late_resource_installation(monkeypatch, tmp_path, capsys, offline):
+    thirdparty = _split_runtime(monkeypatch, tmp_path)
+    soc = tmp_path / "soc"
+    shutil.copytree(thirdparty / "SoC", soc, ignore=shutil.ignore_patterns("tools", ".git"))
+    cpu = thirdparty.parents[1] / "examples/ysyx_00000000"
+    if not offline:
+        monkeypatch.setenv("ECOS_FE_SOC_ROOT", str(soc))
+    code, records = _cli_json(
+        capsys, "init", "project", "--cpu-filelist", str(cpu / "filelist.cpu.f"), "--cpu-top-module", cpu.name,
+    )
+    assert code == 0, records
+    params = tmp_path / "project/.ecc-fe/template/home/parameters.json"
+    original = params.read_bytes()
+    assert ("--diff" in json.loads(original)["sim_run_args"]) == (not offline)
+    monkeypatch.setenv("ECOS_FE_SOC_ROOT", str(soc))
+
+    def reference(command):
+        _, records = _cli_json(capsys, command, "--project", "project", "--step", "sim")
+        return next(r for r in records if r.get("check") == "difftest.reference")
+
+    missing = reference("check")
+    assert missing["status"] == "fail"
+    assert missing["remediation_cmd"] == "ecc-fe resource install ecc-fe-difftest-ref"
+    ref = tmp_path / "reference/tools/riscv32-spike-so"
+    ref.parent.mkdir(parents=True)
+    ref.symlink_to(thirdparty / "SoC/tools/riscv32-spike-so")
+    monkeypatch.setenv("ECOS_FE_RESOURCE_ROOTS", str(ref.parent.parent))
+    installed = reference("doctor")
+    assert installed["status"] == "pass" and Path(installed["path"]).samefile(ref)
+    assert params.read_bytes() == original
 
 
 def _custom_cpu_source(module_name: str = "top") -> str:

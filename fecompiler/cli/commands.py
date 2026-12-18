@@ -15,7 +15,7 @@ from pathlib import Path
 from fecompiler.allflow.profile import flow_steps as profile_flow_steps
 from fecompiler.allflow.steps import PROGRAM_TOOLS, builds_programs, find_step_definition, step_directory, step_names
 from fecompiler.application.events import workspace_event_sink
-from fecompiler.application.sim_config import _apply_default_soc_runtime_options
+from fecompiler.application.sim_config import _apply_default_soc_runtime_options, preview_cpu_test_args
 from fecompiler.application.workspace_service import workspace_application
 from fecompiler.catalog import check_catalog_contracts
 from fecompiler.catalog.contract import check_workspace_contracts
@@ -2319,7 +2319,7 @@ def _doctor_difftest(settings: dict[str, object]) -> list[dict[str, object]]:
     from fecompiler.tools.verilator.riscv import check_soc_driver, reference_contract
     from fecompiler.tools.verilator.sim_settings import _option_value, _sim_run_args
 
-    args = _sim_run_args(settings)
+    args = _sim_run_args({**settings, "sim_run_args": preview_cpu_test_args(settings)})
     if "--diff" not in args:
         return []
     path = _option_value(args, "--ref")
