@@ -76,10 +76,12 @@ def _qor_freshness(workspace: dict, flow: dict, context: CommandContext) -> dict
 
 def _doctor_cmd(context: CommandContext, step: str) -> str:
     """Point at the run behind this report, including an implicit default run."""
-    command = f"ecc-fe doctor --step {step}"
-    if context.workspace_mode:
-        return disclosure_cmd(command, context.workspace_dir)
-    return disclosure_cmd(command, project=context.project, run_id=context.run_id or "default")
+    return disclosure_cmd(
+        f"ecc-fe doctor --step {step}",
+        context.workspace_dir if context.workspace_mode else None,
+        project=context.project,
+        run_id=None if context.workspace_mode else context.run_id or "default",
+    )
 
 
 def _review_scope(context: CommandContext) -> dict[str, object]:
