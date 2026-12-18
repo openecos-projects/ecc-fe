@@ -71,7 +71,7 @@ from fecompiler.tools.verilator.regression import (
     _simulation_history,
     _simulation_regression,
 )
-from fecompiler.tools.verilator.riscv import reference_contract
+from fecompiler.tools.verilator.riscv import check_soc_driver, reference_contract
 from fecompiler.tools.verilator.sim_settings import (
     _arg_present,
     _bool_workspace_value,
@@ -121,6 +121,8 @@ class VerilatorSimStep(BaseStep):
         try:
             args = _sim_run_args(workspace)
             reference = reference_contract(workspace, args)
+            if reference:
+                check_soc_driver(workspace)
             sources, selection = program_plan(workspace)
             memory = memory_map(tool_config(workspace), args, reference, built=bool(sources))
         except (OSError, ValueError) as error:

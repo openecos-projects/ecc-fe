@@ -20,5 +20,6 @@
   "sim_programs_dir": "tests/programs",
   "sim_tests_dir": "tests/out",
   "sim_build_test_script": "scripts/build_test.sh",
-  "supports_difftest": true
+  "supports_difftest": true,
+  "difftest_abi": "ecos-rv32-gpr32-csr16-pc-v1"
 }

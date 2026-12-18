@@ -109,7 +109,7 @@ def difftest_inputs(workspace: dict[str, Any]) -> dict[str, Any]:
     reference = Path(_option_value(args, "--ref"))
     if not reference.is_absolute():
         return {}
-    from fecompiler.tools.verilator.riscv import SPIKE_SHA256
+    from fecompiler.tools.verilator.riscv import SPIKE_SHA256, soc_driver_manifest
 
     inputs = {
         "reference_sha256": _file_sha256(reference),
@@ -117,6 +117,9 @@ def difftest_inputs(workspace: dict[str, Any]) -> dict[str, Any]:
     }
     if inputs["reference_sha256"] != SPIKE_SHA256:
         inputs["reference_manifest_sha256"] = _file_sha256(Path(f"{reference.resolve()}.json"))
+    manifest = soc_driver_manifest(workspace)
+    if manifest is not None:
+        inputs["soc_manifest_sha256"] = _file_sha256(manifest)
     return inputs
 
 
