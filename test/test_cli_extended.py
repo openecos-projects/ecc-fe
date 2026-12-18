@@ -600,6 +600,63 @@ def test_report_qor_aggregates_frontend_details_and_lists_files(
     assert payload["records"][0]["error"] == "unknown_step"
 
 
+def test_qor_reports_tool_limits_beside_full_score(monkeypatch, tmp_path, capsys):
+    workspace = _init_workspace(monkeypatch, tmp_path, capsys)
+    flow_path = workspace / "home" / "flow.json"
+    flow = _read_json(flow_path)
+    next(step for step in flow["steps"] if step["name"] == "review")["state"] = "Success"
+    flow_path.write_text(json.dumps(flow))
+    _write_qor_triplet(workspace, "review_fe")
+    path = workspace / "review_fe" / "report" / "review.rpt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    summary = {
+        "status": "tool_limited",
+        "yosys_precheck": {"status": "success"},
+        "clockcross": {"status": "unavailable", "reason": "Clockcross not found"},
+        "rtl_buddy_cdc": {"status": "skipped", "reason": "rtl-buddy-cdc requires review.sdc"},
+    }
+    path.write_text(json.dumps({"summary": summary}))
+    args = ["report", "qor", "--workspace", str(workspace)]
+    assert cli_main.run(args) == 0
+    text = capsys.readouterr().out
+    assert "review: success quality=pass score=100/100" in text
+    assert "review_scope: tool_limited" in text
+    assert "ClockCross (CDC/RDC): unavailable" in text and "Clockcross not found" in text
+    assert "rtl-buddy-cdc (advisory): skipped" in text and "requires review.sdc" in text
+    assert f"ecc-fe doctor --step review --workspace {workspace}" in text
+    code, payload = _json_call(capsys, *args)
+    assert code == 0
+    scope = payload["records"][0]["review_scope"]
+    assert scope["checks"]["clockcross"] == summary["clockcross"]
+    assert scope["doctor_cmd"] in text
+
+    summary.update({
+        "status": "needs_attention",
+        "clockcross": {"status": "completed", "blackbox_instances": 2, "constraint_status": "needs_review"},
+        "rtl_buddy_cdc": {"status": "partial", "reason": "Unresolved clocks"},
+    })
+    path.write_text(json.dumps({"summary": summary}))
+    assert cli_main.run(args) == 0
+    text = capsys.readouterr().out
+    assert "blackbox_instances=2" in text and "constraint_status=needs_review" in text
+    assert "partial" in text and "Unresolved clocks" in text
+    assert "doctor_cmd" not in text
+
+    summary["rtl_buddy_cdc"] = {"status": "disabled"}
+    summary.pop("clockcross")
+    path.write_text(json.dumps({"summary": summary}))
+    assert cli_main.run(args) == 0
+    text = capsys.readouterr().out
+    assert "review_scope: unknown" in text
+    assert "ClockCross (CDC/RDC): unknown" in text
+    assert "rtl-buddy-cdc (advisory): disabled" in text
+
+    path.write_text("invalid")
+    code, payload = _json_call(capsys, *args)
+    assert code == 0
+    assert payload["records"][0]["review_scope"]["status"] == "unknown"
+
+
 def test_report_qor_rejects_malformed_frontend_detail(
     monkeypatch, tmp_path, capsys
 ) -> None:

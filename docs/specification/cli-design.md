@@ -985,6 +985,12 @@ with ordered `stale_steps`, `stale_reasons` and a targeted `resume_cmd`, or
 `unknown` with `freshness_reason` when verification is unavailable (including
 busy, incomplete or legacy runs). This does not change scores or exit codes.
 
+For a completed or failed Review step, `review_scope` exposes the recorded
+Review summary status and `checks` for `yosys_precheck`, `clockcross`, and
+`rtl_buddy_cdc` from `review.rpt`. Individual statuses and reasons retain their
+tool-specific meanings. Missing evidence yields `unknown`. An unavailable tool
+adds a targeted `doctor_cmd`. Inspect these alongside `freshness` and the score.
+
 How state, quality and score relate, and how each score is put together, is
 specified in [quality-scoring.md](quality-scoring.md).
 

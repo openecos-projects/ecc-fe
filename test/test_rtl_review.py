@@ -12,6 +12,7 @@ import pytest
 
 from tool_fakes import as_run_tool
 from fecompiler.allflow.profile import GENERIC_RTL
+from fecompiler.cli import main as cli_main
 from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, load_workspace
 from fecompiler.engine.flow import EngineFlow
@@ -150,6 +151,28 @@ def test_rtl_review_uses_design_scope_for_generic_rtl(tmp_path: Path, monkeypatc
     assert "mapping" not in report
     assert all(issue["ownership"] == "design" for issue in report["issues"])
     assert report["summary"]["actionable_issues"] == len(report["issues"])
+
+
+def test_qor_reports_recorded_review_and_changes_to_project_rtl(tmp_path, monkeypatch, capsys):
+    _mock_successful_yosys_precheck(monkeypatch)
+    source = tmp_path / "buffer.sv"
+    source.write_text("module buffer_top(input a, output y); assign y = a; endmodule\n")
+    project = str(tmp_path / "rtl project")
+    assert cli_main.run(["init", project, "--kind", "rtl", "--top", "buffer_top", "--rtl", str(source)]) == 0
+    target = ["--project", project, "--run-id", "probe"]
+    assert cli_main.run(["run", *target, "--to", "review"]) == 0
+    capsys.readouterr()
+
+    source.write_text("module buffer_top(input a, output y); assign y = ~a; endmodule\n")
+    assert cli_main.run(["report", "qor", *target, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)["records"][0]
+    assert report["freshness"] == "stale"
+    assert report["stale_steps"] == ["prepare", "review"]
+    assert report["resume_cmd"] == f"ecc-fe run --resume --project '{project}' --run-id probe"
+    scope = report["review_scope"]
+    assert scope["checks"]["clockcross"]["status"] == "unavailable"
+    assert scope["checks"]["rtl_buddy_cdc"]["status"] == "skipped"
+    assert scope["doctor_cmd"] == f"ecc-fe doctor --step review --project '{project}' --run-id probe"
 
 
 def _hierarchical_stats(kind="LAT", area=2):

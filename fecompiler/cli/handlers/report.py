@@ -72,6 +72,34 @@ def _qor_freshness(workspace: dict, flow: dict, context: CommandContext) -> dict
     return {"freshness": "current"}
 
 
+def _review_scope(context: CommandContext) -> dict[str, object]:
+    """Use the fingerprinted step report, even in workspaces without frontend_detail.json."""
+    from fecompiler.cli.commands import _target_cmd
+
+    path = _report_directory(Path(context.workspace_dir), "review") / "review.rpt"
+    try:
+        summary = read_json_object(path).get("summary")
+    except (OSError, TypeError, ValueError) as error:
+        return {"status": "unknown", "reason": f"cannot read review.rpt: {error}"}
+    if not isinstance(summary, dict):
+        return {"status": "unknown", "reason": "missing review.rpt summary"}
+
+    checks = {}
+    for name in ("yosys_precheck", "clockcross", "rtl_buddy_cdc"):
+        check = summary.get(name)
+        if (not isinstance(check, dict) or not isinstance(check.get("status"), str)
+                or not check["status"].strip()):
+            check = {"status": "unknown", "reason": "missing check result"}
+        checks[name] = check
+    status = summary.get("status") or "unknown"
+    if not isinstance(status, str) or any(check["status"] == "unknown" for check in checks.values()):
+        status = "unknown"
+    scope = {"status": status, "checks": checks}
+    if any(check["status"] == "unavailable" for check in checks.values()):
+        scope["doctor_cmd"] = _target_cmd("ecc-fe doctor --step review", context)
+    return scope
+
+
 def qor(command_input: CommandInput, context: CommandContext) -> CommandResult:
     assert isinstance(command_input, ReportQorInput)
     loaded = _load_workspace(context.workspace_dir)
@@ -141,6 +169,8 @@ def qor(command_input: CommandInput, context: CommandContext) -> CommandResult:
         "qor_generated_steps": len(qor_steps),
         "total_steps": len(steps),
     }
+    if steps.get("review") in {"success", *FAILED_STATES}:
+        record["review_scope"] = _review_scope(context)
     if command_input.output_path:
         destination = Path(command_input.output_path).expanduser().resolve()
         destination.parent.mkdir(parents=True, exist_ok=True)

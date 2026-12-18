@@ -1549,6 +1549,13 @@ ecc-fe report files --step lint
 工作区忙、运行未成功完成或缺少指纹等情况下显示 `unknown` 和 `freshness_reason`。
 历史分数和命令退出码保持原有含义。
 
+运行过 Review 后，分数下方的 `review_scope` 列出当时的 Yosys 结构预检、
+ClockCross 跨时钟域和跨复位域检查，以及 rtl-buddy-cdc 补充检查。即使评分为
+100，仍要看每项状态。`unavailable` 表示工具不可用，可按 `doctor_cmd` 检查环境。
+`skipped` 表示跳过，例如缺少 `review.sdc`。`completed` 只表示工具已执行，
+还要检查约束状态、黑盒数量和违规信息。补充检查显示 `partial` 时请复核分析盲区。
+缺少检查记录时显示 `unknown`。这些提示不改变交接要求。
+
 每个步骤有三个互相独立的结论：
 
 - **状态**（`state`）：步骤有没有跑完。
