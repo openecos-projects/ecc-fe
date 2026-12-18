@@ -29,6 +29,7 @@ from fecompiler.cli.project.layout import (
     is_safe_run_directory,
     is_valid_run_id,
     resolves_as_spelled,
+    stop_run_sessions,
     template_dir,
 )
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
@@ -197,6 +198,7 @@ def _delete_run(run_id: str, context: CommandContext) -> dict[str, object]:
         )
     try:
         with workspace_lock(run_dir):
+            stop_run_sessions(run_dir)
             # Renaming first makes the run disappear at once, so an
             # interrupted delete never leaves half a run under its own name.
             retired = run_dir.with_name(

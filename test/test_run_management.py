@@ -6,6 +6,10 @@ import hashlib
 import json
 import os
 import shlex
+import signal
+import subprocess
+import sys
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -153,6 +157,40 @@ def test_runs_delete_removes_the_run_and_its_lock_file(project, capsys) -> None:
     assert sorted(path.name for path in (project / "runs").iterdir() if "old" in path.name) == []
     assert keep.is_dir()
     assert (project / ".ecc-fe" / "template").is_dir()
+
+
+@pytest.mark.parametrize("action", ["overwrite", "delete"])
+def test_retiring_an_interrupted_run_stops_only_its_tools(project, capsys, action):
+    run = _create_run(capsys, project, "old")
+    other = _create_run(capsys, project, "other")
+    _set_states(run, sim=StateEnum.Ongoing)
+    token = uuid.uuid4().hex
+    session = step_directory(run, "sim") / "log/case-sessions/1"
+    session.mkdir(parents=True, exist_ok=True)
+    (session / ".tool-session").write_text(token)
+    # A copied run can contain the same marker as the original.
+    original = step_directory(other, "sim") / "log/case-sessions/1"
+    original.mkdir(parents=True, exist_ok=True)
+    (original / ".tool-session").write_text(token)
+
+    def start(directory):
+        env = dict(os.environ, ECOS_FE_TOOL_SESSION=token, ECOS_FE_TOOL_SESSION_DIR=str(directory))
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env=env)
+
+    with start(session) as abandoned, start(original) as live:
+        try:
+            if action == "overwrite":
+                code, records = _call(capsys, "run", "--project", str(project), "--run-id", "old", "--overwrite")
+            else:
+                code, records = _call(capsys, "runs", "delete", "old", "--project", str(project))
+            assert code == 0, records
+            assert abandoned.wait(timeout=3) == -signal.SIGKILL
+            assert live.poll() is None
+            assert (original / ".tool-session").read_text() == token
+        finally:
+            for process in (abandoned, live):
+                if process.poll() is None:
+                    process.kill()
 
 
 def test_runs_delete_reports_each_run_and_fails_if_any_is_missing(project, capsys) -> None:
