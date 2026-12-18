@@ -89,7 +89,8 @@ def test_init_creates_project_config_and_rejects_existing_workspace(
     assert payload["records"][0]["error"] == "workspace_already_exists"
 
 
-def test_review_waivers_round_trip_and_reject_invalid_scope(tmp_path, capsys):
+def test_review_waivers_round_trip_and_reject_invalid_scope(tmp_path, capsys, monkeypatch):
+    _isolate_xdg(monkeypatch, tmp_path)
     project = tmp_path / "project"
     rtl = tmp_path / "top.sv"
     rtl.write_text("module top; endmodule\n")
