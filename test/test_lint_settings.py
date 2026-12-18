@@ -369,3 +369,30 @@ def test_doctor_checks_the_minimum_verilator_version(
     assert verilator["status"] == status
     assert verilator["minimum_version"] == "5.0"
     assert verilator.get("error") == (None if status == "pass" else "tool_too_old")
+
+
+@pytest.mark.parametrize(("output", "result", "status", "error"), [
+    ("Verilator 5.050", 2, "fail", "tool_version_unavailable"),
+    ("", 0, "fail", "tool_version_unavailable"),
+    ("wrapper version 12.0", 0, "fail", "tool_version_unavailable"),
+    ("warning: build 9.9\nVerilator 4.228", 0, "fail", "tool_too_old"),
+    ("warning: build 3.3\nVerilator 5.050", 0, "pass", None),
+])
+def test_doctor_requires_a_successful_tool_version_probe(
+    tmp_path, monkeypatch, capsys, output, result, status, error
+):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    binary = tmp_path / "custom"
+    binary.write_text(f"#!/bin/sh\necho '{output}'\nexit {result}\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("ECOS_VERILATOR", str(binary))
+    code = cli_main.run(["doctor", "--step", "lint", "--json"])
+    records = json.loads(capsys.readouterr().out)["records"]
+    record = next(item for item in records if item.get("check") == "verilator")
+    assert record["path"] == str(binary)
+    assert record["status"] == status and record.get("error") == error
+    assert code == (0 if status == "pass" else 1)
+    if error:
+        assert "ECOS_VERILATOR" in record["remediation"]
+    else:
+        assert record["version"] == "Verilator 5.050"

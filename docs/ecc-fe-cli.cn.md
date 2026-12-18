@@ -645,6 +645,14 @@ ecc-fe doctor --step sim
 前端 catalog 和资源清单。Yosys 和 clockcross 是 review 的可选工具，
 缺失时 `doctor` 提示 `attention`。
 
+Slang 和 Verilator 的 `--version` 必须成功返回可识别的工具版本。
+`tool_version_unavailable` 表示未能确认版本，`tool_too_old` 表示版本低于要求。
+Verilator 至少需要 5.0。若使用自定义启动脚本，请转发工具的版本输出和退出码。
+
+CPU 工程的 `doctor --step sim` 按 ysyxSoC 构建脚本的顺序选择 RISC-V GCC。
+设置 `RISCV_PREFIX` 后只检查该前缀，包含 `gcc`、`ld`、`objdump` 和 `objcopy`。
+如果只找到编译器，`missing_tools` 会列出缺少的配套工具。通用 RTL 仿真无需 RISC-V 工具链。
+
 ### 提前估算标准单元面积
 
 在项目目录中指定一个 Liberty 标准单元库（`.lib`）。库中定义了门和触发器的功能及面积。
@@ -1354,6 +1362,16 @@ eval "$(ecc-fe resource env --shell zsh)"
 ```
 
 通常不需要执行这一步，因为 `ecc-fe` 启动时会自动读取资源清单。
+
+Slang 按 `ECOS_SLANG`、`SLANG` 的顺序读取非空设置，Verilator 按 `ECOS_VERILATOR`、
+`VERILATOR` 的顺序读取。显式路径不可执行时，`doctor` 会指出需要修正或取消的变量。
+未指定时，优先使用已启用且完整的独立安装，再找受管工具套件附带的副本，最后搜索
+系统 `PATH`。只有命令名时按进程的 `PATH` 搜索。相对路径请写成 `./tools/slang`，
+相对于启动 CLI 的目录解析。
+
+`doctor`、实际运行、运行记录与交接使用同一选择。切换工具后，用
+`ecc-fe status --run-id <运行名>` 查看受影响的步骤，再用
+`ecc-fe run --run-id <运行名> --resume` 更新结果后交接。
 
 想用自己装的工具而不是受管版本时，设置对应的环境变量即可，例如
 `ECOS_VERILATOR=/opt/verilator/bin/verilator`。同一个工具的几个变量是成组处理的：

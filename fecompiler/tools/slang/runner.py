@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
 from pathlib import Path
 from typing import Any
 
+from fecompiler.resources import tool_command
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.data.workspace import WorkspaceStep
 from fecompiler.tools.common.process import run_tool, tool_timeout
@@ -117,11 +116,7 @@ _SYSTEMVERILOG_PRIMITIVES = {
 
 def _slang_cmd() -> str:
     """Return the Resource Manager/PATH-provided slang executable."""
-    for env_name in ("ECOS_SLANG", "SLANG"):
-        value = os.getenv(env_name, "").strip()
-        if value:
-            return value
-    return shutil.which("slang") or "slang"
+    return tool_command("slang")
 
 
 def slang_command(workspace: dict[str, Any], top: str, *, simulation: bool = False) -> list[str]:

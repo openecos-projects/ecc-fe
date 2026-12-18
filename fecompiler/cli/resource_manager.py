@@ -458,7 +458,7 @@ class ResourceManager:
             self._run_post_install(payload, asset.post_install)
             if name == "slang":
                 # The upstream Linux archive ships a standalone binary at its root.
-                # Keep the installed layout shared with the desktop resource manager.
+                # Normalize new installs. Older desktop manifests can still point to slang directly.
                 source = payload / "slang"
                 target = payload / "bin/slang"
                 if (source.is_file() and not source.is_symlink() and os.access(source, os.X_OK)

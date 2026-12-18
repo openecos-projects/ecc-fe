@@ -497,8 +497,14 @@ def _fake_slang(tmp_path: Path, monkeypatch, *, returncode: int) -> Path:
     return log
 
 
-def test_design_is_elaborated_from_the_manifest_alone(project, rtl, tmp_path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("variable", ["ECOS_SLANG", "SLANG"])
+def test_design_is_elaborated_from_the_manifest_alone(
+    project, rtl, tmp_path, monkeypatch, capsys, variable
+) -> None:
     arguments = _fake_slang(tmp_path, monkeypatch, returncode=0)
+    script = tmp_path / "bin/slang"
+    monkeypatch.delenv("ECOS_SLANG")
+    monkeypatch.setenv(variable, str(script))
 
     exit_code, records = _call(capsys, "handoff", "--project", str(project))
 
@@ -508,7 +514,9 @@ def test_design_is_elaborated_from_the_manifest_alone(project, rtl, tmp_path, mo
     assert passed[:2] == ["--top", "counter"]
     for expected in ("SYNTHESIS", "WITH_FEATURE", "1ns/1ps", str(rtl / "inc"), str(rtl / "top.sv")):
         assert expected in passed
-    check = _manifest(project, "handoff", "default")["standalone_check"]
+    manifest = _manifest(project, "handoff", "default")
+    assert manifest["tools"]["slang"]["path"] == str(script)
+    check = manifest["standalone_check"]
     assert (check["status"], check["tool"], check["errors"]) == ("pass", "slang", 0)
 
 

@@ -74,6 +74,26 @@ _RUNTIME_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 _CROSSING_TOOL_ENV = {"clockcross": "ECOS_CLOCKCROSS", "rtl-buddy-cdc": "ECOS_RTL_BUDDY_CDC"}
+_TOOL_VARIABLES = {
+    "slang": ("ECOS_SLANG", "SLANG"),
+    "verilator": ("ECOS_VERILATOR", "VERILATOR"),
+    **{name: (variable,) for name, variable in _CROSSING_TOOL_ENV.items()},
+}
+
+
+def tool_variable(name: str) -> str | None:
+    """The first non-empty selector wins, even when it points to a missing tool."""
+    return next((key for key in _TOOL_VARIABLES.get(name, ()) if os.getenv(key, "").strip()), None)
+
+
+def tool_command(name: str) -> str:
+    """Keep the selected command for diagnostics and resolve paths before changing cwd."""
+    variable = tool_variable(name)
+    command = os.path.expanduser(os.environ[variable].strip()) if variable else name
+    if os.path.dirname(command):
+        return os.path.abspath(command)
+    found = shutil.which(command)
+    return os.path.abspath(found) if found else command
 
 
 def tool_executable(name: str) -> str | None:
@@ -82,8 +102,10 @@ def tool_executable(name: str) -> str | None:
         from fecompiler.tools.review.yosys_env import _resolve_yosys
 
         return _resolve_yosys() or None
-    command = os.getenv(_CROSSING_TOOL_ENV[name], "").strip() if name in _CROSSING_TOOL_ENV else ""
-    return shutil.which(os.path.expanduser(command) if command else name)
+    command = tool_command(name)
+    if os.path.isabs(command) and os.path.isfile(command) and os.access(command, os.X_OK):
+        return command
+    return None
 
 
 def frontend_repo_root() -> Path:
@@ -234,6 +256,9 @@ def tool_entry_health(entry: dict[str, Any]) -> dict[str, object]:
     root = Path(str(entry.get("path", ""))).expanduser()
     name = str(entry.get("name", "")).strip().lower()
     markers = required_tool_health_markers(name)
+    # Older desktop manifests register the upstream archive's standalone binary.
+    if name == "slang" and entry.get("executable") == "slang" and not (root / "bin/slang").exists():
+        markers = (("slang", "executable"),)
     missing: list[str] = []
     if not root.is_dir():
         return {
@@ -287,6 +312,7 @@ def activate_managed_resources(
     manifest = read_resource_manifest(manifest_path, environ=env)
     resource_paths: list[str] = []
     path_dirs: list[str] = []
+    suite_dirs: list[str] = []
     runtime_tools: dict[str, tuple[Path, Path]] = {}
 
     for name, entry in installed_tool_entries(manifest).items():
@@ -305,11 +331,18 @@ def activate_managed_resources(
         if normalized == "surfer":
             env.setdefault("ECOS_SURFER_ASSETS_PATH", str(root))
             continue
+        provided: dict[str, Path] = {}
         for capability, aliases in _RUNTIME_ALIASES.items():
             executable = _resolve_runtime_executable(entry, root, aliases)
             if executable is not None:
-                runtime_tools.setdefault(capability, (executable, root))
-                path_dirs.append(str(executable.parent))
+                provided[capability] = executable
+        # A suite may include other tools. Prefer the matching installation
+        # independently of the order in which the manifest was written.
+        directories = suite_dirs if len(provided) > 1 else path_dirs
+        for capability, executable in provided.items():
+            if capability == normalized or capability not in runtime_tools:
+                runtime_tools[capability] = (executable, root)
+            directories.append(str(executable.parent))
 
     # Each tool is described by a group of variables that only make sense
     # together. A group is filled in from the managed tool unless the user
@@ -355,6 +388,7 @@ def activate_managed_resources(
         env["ECOS_FE_RESOURCE_ROOTS"] = _merge_path_values(
             env.get("ECOS_FE_RESOURCE_ROOTS", ""), resource_paths
         )
+    path_dirs.extend(suite_dirs)
     if path_dirs:
         env["PATH"] = _merge_path_values(env.get("PATH", ""), path_dirs, prepend=True)
     return {key: value for key, value in env.items() if before.get(key) != value}

@@ -2,14 +2,9 @@
 
 from __future__ import annotations
 
-import os
-import shutil
+from fecompiler.resources import tool_command
 
 
 def verilator_cmd() -> str:
     """Return the Resource Manager/PATH-provided verilator executable."""
-    for env_name in ("ECOS_VERILATOR", "VERILATOR"):
-        value = os.getenv(env_name, "").strip()
-        if value:
-            return value
-    return shutil.which("verilator") or "verilator"
+    return tool_command("verilator")

@@ -1099,7 +1099,7 @@ def _standalone_check(
     with include directories the frontend adds by itself. This compiles it
     from the manifest alone, the way a consumer will.
     """
-    slang = os.getenv("ECOS_SLANG", "").strip() or shutil.which("slang")
+    slang = tool_executable("slang")
     if not slang:
         return {"status": "skipped", "reason": "slang is not installed"}
     command = [

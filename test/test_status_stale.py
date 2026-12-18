@@ -71,6 +71,28 @@ def test_up_to_date_results_are_not_stale(workspace_dir, capsys) -> None:
     assert all("stale" not in record for record in records[1:])
 
 
+@pytest.mark.parametrize(("variable", "expected"), [
+    ("SLANG", ["elab", "lint"]),
+    ("ECOS_SLANG", ["elab", "lint"]),
+    ("VERILATOR", ["lint"]),
+    ("ECOS_VERILATOR", ["lint"]),
+])
+def test_tool_override_changes_invalidate_affected_steps(
+    workspace_dir, tmp_path, capsys, monkeypatch, variable, expected
+):
+    name = variable.removeprefix("ECOS_")
+    monkeypatch.delenv(f"ECOS_{name}", raising=False)
+    for label in ("first tool", "other tool"):
+        script = tmp_path / label
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+    monkeypatch.setenv(variable, str(tmp_path / "first tool"))
+    _mark_succeeded(workspace_dir, 4)
+    monkeypatch.setenv(variable, str(tmp_path / "other tool"))
+    code, records = _status(capsys, workspace_dir)
+    assert code == 0 and records[0].get("stale_steps") == expected
+
+
 @pytest.mark.parametrize("name,report,expected", [
     ("sim", "cases.json", ["sim"]),
     ("sim", "coverage.json", ["sim"]),

@@ -8,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from fecompiler.cli import main as cli_main
 from fecompiler.resources import activate_managed_resources, required_tool_health_markers
+from fecompiler.tools.slang.runner import _slang_cmd
+from fecompiler.tools.verilator.command import verilator_cmd
 
 _BINARIES = {
     "clockcross": "clockcross",
@@ -62,6 +65,81 @@ def _env(tmp_path: Path, **values: str) -> dict[str, str]:
         "PATH": "/usr/bin",
         **values,
     }
+
+
+@pytest.mark.parametrize(("name", "step", "command"), [
+    ("slang", "elab", _slang_cmd),
+    ("verilator", "lint", verilator_cmd),
+])
+def test_doctor_checks_the_exact_runner_selection(tmp_path, monkeypatch, capsys, name, step, command):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    primary, alias = f"ECOS_{name.upper()}", name.upper()
+    monkeypatch.delenv(primary, raising=False)
+    for filename in ("bin/" + name, "selected tool"):
+        path = tmp_path / filename
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/sh\necho '{name} 11.0'\n")
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+
+    def doctor():
+        code = cli_main.run(["doctor", "--step", step, "--json"])
+        records = json.loads(capsys.readouterr().out)["records"]
+        return code, next(r for r in records if r.get("check") == name)
+
+    monkeypatch.setenv(alias, "./selected tool")
+    code, check = doctor()
+    assert code == 0 and check["path"] == command() == str(tmp_path / "selected tool")
+    monkeypatch.setenv(primary, "./missing")
+    code, check = doctor()
+    assert code == 1 and check["status"] == "fail" and check["path"] is None
+    assert primary in check["remediation"]
+    assert command() == str(tmp_path / "missing")
+
+
+@pytest.mark.parametrize("step", ["review", "elab", "lint"])
+def test_static_checks_do_not_probe_the_cpu_compiler(tmp_path, monkeypatch, capsys, step):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr("fecompiler.cli.commands.compiler_name", lambda env: pytest.fail("CPU probe"))
+    cli_main.run(["doctor", "--step", step, "--json"])
+    checks = {r.get("check") for r in json.loads(capsys.readouterr().out)["records"]}
+    assert "riscv" not in checks and checks & {"yosys", "slang", "verilator"}
+
+
+def test_cpu_doctor_uses_the_build_prefix_and_requires_companion_tools(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("RISCV_PREFIX", raising=False)
+
+    def install(prefix, *names):
+        for name in names:
+            tool = tmp_path / f"{prefix}{name}"
+            tool.write_text("#!/bin/sh\necho 'gcc 13.0'\n")
+            tool.chmod(0o755)
+
+    def check():
+        cli_main.run(["doctor", "--step", "sim", "--json"])
+        records = json.loads(capsys.readouterr().out)["records"]
+        return next(item for item in records if item.get("check") == "riscv")
+
+    install("riscv32-unknown-elf-", "gcc", "ld", "objcopy", "objdump")
+    selected = check()
+    assert selected["status"] == "pass"
+    assert selected["path"] == str(tmp_path / "riscv32-unknown-elf-gcc")
+    install("riscv64-unknown-elf-", "gcc", "ld", "objcopy", "objdump")
+    monkeypatch.setenv("RISCV_PREFIX", "custom-")
+    missing = check()
+    assert missing["status"] == "fail" and "RISCV_PREFIX" in missing["remediation"]
+    install("custom-", "gcc", "ld")
+    partial = check()
+    assert partial["status"] == "fail"
+    assert set(partial["missing_tools"]) == {"custom-objdump", "custom-objcopy"}
+    install("custom-", "objdump", "objcopy")
+    complete = check()
+    assert complete["status"] == "pass" and complete["path"] == str(tmp_path / "custom-gcc")
 
 
 # --- nothing chosen: the managed tool, completely ----------------------------

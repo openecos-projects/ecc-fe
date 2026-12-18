@@ -79,6 +79,7 @@ from fecompiler.tools.common.sv_module import macro_names, module_definitions
 from fecompiler.tools.common.tool_config import config_list, resolve_config_path, resolve_liberty
 from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite, suite_tools
 from fecompiler.tools.slang.discovery import DiscoveryError, discover_rtl
+from fecompiler.tools.verilator.program_build import compiler_name
 from fecompiler.cli.workspace_access import (
     load_existing_workspace,
     read_json_object,
@@ -96,8 +97,10 @@ from fecompiler.resources import (
     installed_tool_entries,
     read_resource_manifest,
     resource_manifest_path,
+    tool_command,
     tool_entry_health,
     tool_executable,
+    tool_variable,
 )
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.json import json_read
@@ -1378,23 +1381,44 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         if check_id == "yosys":
             required = required or bool(library or equivalence or timing or power or gate)
             candidates = (tool_executable("yosys") or "",)
+        elif check_id == "riscv":
+            candidates = (compiler_name(os.environ),)
+        elif not candidates:
+            candidates = (tool_command(check_id),)
         path = _find_executable(candidates)
         version = _tool_version(path, check_id) if path else None
         if check_id == "sta" and not version:
             path = None
-        remediation_cmd, remediation = _doctor_remediation(check_id, path)
         minimum = _MINIMUM_TOOL_VERSIONS.get(check_id)
-        too_old = bool(
-            path and minimum and (found := _version_tuple(version)) and found < minimum
-        )
-        if too_old:
-            remediation_cmd, remediation = _doctor_remediation(check_id, None)
+        version_error = None
+        if path and (minimum or check_id == "slang"):
+            found = _version_tuple(version)
+            if not found:
+                version_error = "tool_version_unavailable"
+            elif minimum and found < minimum:
+                version_error = "tool_too_old"
+        missing_tools = []
+        if check_id == "riscv" and path and candidates[0]:
+            prefix = candidates[0].removesuffix("gcc")
+            missing_tools = [
+                prefix + name for name in ("ld", "objdump", "objcopy")
+                if not _find_executable((prefix + name,))
+            ]
+        usable = path if not version_error and not missing_tools else None
+        remediation_cmd, remediation = _doctor_remediation(check_id, usable)
+        variable = tool_variable(check_id)
+        if check_id == "riscv" and os.getenv("RISCV_PREFIX"):
+            variable = "RISCV_PREFIX"
+        if not usable and variable:
+            remediation = f"Check {variable}={os.environ[variable]!r} or unset {variable} to use tool discovery."
+            if not path or missing_tools:
+                remediation_cmd = None
         record: dict[str, object] = {
             "kind": "doctor_check",
             "check": check_id,
             "label": label,
             "status": "pass"
-            if path and not too_old
+            if usable
             else "fail"
             if required
             else "attention",
@@ -1406,8 +1430,10 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         }
         if minimum:
             record["minimum_version"] = ".".join(str(part) for part in minimum)
-        if too_old:
-            record["error"] = "tool_too_old"
+        if version_error:
+            record["error"] = version_error
+        if missing_tools:
+            record.update(error="incomplete_toolchain", missing_tools=missing_tools)
         records.append(record)
 
     try:
@@ -2337,44 +2363,15 @@ def _doctor_requirements(
     flow_steps: tuple[str, ...] | None = None,
 ) -> tuple[tuple[str, str, tuple[str, ...], bool], ...]:
     checks = {
-        "slang": (
-            "slang",
-            "Slang",
-            tuple(filter(None, (os.getenv("ECOS_SLANG"), "slang"))),
-            True,
-        ),
-        "verilator": (
-            "verilator",
-            "Verilator",
-            tuple(filter(None, (os.getenv("ECOS_VERILATOR"), "verilator"))),
-            True,
-        ),
+        # Resolve tool overrides only after filtering by design and step.
+        "slang": ("slang", "Slang", (), True),
+        "verilator": ("verilator", "Verilator", (), True),
         "cxx": ("cxx", "Host C++ compiler", ("c++", "g++", "clang++"), True),
         "make": ("make", "Make", ("make",), True),
-        "riscv": (
-            "riscv",
-            "RISC-V GCC",
-            tuple(
-                filter(
-                    None,
-                    (
-                        f"{os.getenv('RISCV_PREFIX', '')}gcc"
-                        if os.getenv("RISCV_PREFIX")
-                        else "",
-                        "riscv64-unknown-elf-gcc",
-                    ),
-                )
-            ),
-            True,
-        ),
+        "riscv": ("riscv", "RISC-V GCC", (), True),
         "yosys": ("yosys", "Yosys", ("yosys",), False),
-        "rtl-buddy-cdc": (
-            "rtl-buddy-cdc", "rtl-buddy-cdc (advisory)",
-            (os.getenv("ECOS_RTL_BUDDY_CDC") or "rtl-buddy-cdc",), False,
-        ),
-        "clockcross": (
-            "clockcross", "Clockcross CDC/RDC", (os.getenv("ECOS_CLOCKCROSS") or "clockcross",), False,
-        ),
+        "rtl-buddy-cdc": ("rtl-buddy-cdc", "rtl-buddy-cdc (advisory)", (), False),
+        "clockcross": ("clockcross", "Clockcross CDC/RDC", (), False),
     }
     definition = find_step_definition(step)
     if definition is not None:
@@ -2402,10 +2399,10 @@ def _find_executable(candidates: tuple[str, ...]) -> str | None:
     for candidate in candidates:
         path = Path(candidate).expanduser()
         if path.parent != Path(".") and path.is_file() and os.access(path, os.X_OK):
-            return str(path.resolve())
+            return str(path.absolute())
         found = shutil.which(candidate)
         if found:
-            return str(Path(found).resolve())
+            return str(Path(found).absolute())
     return None
 
 
@@ -2443,11 +2440,19 @@ def _tool_version(executable: str, name: str) -> str | None:
             check=False,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if name == "sta" and result.returncode:
+    if name in {"slang", "verilator", "cocotb-config", "sta"} and result.returncode:
+        return None
+    if name in {"slang", "verilator"}:
+        # Wrappers may print unrelated version numbers before the tool's banner.
+        banner = re.compile(rf"^{name}\s+(?:version\s+)?v?\d+\.\d+", re.IGNORECASE)
+        for line in (result.stdout + "\n" + result.stderr).splitlines():
+            if banner.match(line.strip()):
+                return line.strip()[:240]
         return None
     output = (result.stdout or result.stderr).strip().splitlines()
     return output[0][:240] if output else None
