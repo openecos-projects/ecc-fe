@@ -835,6 +835,22 @@ def test_missing_constraints_are_refused_before_anything_is_written(project, tmp
     assert not (project / "handoff" / "default" / "handoff.json").exists()
 
 
+@pytest.mark.parametrize(("arguments", "reason"), [
+    (("--clock", "nosuch"), "handoff_clock_port_not_found"),
+    (("--sdc", "gone.sdc"), "handoff_sdc_not_found"),
+])
+def test_invalid_clock_or_constraints_retires_previous_manifest(project, capsys, arguments, reason):
+    options = ("--project", str(project))
+    manifest = project / "handoff/default/handoff.json"
+    assert _call(capsys, "handoff", *options)[0] == 0
+    assert manifest.is_file()
+    code, records = _call(capsys, "handoff", *options, *arguments)
+    assert code == 1 and records[0]["error"] == reason
+    assert not manifest.exists()
+    assert _call(capsys, "handoff", *options)[0] == 0
+    assert manifest.is_file()
+
+
 def test_design_sdc_is_a_parameter_no_step_depends_on(project, capsys) -> None:
     from fecompiler.allflow.steps import step_definitions
 

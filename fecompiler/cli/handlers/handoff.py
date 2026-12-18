@@ -238,21 +238,15 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
     top = _top_module(parameters, design_inputs)
     clock = _design_clock(parameters, design_inputs, top, named=command_input.clock)
     if clock.problem is not None:
-        return CommandResult.err([_clock_problem(clock, top)])
+        return _reject_handoff(context, destination, _clock_problem(clock, top))
 
     constraints = _constraints_file(command_input, workspace)
     if constraints is not None and not constraints.is_file():
-        return CommandResult.err(
-            [
-                error_record(
-                    "handoff_sdc_not_found",
-                    path=str(constraints),
-                    reason="named by --sdc"
-                    if command_input.sdc
-                    else "named by design.sdc of this run",
-                )
-            ]
-        )
+        return _reject_handoff(context, destination, error_record(
+            "handoff_sdc_not_found",
+            path=str(constraints),
+            reason="named by --sdc" if command_input.sdc else "named by design.sdc of this run",
+        ))
 
     design = _design(parameters, workspace, design_inputs, top, clock)
     tools = _tools(steps, parameters, flow)
@@ -389,14 +383,18 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
 def _not_ready(
     context: CommandContext, destination: Path, blockers: list, advice: dict,
 ) -> CommandResult:
+    return _reject_handoff(context, destination, error_record(
+        "handoff_not_ready", workspace=context.workspace_dir, blockers=blockers,
+        override="--allow-incomplete", **advice,
+    ))
+
+
+def _reject_handoff(context: CommandContext, destination: Path, record: dict) -> CommandResult:
     try:
         _retire_previous_manifest(destination, context.workspace_dir)
     except (OSError, TypeError, ValueError) as error:
         return CommandResult.err([failure_record("handoff_write_failed", error, path=str(destination))])
-    return CommandResult.err([error_record(
-        "handoff_not_ready", workspace=context.workspace_dir, blockers=blockers,
-        override="--allow-incomplete", **advice,
-    )])
+    return CommandResult.err([record])
 
 
 def _retire_previous_manifest(destination: Path, workspace: str) -> None:
