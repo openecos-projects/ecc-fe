@@ -8,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from fecompiler.cli import main as cli_main
 from fecompiler.resources import activate_managed_resources, required_tool_health_markers
+from fecompiler.tools.slang.runner import _slang_cmd
+from fecompiler.tools.verilator.command import verilator_cmd
 
 _BINARIES = {
     "clockcross": "clockcross",
@@ -62,6 +65,37 @@ def _env(tmp_path: Path, **values: str) -> dict[str, str]:
         "PATH": "/usr/bin",
         **values,
     }
+
+
+@pytest.mark.parametrize(("name", "step", "command"), [
+    ("slang", "elab", _slang_cmd),
+    ("verilator", "lint", verilator_cmd),
+])
+def test_doctor_checks_the_exact_runner_selection(tmp_path, monkeypatch, capsys, name, step, command):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    primary, alias = f"ECOS_{name.upper()}", name.upper()
+    monkeypatch.delenv(primary, raising=False)
+    for filename in ("bin/" + name, "selected tool"):
+        path = tmp_path / filename
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/sh\necho '{name} 11.0'\n")
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+
+    def doctor():
+        code = cli_main.run(["doctor", "--step", step, "--json"])
+        records = json.loads(capsys.readouterr().out)["records"]
+        return code, next(r for r in records if r.get("check") == name)
+
+    monkeypatch.setenv(alias, "./selected tool")
+    code, check = doctor()
+    assert code == 0 and check["path"] == command() == str(tmp_path / "selected tool")
+    monkeypatch.setenv(primary, "./missing")
+    code, check = doctor()
+    assert code == 1 and check["status"] == "fail" and check["path"] is None
+    assert primary in check["remediation"]
+    assert command() == str(tmp_path / "missing")
 
 
 # --- nothing chosen: the managed tool, completely ----------------------------

@@ -1355,6 +1355,16 @@ eval "$(ecc-fe resource env --shell zsh)"
 
 通常不需要执行这一步，因为 `ecc-fe` 启动时会自动读取资源清单。
 
+Slang 按 `ECOS_SLANG`、`SLANG` 的顺序读取非空设置，Verilator 按 `ECOS_VERILATOR`、
+`VERILATOR` 的顺序读取。显式路径不可执行时，`doctor` 会指出需要修正或取消的变量。
+未指定时，优先使用已启用且完整的独立安装，再找受管工具套件附带的副本，最后搜索
+系统 `PATH`。只有命令名时按进程的 `PATH` 搜索。相对路径请写成 `./tools/slang`，
+相对于启动 CLI 的目录解析。
+
+`doctor`、实际运行、运行记录与交接使用同一选择。切换工具后，用
+`ecc-fe status --run-id <运行名>` 查看受影响的步骤，再用
+`ecc-fe run --run-id <运行名> --resume` 更新结果后交接。
+
 想用自己装的工具而不是受管版本时，设置对应的环境变量即可，例如
 `ECOS_VERILATOR=/opt/verilator/bin/verilator`。同一个工具的几个变量是成组处理的：
 只要你指定了自己的版本，这个工具的其他变量（如 `VERILATOR_ROOT`）就不会再被设成

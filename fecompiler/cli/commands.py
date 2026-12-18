@@ -96,8 +96,10 @@ from fecompiler.resources import (
     installed_tool_entries,
     read_resource_manifest,
     resource_manifest_path,
+    tool_command,
     tool_entry_health,
     tool_executable,
+    tool_variable,
 )
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.json import json_read
@@ -1383,6 +1385,9 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         if check_id == "sta" and not version:
             path = None
         remediation_cmd, remediation = _doctor_remediation(check_id, path)
+        if not path and (variable := tool_variable(check_id)):
+            remediation_cmd = None
+            remediation = f"Check {variable}={os.environ[variable]!r} or unset {variable} to use tool discovery."
         minimum = _MINIMUM_TOOL_VERSIONS.get(check_id)
         too_old = bool(
             path and minimum and (found := _version_tuple(version)) and found < minimum
@@ -2340,13 +2345,13 @@ def _doctor_requirements(
         "slang": (
             "slang",
             "Slang",
-            tuple(filter(None, (os.getenv("ECOS_SLANG"), "slang"))),
+            (tool_command("slang"),),
             True,
         ),
         "verilator": (
             "verilator",
             "Verilator",
-            tuple(filter(None, (os.getenv("ECOS_VERILATOR"), "verilator"))),
+            (tool_command("verilator"),),
             True,
         ),
         "cxx": ("cxx", "Host C++ compiler", ("c++", "g++", "clang++"), True),
@@ -2370,10 +2375,10 @@ def _doctor_requirements(
         "yosys": ("yosys", "Yosys", ("yosys",), False),
         "rtl-buddy-cdc": (
             "rtl-buddy-cdc", "rtl-buddy-cdc (advisory)",
-            (os.getenv("ECOS_RTL_BUDDY_CDC") or "rtl-buddy-cdc",), False,
+            (tool_command("rtl-buddy-cdc"),), False,
         ),
         "clockcross": (
-            "clockcross", "Clockcross CDC/RDC", (os.getenv("ECOS_CLOCKCROSS") or "clockcross",), False,
+            "clockcross", "Clockcross CDC/RDC", (tool_command("clockcross"),), False,
         ),
     }
     definition = find_step_definition(step)

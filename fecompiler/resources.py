@@ -74,6 +74,26 @@ _RUNTIME_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 _CROSSING_TOOL_ENV = {"clockcross": "ECOS_CLOCKCROSS", "rtl-buddy-cdc": "ECOS_RTL_BUDDY_CDC"}
+_TOOL_VARIABLES = {
+    "slang": ("ECOS_SLANG", "SLANG"),
+    "verilator": ("ECOS_VERILATOR", "VERILATOR"),
+    **{name: (variable,) for name, variable in _CROSSING_TOOL_ENV.items()},
+}
+
+
+def tool_variable(name: str) -> str | None:
+    """The first non-empty selector wins, even when it points to a missing tool."""
+    return next((key for key in _TOOL_VARIABLES.get(name, ()) if os.getenv(key, "").strip()), None)
+
+
+def tool_command(name: str) -> str:
+    """Keep the selected command for diagnostics and resolve paths before changing cwd."""
+    variable = tool_variable(name)
+    command = os.path.expanduser(os.environ[variable].strip()) if variable else name
+    if os.path.dirname(command):
+        return os.path.abspath(command)
+    found = shutil.which(command)
+    return os.path.abspath(found) if found else command
 
 
 def tool_executable(name: str) -> str | None:
@@ -82,8 +102,10 @@ def tool_executable(name: str) -> str | None:
         from fecompiler.tools.review.yosys_env import _resolve_yosys
 
         return _resolve_yosys() or None
-    command = os.getenv(_CROSSING_TOOL_ENV[name], "").strip() if name in _CROSSING_TOOL_ENV else ""
-    return shutil.which(os.path.expanduser(command) if command else name)
+    command = tool_command(name)
+    if os.path.isabs(command) and os.path.isfile(command) and os.access(command, os.X_OK):
+        return command
+    return None
 
 
 def frontend_repo_root() -> Path:
