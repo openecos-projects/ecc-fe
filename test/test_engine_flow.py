@@ -3077,6 +3077,45 @@ def test_sim_does_not_reuse_a_changed_tool_or_binary(tmp_path, monkeypatch, repl
     assert not leftover.exists()
 
 
+@pytest.mark.parametrize("replace", ["cxx", "make", "config"])
+def test_sim_host_build_changes_invalidate_only_sim_and_its_objects(tmp_path, monkeypatch, replace):
+    from fecompiler.engine.provenance import build_step_provenance
+
+    root = tmp_path / "tool"
+    (root / "bin").mkdir(parents=True)
+    config = root / "share/verilator/include/verilated.mk"
+    config.parent.mkdir(parents=True)
+    config.write_text("CXX = selected-cxx\n# old\n")
+    for name in ("verilator", "make", "selected-cxx"):
+        path = root / "bin" / name
+        path.write_text("old")
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(root / "bin"))
+    monkeypatch.setenv("ECOS_VERILATOR", str(root / "bin/verilator"))
+    for key in ("VERILATOR_ROOT", "MAKE", "MAKEFLAGS"):
+        monkeypatch.delenv(key, raising=False)
+    engine, ws, _, _, _, compiles = _reusable_sim_workspace(tmp_path, monkeypatch)
+
+    def fingerprint(step):
+        return build_step_provenance(ws, step, "verilator", None)["tool_fingerprint"]
+
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 1
+    lint, sim = fingerprint("lint"), fingerprint("sim")
+    leftover = Path(ws["directory"]) / "sim_verilator/obj_dir/old.o"
+    leftover.write_text("built with previous toolchain")
+    target = {"cxx": root / "bin/selected-cxx", "make": root / "bin/make", "config": config}[replace]
+    stat = target.stat()
+    target.write_text(target.read_text().replace("old", "new"))
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert fingerprint("lint") == lint
+    assert fingerprint("sim") != sim
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 1 and not leftover.exists()
+    assert engine.run_step("sim", rerun=True) == StateEnum.Success
+    assert compiles() == 0
+
+
 def test_sim_rebuilds_when_the_build_options_changed(tmp_path, monkeypatch):
     engine, ws, _rtl, _header, _tb, compiles = _reusable_sim_workspace(tmp_path, monkeypatch)
     assert engine.run_step("sim", rerun=True) == StateEnum.Success

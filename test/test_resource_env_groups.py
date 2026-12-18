@@ -336,6 +336,38 @@ def test_a_choice_for_one_tool_does_not_affect_the_others(tmp_path) -> None:
     assert env["ECOS_SLANG"] == str(roots["slang"] / "bin" / "slang")
 
 
+def test_sim_doctor_checks_verilators_configured_compiler_and_make(tmp_path, monkeypatch, capsys):
+    roots = _managed(tmp_path, "verilator")
+    config = roots["verilator"] / "share/verilator/include/verilated.mk"
+    config.write_text("CXX = chosen-cxx\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("ECOS_VERILATOR", str(roots["verilator"] / "bin/verilator"))
+    monkeypatch.setenv("VERILATOR_ROOT", str(config.parent.parent))
+    for key in ("VERILATOR", "MAKE", "MAKEFLAGS"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CXX", "c++")
+    for name in ("c++", "chosen-cxx", "override-cxx", "make", "override-make"):
+        binary = tmp_path / name
+        binary.write_text("#!/bin/sh\necho 'version 1.0'\n")
+        binary.chmod(0o755)
+
+    def check():
+        cli_main.run(["doctor", "--step", "sim", "--json"])
+        return {r["check"]: r for r in json.loads(capsys.readouterr().out)["records"] if "check" in r}
+
+    assert check()["cxx"]["path"] == str(tmp_path / "chosen-cxx")
+    (tmp_path / "chosen-cxx").unlink()
+    missing = check()["cxx"]
+    assert missing["status"] == "fail" and "chosen-cxx" in missing["remediation"]
+    monkeypatch.setenv("MAKEFLAGS", "-j2 CXX=override-cxx")
+    monkeypatch.setenv("MAKE", "override-make")
+    selected = check()
+    assert selected["cxx"]["path"] == str(tmp_path / "override-cxx")
+    assert selected["make"]["path"] == str(tmp_path / "override-make")
+
+
 def test_managed_tools_stay_on_path_behind_an_explicit_choice(tmp_path) -> None:
     roots = _managed(tmp_path, "verilator")
     env = _env(tmp_path, ECOS_VERILATOR="/opt/verilator/bin/verilator")

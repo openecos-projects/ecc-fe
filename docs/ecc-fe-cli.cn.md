@@ -1516,6 +1516,17 @@ Verilator、Icarus Verilog、EQY 和 SymbiYosys 对应的 `libexec/` 程序。
 自定义启动脚本间接调用的其他程序和系统动态库不一定在跟踪范围内。
 升级后首次检查旧工程时，旧记录缺少工具摘要，按提示用 `--resume` 重跑。
 
+Verilator 仿真还会核对 `include/verilated.mk`、Make 和构建文件中可识别的
+C++ 编译器、链接器与归档工具。仿真步骤和本地编译产物共用这份工具记录。
+只换编译器时，`status` 会标记 `sim` 过期，`--resume` 会重新编译仿真程序。
+纯静态检查和只用 Icarus Verilog 的仿真不依赖这些宿主机构建工具。
+
+用 `ecc-fe doctor --step sim` 核对编译器和 Make 路径。ECC-FE 读取
+`VERILATOR_ROOT` 或安装目录下的构建文件，识别简单的字面赋值，以及 `MAKE`
+和 `MAKEFLAGS` 中的工具选择。只设置环境变量 `CXX` 通常无法覆盖构建文件中的
+`CXX = g++`。检查时不会执行 Make 解析动态表达式，复杂脚本或多层包装命令
+请结合编译日志核对。交接清单的 `tools.verilator.build_tools` 记录所选编译器和 Make。
+
 想用自己装的工具而不是受管版本时，设置对应的环境变量即可，例如
 `ECOS_VERILATOR=/opt/verilator/bin/verilator`。同一个工具的几个变量是成组处理的：
 只要你指定了自己的版本，这个工具的其他变量（如 `VERILATOR_ROOT`）就不会再被设成

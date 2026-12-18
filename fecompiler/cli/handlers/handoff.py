@@ -58,6 +58,7 @@ from fecompiler.tools.common.tool_config import (
     tool_config,
 )
 from fecompiler.tools.slang.discovery import DiscoveryError, read_interface
+from fecompiler.tools.verilator.build_tools import build_commands
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.program import invoked
 
@@ -599,19 +600,25 @@ def _tools(steps: list[dict[str, Any]], parameters: dict[str, Any], flow: dict) 
             allowed = ("verilator", "iverilog", "vvp", "cocotb-config", "yosys", "sby")
             if isinstance(programs, list) and programs and all(name in allowed for name in programs):
                 parameters = {**parameters, "testbench_suite:tools": programs}
-    names = dict.fromkeys(
-        executable
-        for definition in step_definitions()
-        if definition.name in used
-        for executable in definition.executables_for(parameters)
-    )
-    tools: dict[str, Any] = {}
-    for name in names:
-        path = tool_executable(name)
-        tools[name] = {
+
+    def describe(name: str, path: str | None) -> dict[str, Any]:
+        return {
             "path": str(Path(path).resolve()) if path else None,
             "version": _tool_version(path, name) if path else None,
         }
+
+    tools: dict[str, Any] = {}
+    for definition in step_definitions():
+        if definition.name not in used:
+            continue
+        for name in definition.executables_for(parameters):
+            if name not in tools:
+                tools[name] = describe(name, tool_executable(name))
+            if definition.name == "sim" and name == "verilator":
+                commands = build_commands(tools[name]["path"])
+                tools[name]["build_tools"] = {
+                    key: describe(key, shutil.which(commands[key])) for key in ("cxx", "make")
+                }
     return tools
 
 
