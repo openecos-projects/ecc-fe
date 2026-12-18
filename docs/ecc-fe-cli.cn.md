@@ -641,9 +641,16 @@ ecc-fe doctor --step elab
 ecc-fe doctor --step sim
 ```
 
-`doctor` 会检查 Slang、Verilator、主机 C++ 编译器、Make、RISC-V 工具链、
-前端 catalog 和资源清单。Yosys 和 clockcross 是 review 的可选工具，
-缺失时 `doctor` 提示 `attention`。
+在工程内，`doctor` 和 `check` 按当前设计和步骤选择工具和资源。通用 RTL 工程
+不检查 CPU 和 SoC 目录。CPU 工程的 `frontend_catalog` 只核对选中的 CPU、
+SoC 及当前文件清单，`scope` 为 `workspace`。自带 CPU 源码时无需安装其他内核。
+尚未配置 SoC 文件清单时，可先对 CPU 执行 `prepare` 和 `review`。
+`elab` 和 `lint` 需要 SoC 顶层，完整检查和 `--step sim` 还会核对仿真驱动和脚本。
+Yosys 和 clockcross 是 review 的可选工具，缺失时提示 `attention`。
+
+工程外的 `doctor --step elab` 可单独检查 Slang。工程外不指定步骤的 `doctor`
+保留全环境检查，`frontend_catalog` 的 `scope` 为 `all`。要在任意目录检查全部
+CPU 和 SoC 适配器，可执行 `ecc-fe catalog check` 或 `ecc-fe workspace catalog-check --json`。
 
 版本探测命令必须成功并输出版本信息。Slang、Verilator、Yosys、Clockcross、
 rtl-buddy-cdc 还要能从输出中识别出对应工具的版本行。

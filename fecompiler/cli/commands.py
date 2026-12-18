@@ -15,8 +15,10 @@ from pathlib import Path
 from fecompiler.allflow.profile import flow_steps as profile_flow_steps
 from fecompiler.allflow.steps import PROGRAM_TOOLS, builds_programs, find_step_definition, step_directory, step_names
 from fecompiler.application.events import workspace_event_sink
+from fecompiler.application.sim_config import _apply_default_soc_runtime_options
 from fecompiler.application.workspace_service import workspace_application
 from fecompiler.catalog import check_catalog_contracts
+from fecompiler.catalog.contract import check_workspace_contracts
 from fecompiler.cli.core.inputs import (
     CheckInput,
     CommandInput,
@@ -1274,6 +1276,9 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
     records: list[dict[str, object]] = []
     settings = _doctor_settings(context)
     rtl = settings if settings.get("frontend_design_kind") == "generic_rtl" else {}
+    if settings and not rtl:
+        # Resolve newly installed resources on the in-memory copy only.
+        _apply_default_soc_runtime_options(settings)
     check_review = command_input.step in (None, "", "review")
     library = settings.get("review_liberty") if check_review else None
     equivalence = check_review and str(settings.get("review_equivalence")).lower() == "true"
@@ -1477,12 +1482,13 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             }
         )
 
-    contract = check_catalog_contracts()
-    records.append(
-        {
+    if not rtl and (settings or not command_input.step):
+        contract = check_workspace_contracts(settings, command_input.step) if settings else check_catalog_contracts()
+        record = {
             "kind": "doctor_check",
             "check": "frontend_catalog",
             "label": "Frontend catalog contracts",
+            "scope": "workspace" if settings else "all",
             "status": "pass" if contract.ok else "fail",
             "required": True,
             "summary": contract.summary,
@@ -1491,7 +1497,9 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             if contract.ok
             else invoked("ecc-fe workspace catalog-check --json"),
         }
-    )
+        if not contract.ok:
+            record["error"] = contract.issues[0].message
+        records.append(record)
 
     diagnostic_workspace = context.workspace_dir
     if not context.workspace_mode and not all(

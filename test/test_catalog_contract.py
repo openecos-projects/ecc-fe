@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from fecompiler.catalog.registry import catalog_payload
-from fecompiler.catalog.contract import check_catalog_contracts
+from fecompiler.catalog.contract import check_catalog_contracts, check_workspace_contracts
 from fecompiler.cli import workspace as workspace_cli
 from fecompiler.cli.workspace import _adapt_sim_cpp_sources_for_cpu
 from fecompiler.data.step import StateEnum
@@ -39,6 +39,33 @@ def test_workspace_catalog_check_cli_returns_contract_summary(capsys):
     assert response["data"]["ok"] is True
     assert response["data"]["counts"]["sim_ready_cpu"] == 9
     assert response["data"]["counts"]["sim_ready_soc"] == 1
+
+
+def test_workspace_checks_selected_filelists_and_known_adapters(tmp_path):
+    rtl = tmp_path / "cpu.sv"
+    rtl.write_text("module cpu_top; endmodule\n")
+    cpu = tmp_path / "cpu.f"
+    cpu.write_text("cpu.sv\n")
+    soc = tmp_path / "soc.f"
+    soc.write_text("cpu.sv\n")
+    ws = {"frontend_core_id": "custom-filelist", "cpu_filelist": str(cpu), "soc_filelist": str(soc)}
+
+    assert check_workspace_contracts(ws, "review").ok
+    for step in ("elab", "lint", "sim", None):
+        issues = check_workspace_contracts(ws, step).issues
+        assert "soc_wrapper_top_not_in_filelist" in {issue.code for issue in issues}
+    for key in ("frontend_core_id", "soc_harness_id"):
+        issues = check_workspace_contracts({**ws, key: "removed"}, "prepare").issues
+        assert any(issue.code == "unknown_catalog_id" and issue.entry_id == "removed" for issue in issues)
+    assert not check_workspace_contracts({**ws, "cpu_filelist": ""}, "prepare").ok
+
+
+def test_workspace_static_checks_do_not_require_simulation_sources(tmp_path):
+    ws = {"frontend_core_id": "picorv32", **soc_runtime_options("ysyx-am-soc")}
+    ws["sim_cpp_sources"] = [str(tmp_path / "missing.cpp")]
+    assert check_workspace_contracts(ws, "lint").ok
+    issues = check_workspace_contracts(ws, "sim").issues
+    assert any(issue.code == "soc_sim_cpp_source_not_found" and "missing.cpp" in issue.message for issue in issues)
 
 
 def test_prepare_filelist_resolves_external_thirdparty_resource(tmp_path, monkeypatch):

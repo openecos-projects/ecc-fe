@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 from fecompiler.catalog.registry import catalog_payload
@@ -15,6 +16,76 @@ def _isolate_xdg(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.delenv("ECOS_FE_RESOURCE_ROOTS", raising=False)
     monkeypatch.delenv("ECOS_FE_SOC_ROOT", raising=False)
+
+
+def _split_runtime(monkeypatch, tmp_path):
+    """A release runtime ships adapters, but no thirdparty trees."""
+    _isolate_xdg(monkeypatch, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    root = Path(__file__).resolve().parents[1] / "fecompiler"
+    runtime = tmp_path / "runtime"
+    shutil.copytree(root / "adapters", runtime / "fecompiler/adapters")
+    monkeypatch.setenv("ECOS_FE_COMPILER_ROOT", str(runtime))
+    return root / "thirdparty"
+
+
+def _cli_json(capsys, *args):
+    result = cli_main.run([*args, "--json"])
+    return result, json.loads(capsys.readouterr().out)["records"]
+
+
+def test_generic_checks_do_not_depend_on_cpu_catalog(monkeypatch, tmp_path, capsys):
+    _split_runtime(monkeypatch, tmp_path)
+    (tmp_path / "unit.v").write_text("module unit(input a, output y); assign y=a; endmodule\n")
+    assert _cli_json(capsys, "init", "rtl", "--kind", "rtl", "--top", "unit", "--rtl", "unit.v")[0] == 0
+    for args in (("doctor", "--project", "rtl"), ("check", "--project", "rtl"), ("doctor",)):
+        code, records = _cli_json(capsys, *args, "--step", "prepare")
+        assert code == 0, records
+        assert not any(r.get("check") == "frontend_catalog" for r in records)
+    code, records = _cli_json(capsys, "catalog", "check")
+    assert code == 1
+    assert {r["entry_type"] for r in records[1:]} == {"cpu", "soc"}
+
+
+def test_custom_cpu_checks_only_its_own_rtl_and_selected_soc(monkeypatch, tmp_path, capsys):
+    thirdparty = _split_runtime(monkeypatch, tmp_path)
+    (tmp_path / "top.sv").write_text(_custom_cpu_source())
+    (tmp_path / "cpu.f").write_text("top.sv\n")
+    assert _cli_json(capsys, "init", "cpu", "--cpu-filelist", "cpu.f", "--cpu-top-module", "top")[0] == 0
+    params = tmp_path / "cpu/.ecc-fe/template/home/parameters.json"
+    original = params.read_bytes()
+
+    def catalog_check(step):
+        code, records = _cli_json(capsys, "check", "--project", "cpu", "--step", step)
+        return code, next(r for r in records if r.get("check") == "frontend_catalog")
+
+    assert catalog_check("prepare")[0] == 0
+    assert catalog_check("elab")[1]["status"] == "fail"
+    monkeypatch.setenv("ECOS_FE_SOC_ROOT", str(thirdparty / "SoC"))
+    record = catalog_check("elab")[1]
+    assert record["status"] == "pass", record
+    assert record["counts"]["cpu_total"] == record["counts"]["soc_total"] == 1
+    assert params.read_bytes() == original
+    (tmp_path / "cpu.f").write_text("lost-user-rtl.sv\n")
+    code, record = catalog_check("prepare")
+    assert code == 1 and "lost-user-rtl.sv" in record["error"]
+
+
+def test_builtin_cpu_checks_ignore_unselected_cores(monkeypatch, tmp_path, capsys):
+    thirdparty = _split_runtime(monkeypatch, tmp_path)
+    monkeypatch.setenv("ECOS_FE_SOC_ROOT", str(thirdparty / "SoC"))
+    assert _cli_json(capsys, "init", "--workspace", "cpu", "--core-id", "picorv32")[0] == 0
+    args = ("doctor", "--workspace", "cpu", "--step", "prepare")
+    code, records = _cli_json(capsys, *args)
+    record = next(r for r in records if r.get("check") == "frontend_catalog")
+    assert code == 1 and "picorv32.v" in record["error"]
+    selected = tmp_path / "partial/thirdparty/picorv32"
+    selected.mkdir(parents=True)
+    shutil.copy(thirdparty / "picorv32/picorv32.v", selected)
+    monkeypatch.setenv("ECOS_FE_RESOURCE_ROOTS", str(tmp_path / "partial"))
+    code, records = _cli_json(capsys, *args)
+    assert code == 0, records
+    assert _cli_json(capsys, "catalog", "check")[0] == 1
 
 
 def _custom_cpu_source(module_name: str = "top") -> str:
