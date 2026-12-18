@@ -791,7 +791,7 @@ def _run_workspace(
 def _run_result(
     record: dict[str, object], result: object, context: CommandContext
 ) -> CommandResult:
-    """Return one `step` record per executed step, then the `run` record.
+    """Return one `step` record per selected step, then the `run` record.
 
     The `run` record is always the last one, after any streamed progress.
     """
@@ -827,6 +827,8 @@ def _step_result_records(data: object) -> list[dict[str, object]]:
                 "report": entry.get("report_file"),
             }
         )
+        if entry.get("reused"):
+            records[-1]["reused"] = True
         if entry["step"] == "sim" and entry.get("report_file"):
             report = json_read(str(entry["report_file"]))
             if isinstance(report, dict) and isinstance(report.get("formal_results"), dict):

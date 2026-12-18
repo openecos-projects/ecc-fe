@@ -45,6 +45,11 @@ class _FrontendSubflowObserver:
         self.cmd = cmd
         self.directory = directory
         self.json_output = json_output
+        self.reused_steps: set[str] = set()
+
+    def on_step_reused(self, workspace_step: Any) -> None:
+        # Reuse belongs to this invocation, not the saved result.
+        self.reused_steps.add(workspace_step.name)
 
     @property
     def runtime_operation(self) -> dict[str, Any] | None:

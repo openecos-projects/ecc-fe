@@ -85,6 +85,8 @@ class RunProgress:
                 record["elapsed_s"] = round(self._clock() - started, 2)
             if data.get("log_file"):
                 record["log"] = str(data["log_file"])
+            if data.get("reused"):
+                record["reused"] = True
             return record
         if phase == _STAGE:
             state = str(data.get("state", "")).lower()
@@ -110,6 +112,8 @@ def _text_line(record: dict[str, object]) -> str:
     step = record["step"]
     if record["event"] == "step_started":
         return f"{program_name()}: {step} started"
+    if record.get("reused"):
+        return f"{program_name()}: {step} reused"
     elapsed = record.get("elapsed_s")
     suffix = f" ({elapsed:.1f}s)" if isinstance(elapsed, float) else ""
     return f"{program_name()}: {step} {record.get('state', '')}{suffix}"

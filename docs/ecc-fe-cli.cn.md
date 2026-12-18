@@ -84,9 +84,13 @@ ecc-fe run --resume
 `status` 只是提示，不会改动 run；真正的重跑发生在下一次 `run`，它会从第一个过期的步骤
 开始重跑。新建的 run 读到的也总是当前的文件。
 
-运行过程中 `ecc-fe run` 会在每个步骤开始和结束时输出一行进度；`--jsonl` 和 `--plain`
-下进度以 `kind=progress` 的记录逐行输出到 stdout，便于脚本边跑边读。另开一个终端可以
-跟随日志：
+`ecc-fe run` 在开始处理每一步时输出 `started`，随后检查旧结果能否复用。
+复用时结束行显示 `reused`。`--jsonl` 和 `--plain` 将进度作为 `kind=progress` 记录
+逐行写到 stdout。复用的步骤会在 `step_finished` 进度和最终 `kind=step` 记录中
+标注 `reused=true`，步骤状态仍为 `success`。`--json` 只在最终步骤记录中标注。
+该标记表示复用了整步结果。重新执行 `sim` 时仍可能复用编译产物。
+
+另开一个终端可以跟随日志。
 
 ```bash
 ecc-fe log sim --follow      # 打印日志末尾并持续输出新增内容，run 结束后自动退出

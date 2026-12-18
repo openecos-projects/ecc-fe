@@ -263,6 +263,9 @@ class EngineFlow:
 
         self.refresh_stale_states()
         if not rerun and flow_step.get("state") == StateEnum.Success.value:
+            on_reused = getattr(observer, "on_step_reused", None)
+            if callable(on_reused):
+                on_reused(ws_step)
             return StateEnum.Success
 
         self._mark_downstream_stale(step_name, "upstream step is being rerun")
