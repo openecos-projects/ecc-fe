@@ -1487,6 +1487,10 @@ eval "$(ecc-fe resource env --shell zsh)"
 
 通常不需要执行这一步，因为 `ecc-fe` 启动时会自动读取资源清单。
 
+受管工具以清单的 `path` 为安装目录。搬迁后，若清单仍记录着旧目录中的可执行文件，
+ECC-FE 会在当前安装目录内重新查找。空安装路径按资源缺失处理。手动登记为
+`managed = false` 的工具仍可引用安装目录外的命令。
+
 Slang 按 `ECOS_SLANG`、`SLANG` 的顺序读取非空设置，Verilator 按 `ECOS_VERILATOR`、
 `VERILATOR` 的顺序读取。显式路径不可执行时，`doctor` 会指出需要修正或取消的变量。
 未指定时，优先使用已启用且完整的独立安装，再找受管工具套件附带的副本，最后搜索

@@ -264,14 +264,18 @@ def required_tool_health_markers(name: str) -> tuple[tuple[str, str], ...]:
 
 
 def tool_entry_health(entry: dict[str, Any]) -> dict[str, object]:
-    root = Path(str(entry.get("path", ""))).expanduser()
+    location = entry.get("path")
+    root = Path(location).expanduser() if isinstance(location, str) and location.strip() else None
     name = str(entry.get("name", "")).strip().lower()
     markers = required_tool_health_markers(name)
     # Older desktop manifests register the upstream archive's standalone binary.
-    if name == "slang" and entry.get("executable") == "slang" and not (root / "bin/slang").exists():
+    if (
+        name == "slang" and root is not None and not (root / "bin/slang").exists()
+        and (entry.get("executable") == "slang" or (root / "slang").is_file())
+    ):
         markers = (("slang", "executable"),)
     missing: list[str] = []
-    if not root.is_dir():
+    if root is None or not root.is_dir():
         return {
             "status": "missing",
             "path_exists": False,
@@ -307,7 +311,7 @@ def installed_tool_entries(
         if not isinstance(raw_entry, dict) or raw_entry.get("type") != "tool":
             continue
         name = str(raw_entry.get("name") or str(resource_id).removeprefix("tool:"))
-        tools[name] = raw_entry
+        tools[name] = {**raw_entry, "name": name}
     return tools
 
 
@@ -598,6 +602,10 @@ def _resolve_runtime_executable(
             and resolved.is_file()
             and os.access(resolved, os.X_OK)
         ):
+            # Absolute discovery hints can still point to a working copy of
+            # the previous installation after the managed directory moves.
+            if entry.get("managed", True) is not False and not resolved.parent.resolve().is_relative_to(root):
+                continue
             return resolved.resolve()
     return None
 

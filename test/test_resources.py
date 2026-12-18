@@ -112,6 +112,67 @@ def test_dedicated_slang_precedes_bundled_copy(tmp_path, layout, bundle_first):
     assert fallback["ECOS_SLANG"] == str(bundle / "bin/slang")
 
 
+@pytest.mark.parametrize("layout", ["bin/slang", "slang"])
+@pytest.mark.parametrize("old_exists", [True, False])
+def test_relocated_install_uses_the_checked_root(tmp_path, layout, old_exists):
+    root = tmp_path / "new installation"
+    old = tmp_path / "old" / layout
+    for binary in (root / layout, old):
+        if binary == old and not old_exists:
+            continue
+        binary.parent.mkdir(parents=True)
+        binary.touch(mode=0o755)
+    entry = _tool_entry("slang", root, old)
+    _write_manifest(tmp_path, {"tool:slang": entry})
+    env = {"XDG_STATE_HOME": str(tmp_path)}
+
+    assert tool_entry_health(entry)["status"] == "ok"
+    activate_managed_resources(env)
+    assert env["ECOS_SLANG"] == str(root / layout)
+    assert env["PATH"] == str((root / layout).parent)
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_only_manual_entries_accept_external_tool_hints(tmp_path, managed):
+    root = tmp_path / "suite"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin/yosys").touch(mode=0o755)
+    old = tmp_path / "old/bin/slang"
+    old.parent.mkdir(parents=True)
+    old.touch(mode=0o755)
+    entry = _tool_entry("yosys", root, root / "bin/yosys")
+    entry.update(managed=managed, detected_executables=["../old/bin/slang"])
+    _write_manifest(tmp_path, {"tool:yosys": entry})
+    env = {"XDG_STATE_HOME": str(tmp_path)}
+    activate_managed_resources(env)
+    assert env.get("ECOS_SLANG") == (None if managed else str(old))
+
+
+@pytest.mark.parametrize("path", ["", "  ", None])
+def test_empty_resource_root_does_not_search_the_working_directory(tmp_path, monkeypatch, path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/slang").touch(mode=0o755)
+    entry = {**_tool_entry("slang", tmp_path), "path": path}
+    _write_manifest(tmp_path, {"tool:slang": entry})
+    env = {"XDG_STATE_HOME": str(tmp_path)}
+    activate_managed_resources(env)
+    assert tool_entry_health(entry)["status"] == "missing"
+    assert "ECOS_SLANG" not in env and "PATH" not in env
+
+
+def test_resource_id_supplies_missing_name_for_health_checks(tmp_path):
+    root = tmp_path / "broken"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin/verilator").touch(mode=0o755)
+    entry = _tool_entry("verilator", root)
+    del entry["name"]
+    _write_manifest(tmp_path, {"tool:verilator": entry})
+    env = {"XDG_STATE_HOME": str(tmp_path)}
+    activate_managed_resources(env)
+    assert "ECOS_VERILATOR" not in env and "PATH" not in env
+
+
 def test_resource_roots_preserve_explicit_order(monkeypatch, tmp_path) -> None:
     first = tmp_path / "first"
     second = tmp_path / "second"
