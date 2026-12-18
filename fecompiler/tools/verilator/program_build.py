@@ -3,7 +3,7 @@
 A program is built by the SoC's ``build_test.sh`` from its own source and the
 runtime every program shares. After a successful build a record is written
 beside the image: what was asked for, the settings the script takes from the
-environment, the compiler it would pick, and a hash of every file it can
+environment, the tools it would pick, and a hash of every file it can
 read. While all of that is unchanged and the image is still the one that was
 built, the program is up to date.
 """
@@ -17,7 +17,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-_SCHEMA_VERSION = 1
+from fecompiler.allflow.steps import PROGRAM_TOOLS
+from fecompiler.tools.common.tool_identity import executable_identity
+
+_SCHEMA_VERSION = 2
 # Settings build_test.sh reads from its environment.
 _ENVIRONMENT_PREFIXES = ("ECOS_SIM_", "ECOS_COREMARK_", "SOC_")
 _ENVIRONMENT_NAMES = ("RISCV_PREFIX", "HEXDUMP_BIN")
@@ -53,7 +56,9 @@ def shared_inputs(build_script: Path, env: Mapping[str, str]) -> dict[str, Any] 
             for name, value in sorted(env.items())
             if name.startswith(_ENVIRONMENT_PREFIXES) or name in _ENVIRONMENT_NAMES
         },
-        "compiler": _compiler(env),
+        "toolchain": {
+            name: executable_identity(name, program_tool(name, env)) for name in PROGRAM_TOOLS
+        },
         "files": {str(path): _sha256(path) for path in files},
     }
 
@@ -106,16 +111,17 @@ def compiler_name(env: Mapping[str, str]) -> str:
     return next((name for name in names if shutil.which(name, path=env.get("PATH"))), "")
 
 
-def _compiler(env: Mapping[str, str]) -> dict[str, Any]:
-    """Identify the compiler the script would use: where it is and which file."""
-    found = shutil.which(compiler_name(env), path=env.get("PATH"))
-    if not found:
-        return {}
-    try:
-        stat = Path(found).resolve().stat()
-    except OSError:
-        return {}
-    return {"path": found, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+def program_tool(name: str, env: Mapping[str, str]) -> str | None:
+    """Resolve build_test.sh tools with the same prefix as the selected GCC."""
+    if name == "hexdump":
+        command = env.get("HEXDUMP_BIN") or "hexdump"
+    else:
+        compiler = compiler_name(env)
+        if not compiler:
+            return None
+        command = compiler.removesuffix("gcc") + name.removeprefix("riscv-")
+    found = shutil.which(command, path=env.get("PATH"))
+    return str(Path(found).absolute()) if found else None
 
 
 def _sha256(path: Path) -> str:
@@ -125,4 +131,4 @@ def _sha256(path: Path) -> str:
         return ""
 
 
-__all__ = ["compiler_name", "is_current", "record", "record_path", "shared_inputs"]
+__all__ = ["compiler_name", "is_current", "program_tool", "record", "record_path", "shared_inputs"]

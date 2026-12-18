@@ -181,6 +181,15 @@ def test_cpu_doctor_uses_the_build_prefix_and_requires_companion_tools(tmp_path,
     complete = check()
     assert complete["status"] == "pass" and complete["path"] == str(tmp_path / "custom-gcc")
 
+    monkeypatch.setattr("fecompiler.cli.commands._doctor_settings", lambda context: {"sim_program_names": ["add"]})
+    monkeypatch.setenv("HEXDUMP_BIN", "chosen-hex")
+    install("", "hexdump")
+    missing_hex = check()
+    assert missing_hex["status"] == "fail" and missing_hex["missing_tools"] == ["chosen-hex"]
+    assert "HEXDUMP_BIN" in missing_hex["remediation"] and not missing_hex["remediation_cmd"]
+    install("", "chosen-hex")
+    assert check()["status"] == "pass"
+
 
 # --- nothing chosen: the managed tool, completely ----------------------------
 

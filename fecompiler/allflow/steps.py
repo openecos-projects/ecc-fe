@@ -20,6 +20,12 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Final
 
+PROGRAM_TOOLS = ("riscv-gcc", "riscv-ld", "riscv-objdump", "riscv-objcopy", "hexdump")
+
+
+def builds_programs(settings: dict[str, Any]) -> bool:
+    return any(settings.get(key) for key in ("sim_build_all_programs", "sim_program_names", "sim_program_sources"))
+
 
 @dataclass(frozen=True, slots=True)
 class StepDefinition:
@@ -76,6 +82,8 @@ class StepDefinition:
             return ("slang", "yosys", "iverilog", "vvp", *self.executables)
         if self.name == "sim" and settings.get("testbench_stimulus") in ("auto", "fifo"):
             return ("slang", *self.executables)
+        if self.name == "sim" and builds_programs(settings):
+            return (*self.executables, *PROGRAM_TOOLS)
         if self.name == "review":
             disabled = set()
             if not settings.get("review_sdc") or str(settings.get("review_rtl_buddy_cdc", True)).lower() != "true":

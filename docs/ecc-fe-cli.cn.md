@@ -652,7 +652,8 @@ Verilator 至少需要 5.0。若使用自定义启动脚本，请转发工具的
 
 CPU 工程的 `doctor --step sim` 按 ysyxSoC 构建脚本的顺序选择 RISC-V GCC。
 设置 `RISCV_PREFIX` 后只检查该前缀，包含 `gcc`、`ld`、`objdump` 和 `objcopy`。
-如果只找到编译器，`missing_tools` 会列出缺少的配套工具。通用 RTL 仿真无需 RISC-V 工具链。
+编译测试程序时还会检查 `HEXDUMP_BIN` 指定的命令，默认使用 `hexdump`。
+`missing_tools` 会列出缺少的配套工具。通用 RTL 仿真无需 RISC-V 工具链。
 
 ### 核对 Review 使用的设计
 
@@ -1531,9 +1532,10 @@ CLI 会根据现有 workspace 生成这份基线文件；只读命令不会修�
   显式点名不适用的程序会报错。列在 `handoff.required_cases` 中的 `mul-div.soc`
   即使被列为不适用，缺跑也会阻止交接。所选程序的源码或清单改变后需重新仿真。
 - 普通程序和 CoreMark 都会检查差分错误、坏陷阱和周期超时。即使仿真进程返回零，出现这些信息也会失败。用例日志超过 32 MiB 时，从完整日志逐行提取判定和计分信息。原文保存在 `report/runs/<运行编号>/cases/<用例>/raw.log`，跟随运行历史清理。单行或提取的内容超过 1,048,576 个字符时停止判定并报错，请减少打印。
-- 整套 cpu-tests 的时间主要花在编译测试程序上。它们并行编译，并且没变的不再
-  重编：程序源文件、公共运行库、编译选项、编译器都没变时直接用上次的镜像，
-  `report/build_programs.log.txt` 里记为 `up to date`。
+- cpu-tests 并行编译测试程序。程序源码、公共运行库、编译选项、构建工具和产物
+  均未变化时，`report/build_programs.log.txt` 里记为 `up to date`。
+  替换 `gcc`、`ld`、`objdump`、`objcopy` 或 `hexdump` 后，`sim` 结果会过期，
+  `ecc-fe run --resume` 会重新编译镜像。
 - 想不复用任何东西、全部从头构建时加 `--clean`：
   `ecc-fe run --only sim --clean`。它会重建仿真程序（清空 `obj_dir`）并重编所有
   测试程序。`--clean` 要和 `--only`、`--from` 或 `--rerun` 一起用。

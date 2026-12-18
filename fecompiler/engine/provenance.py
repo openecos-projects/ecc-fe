@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fecompiler.allflow.steps import find_step_definition, step_directory
+from fecompiler.allflow.steps import builds_programs, find_step_definition, step_directory
 from fecompiler.resources import frontend_repo_root, tool_executable
 from fecompiler.tools.common.rtl_inputs import incdirs, rtl_files, workspace_input_fingerprint
 from fecompiler.tools.common.sv_includes import included_files
@@ -184,9 +184,7 @@ def _step_configuration(
         configuration["effective_difftest_support"] = supports_difftest(merged)
         configuration["program_entry_offset"] = core.program_entry_offset if core else ""
         configuration["cpu_isa"] = core.isa if core else []
-    if step_name == "sim" and (
-        merged.get("sim_build_all_programs") or merged.get("sim_program_names") or merged.get("sim_program_sources")
-    ):
+    if step_name == "sim" and builds_programs(merged):
         from fecompiler.tools.verilator.programs import _build_test_script, program_plan
 
         try:

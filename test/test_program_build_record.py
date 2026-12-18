@@ -119,6 +119,36 @@ def test_another_compiler_makes_it_out_of_date(soc, tmp_path) -> None:
     assert _current(script, source, command, image, second) is False
 
 
+@pytest.mark.parametrize("name", ["gcc", "ld", "objdump", "objcopy", "hexdump"])
+def test_tool_replacement_invalidates_program_and_sim_step(soc, tmp_path, monkeypatch, name):
+    from fecompiler.engine.provenance import build_step_provenance
+
+    tools = {}
+    for command in ("gcc", "ld", "objdump", "objcopy", "hexdump"):
+        path = tmp_path / ("hex" if command == "hexdump" else "target-" + command)
+        path.write_text("old")
+        path.chmod(0o755)
+        tools[command] = path
+    monkeypatch.setenv("RISCV_PREFIX", str(tmp_path / "target-"))
+    monkeypatch.setenv("HEXDUMP_BIN", str(tools["hexdump"]))
+    built = _built(soc, tmp_path / "out", os.environ)
+    settings = {"directory": str(tmp_path), "sim_program_sources": [str(built[1])],
+                "sim_build_test_script": str(built[0])}
+
+    def fingerprint(workspace):
+        return build_step_provenance(workspace, "sim", "verilator", None)["tool_fingerprint"]
+
+    initial = fingerprint(settings)
+    generic = fingerprint({"directory": str(tmp_path)})
+    target = tools[name]
+    stat = target.stat()
+    target.write_text("new")
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert not _current(*built, os.environ)
+    assert fingerprint(settings) != initial
+    assert fingerprint({"directory": str(tmp_path)}) == generic
+
+
 def test_an_image_that_is_gone_or_was_replaced_is_out_of_date(soc, tmp_path) -> None:
     env = {"PATH": os.environ["PATH"]}
     script, source, command, image = _built(soc, tmp_path / "out", env)

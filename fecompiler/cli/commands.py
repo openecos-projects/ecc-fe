@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from fecompiler.allflow.profile import flow_steps as profile_flow_steps
-from fecompiler.allflow.steps import find_step_definition, step_directory, step_names
+from fecompiler.allflow.steps import PROGRAM_TOOLS, builds_programs, find_step_definition, step_directory, step_names
 from fecompiler.application.events import workspace_event_sink
 from fecompiler.application.workspace_service import workspace_application
 from fecompiler.catalog import check_catalog_contracts
@@ -1396,12 +1396,16 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             elif minimum and found < minimum:
                 version_error = "tool_too_old"
         missing_tools = []
+        missing_hexdump = False
         if check_id == "riscv" and path and candidates[0]:
             prefix = candidates[0].removesuffix("gcc")
             missing_tools = [
-                prefix + name for name in ("ld", "objdump", "objcopy")
-                if not _find_executable((prefix + name,))
+                prefix + name.removeprefix("riscv-") for name in PROGRAM_TOOLS
+                if name.startswith("riscv-") and not tool_executable(name)
             ]
+            missing_hexdump = builds_programs(settings) and not tool_executable("hexdump")
+            if missing_hexdump:
+                missing_tools.append(os.getenv("HEXDUMP_BIN") or "hexdump")
         usable = path if not version_error and not missing_tools else None
         remediation_cmd, remediation = _doctor_remediation(check_id, usable)
         variable = tool_variable(check_id)
@@ -1411,6 +1415,12 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             remediation = f"Check {variable}={os.environ[variable]!r} or unset {variable} to use tool discovery."
             if not path or missing_tools:
                 remediation_cmd = None
+        if missing_hexdump:
+            hint = "Install hexdump or set HEXDUMP_BIN to an executable file."
+            if len(missing_tools) == 1:
+                remediation_cmd, remediation = None, hint
+            else:
+                remediation = f"{remediation or ''} {hint}".strip()
         record: dict[str, object] = {
             "kind": "doctor_check",
             "check": check_id,

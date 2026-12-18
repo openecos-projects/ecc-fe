@@ -11,6 +11,8 @@ from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
 
+from fecompiler.allflow.steps import PROGRAM_TOOLS
+
 MANIFEST_SCHEMA_VERSION = 3
 
 _TOOL_HEALTH_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -103,6 +105,10 @@ def tool_command(name: str) -> str:
 
 def tool_executable(name: str) -> str | None:
     """Resolve the same tool for execution and the run's provenance."""
+    if name in PROGRAM_TOOLS:
+        from fecompiler.tools.verilator.program_build import program_tool
+
+        return program_tool(name, os.environ)
     if name == "yosys":
         from fecompiler.tools.review.yosys_env import _resolve_yosys
 
