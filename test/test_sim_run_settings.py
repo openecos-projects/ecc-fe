@@ -22,7 +22,7 @@ from fecompiler.tools.verilator import cases as verilator_cases
 from fecompiler.tools.verilator import parallel as verilator_parallel
 from fecompiler.tools.verilator import regression as verilator_regression
 from fecompiler.tools.verilator.programs import program_plan
-from fecompiler.tools.verilator.riscv import REFERENCE_ABI, reference_contract
+from fecompiler.tools.verilator.riscv import REFERENCE_ABI, check_soc_driver, reference_contract
 from fecompiler.tools.verilator.runner import VerilatorSimStep
 from fecompiler.tools.verilator.sim_settings import _sim_run_args
 from fecompiler.tools.verilator.subflow import init_sim_subflow
@@ -234,6 +234,93 @@ def test_reference_requires_exactly_one_matching_library(tmp_path, model):
     model.write_bytes(b"other library")
     with pytest.raises(ValueError, match="sha256"):
         reference_contract(ws, args)
+
+
+@pytest.fixture
+def differential_soc(tmp_path, model):
+    root = tmp_path / "soc"
+    driver = root / "driver/difftest.cpp"
+    driver.parent.mkdir(parents=True)
+    driver.write_text('puts("[soc-sim][difftest] register round trip passed");')
+    (root / "manifest.json").write_text(json.dumps({"supports_difftest": True}))
+    return {"frontend_design_kind": "cpu_core", "sim_soc_root": str(root),
+            "sim_cpp_sources": [str(driver)], "sim_run_args": ["-d", f"-r{model}"]}
+
+
+def test_soc_preflight_uses_actual_driver_and_accepts_compatible_legacy_manifest(tmp_path, differential_soc):
+    driver = Path(differential_soc["sim_cpp_sources"][0])
+    ws = {**differential_soc, "sim_soc_root": str(tmp_path / "another")}
+    assert check_soc_driver(ws) == driver
+    manifest = driver.parent.parent / "manifest.json"
+    manifest.write_text(json.dumps({"difftest_abi": REFERENCE_ABI}))
+    assert check_soc_driver(ws) == driver
+    driver.write_text("/* outdated driver with new metadata */")
+    with pytest.raises(ValueError, match="register round trip"):
+        check_soc_driver(ws)
+    assert check_soc_driver({**ws, "sim_cpp_sources": [str(tmp_path / "custom.cpp")]}) is None
+
+
+def test_doctor_checks_effective_difftest_inputs(tmp_path, differential_soc, model, monkeypatch, capsys):
+    from fecompiler.cli import main as cli_main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr("fecompiler.cli.commands._doctor_settings", lambda context: differential_soc)
+
+    def checks(step):
+        cli_main.run(["doctor", "--step", step, "--json"])
+        return {r["check"]: r for r in json.loads(capsys.readouterr().out)["records"]
+                if r.get("check", "").startswith("difftest.")}
+
+    good = checks("sim")
+    assert good["difftest.reference"]["abi"] == REFERENCE_ABI
+    assert good["difftest.reference"]["path"] == str(model)
+    assert good["difftest.driver"]["status"] == "pass"
+    differential_soc["sim_compile_march"] = "rv32imc_zicsr"
+    invalid = checks("sim")["difftest.reference"]
+    assert invalid["status"] == "fail" and "lacks c" in invalid["error"]
+    model.unlink()
+    driver = Path(differential_soc["sim_cpp_sources"][0])
+    driver.write_text("/* legacy */")
+    broken = checks("sim")
+    assert all(check["status"] == "fail" and check["required"] for check in broken.values())
+    assert "missing difftest reference" in broken["difftest.reference"]["error"]
+    assert "ecc-fe resource update ecc-fe-soc-ysyx-am" == broken["difftest.driver"]["remediation_cmd"]
+    assert not checks("review")
+    differential_soc["cpu_supports_difftest"] = False
+    assert not checks("sim")
+    differential_soc.update(cpu_supports_difftest=True, frontend_design_kind="generic_rtl")
+    assert not checks("sim")
+
+
+@pytest.mark.parametrize("damage, reason", [
+    ("legacy", "register round trip"), ("missing", "difftest.cpp"),
+    ("abi", "ABI"), ("disabled", "supports_difftest"), ("invalid", "valid JSON"),
+])
+def test_incompatible_soc_stops_before_compile(tmp_path, differential_soc, damage, reason, monkeypatch):
+    ws = {"directory": str(tmp_path), "design": "cpu", **differential_soc}
+    driver = Path(ws["sim_cpp_sources"][0])
+    manifest = Path(ws["sim_soc_root"]) / "manifest.json"
+    before = _signature(tmp_path, **differential_soc)
+    if damage == "legacy":
+        driver.write_text('puts("[soc-sim][difftest] passed: commits=1 compared=1");')
+    elif damage == "missing":
+        driver.unlink()
+    elif damage == "abi":
+        manifest.write_text(json.dumps({"difftest_abi": "different"}))
+    elif damage == "disabled":
+        manifest.write_text(json.dumps({"supports_difftest": False}))
+    else:
+        manifest.write_text("{")
+    step = build_step(workspace=ws, step_name="sim", tool="verilator")
+    build_step_space(step)
+    runner = VerilatorSimStep()
+    monkeypatch.setattr(runner, "_run_compile", lambda *_: pytest.fail("compiled incompatible driver"))
+    runner.run(step, ws)
+    report = json.loads((Path(step.report["dir"]) / "cases.json").read_text())
+    assert reason in report["preflight_error"] and not report["cases"]
+    assert not runner.check_result(step)
+    assert _signature(tmp_path, **differential_soc) != before
 
 
 def test_cpu_program_selection_follows_extensions_and_invalidates_old_runs(tmp_path):

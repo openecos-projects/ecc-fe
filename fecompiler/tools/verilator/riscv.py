@@ -10,10 +10,11 @@ from typing import Any
 from fecompiler.catalog.registry import workspace_core
 from fecompiler.tools.verilator.coremark import _program_compile_settings
 from fecompiler.tools.verilator.memory import parse_ranges
-from fecompiler.tools.verilator.sim_settings import _option_value
+from fecompiler.tools.verilator.sim_settings import _option_value, sim_cpp_sources
 from fecompiler.utility.json import json_read_strict
 
 REFERENCE_ABI = "ecos-rv32-gpr32-csr16-pc-v1"
+REGISTER_ROUND_TRIP = "[soc-sim][difftest] register round trip passed"
 # The existing Spike release predates sidecar manifests. Identify its bytes,
 # never a filename or a string found in an arbitrary shared object.
 SPIKE_SHA256 = "798dbb768fda639b117d9f0b8c992cc4a0d52cdb4aa5c1f0f7c41ec7abe942a3"
@@ -30,6 +31,33 @@ def extensions(march: str) -> set[str]:
     ):
         raise ValueError(f"invalid or duplicate RV32 extension in {march!r}")
     return set(parts)
+
+
+def soc_driver_manifest(workspace: dict[str, Any]) -> Path | None:
+    """Use the selected standard driver, never another installation from discovery."""
+    for source in sim_cpp_sources(workspace):
+        driver = Path(source)
+        if driver.parts[-2:] == ("driver", "difftest.cpp"):
+            return driver.parent.parent / "manifest.json"
+    return None
+
+
+def check_soc_driver(workspace: dict[str, Any]) -> Path | None:
+    """Screen the standard harness without treating its source as runtime evidence."""
+    manifest = soc_driver_manifest(workspace)
+    if manifest is None:
+        return None
+    data = json_read_strict(manifest)
+    if data.get("supports_difftest", True) is not True:
+        raise ValueError(f"expected supports_difftest=true in {manifest}")
+    if "difftest_abi" in data and data["difftest_abi"] != REFERENCE_ABI:
+        raise ValueError(f"expected SoC difftest ABI {REFERENCE_ABI} in {manifest}")
+    # Earlier releases did not declare the ABI. Check the driver's required
+    # diagnostic too, including when an old driver is paired with a new manifest.
+    driver = manifest.parent / "driver/difftest.cpp"
+    if REGISTER_ROUND_TRIP.encode() not in driver.read_bytes():
+        raise ValueError(f"{driver} lacks the reference ABI register round trip diagnostic")
+    return driver
 
 
 def reference_contract(workspace: dict[str, Any], args: list[str]) -> dict[str, Any]:

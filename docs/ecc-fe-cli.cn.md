@@ -654,6 +654,7 @@ CPU 工程的 `doctor --step sim` 按 ysyxSoC 构建脚本的顺序选择 RISC-V
 设置 `RISCV_PREFIX` 后只检查该前缀，包含 `gcc`、`ld`、`objdump` 和 `objcopy`。
 编译测试程序时还会检查 `HEXDUMP_BIN` 指定的命令，默认使用 `hexdump`。
 `missing_tools` 会列出缺少的配套工具。通用 RTL 仿真无需 RISC-V 工具链。
+已启用差分的 CPU 工程还会[核对差分参考库](#核对差分参考库)和 SoC 驱动。
 
 ### 核对 Review 使用的设计
 
@@ -1087,6 +1088,25 @@ ecc-fe catalog validate --cpu-filelist examples/ysyx_00000000/filelist.cpu.f \
 `status=passed` 时查看实际比对数 `compared` 和提交总数 `commits`，两者的差额不计入已比对指令。
 
 ### 核对差分参考库
+
+在 CPU 工程目录执行 `ecc-fe doctor --step sim` 或 `ecc-fe check --step sim`。
+检查已有运行时加 `--run-id <运行编号>`。两条命令均不加载动态库，也不执行 CPU 程序。
+只有实际生效的仿真参数包含 `--diff` 时才出现以下两项。
+
+| 检查项 | 失败时如何处理 |
+|---|---|
+| `difftest.reference` | 核对 `--ref` 指向的文件、摘要、寄存器布局和编译目标。缺少随附的 Spike 时可执行 `ecc-fe resource install ecc-fe-difftest-ref`。 |
+| `difftest.driver` | 检查报错中的驱动路径。使用受管 ysyxSoC 时可执行 `ecc-fe resource update ecc-fe-soc-ysyx-am`。使用独立目录时请确保驱动和清单来自同一套兼容资源。 |
+
+标准驱动 `driver/difftest.cpp` 所在资源包的 `manifest.json` 可通过 `difftest_abi`
+声明寄存器传递格式，当前值为 `ecos-rv32-gpr32-csr16-pc-v1`。预检兼容未声明该字段的旧包，
+同时检查标准驱动源码是否包含寄存器写入再读回成功时的诊断文本。自定义驱动布局
+无法静态确认时显示 `attention`。预检通过只表示没有发现已知的不兼容，运行时仍须
+逐个用例提供校验证据。
+
+`sim` 在编译前重复检查。若预检失败，执行 `ecc-fe report failure --run-id <运行编号>`
+查看 `sim_preflight` 原因及 `doctor_cmd`。修复后先复查路径，再用
+`ecc-fe run --run-id <运行编号> --resume` 继续。标准驱动清单变化会使差分运行的旧结果过期。
 
 差分仿真在编译前核对目标指令集 `sim.compile_march` 和程序调用约定
 `sim.compile_mabi`。当前驱动使用不带版本号的 RV32I 目标和 `ilp32`。
@@ -1526,6 +1546,8 @@ CLI 会根据现有 workspace 生成这份基线文件；只读命令不会修�
 
 - 仿真程序支持增量构建。Verilator 启动程序、对应的 `verilator_bin` 或已构建的
   仿真程序被替换后，下一次构建会重新生成目标文件。旧版构建记录首次使用时需要重建。
+  从压缩包恢复 RTL、头文件或 C++ 驱动后，如果内容有变而修改时间不晚于上次构建，
+  ECC-FE 也会重建目标文件，避免 Make 按时间戳误用旧代码。
 - ysyxSoC 的 `tests/programs/*.c` 是共同用例，CoreMark 单独运行。
   扩展用例放在 `tests/programs/isa/<最低指令集>/*.c`，例如 `isa/rv32im/mul-div.c`。
   选取规则按 `sim.compile_march` 声明的扩展匹配，文件名须唯一。

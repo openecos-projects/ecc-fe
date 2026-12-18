@@ -19,6 +19,7 @@ from fecompiler.tools.verilator.lint import (  # noqa: F401
 from fecompiler.tools.verilator.programs import (
     _safe_case_name,
 )
+from fecompiler.tools.verilator.riscv import REGISTER_ROUND_TRIP
 from fecompiler.tools.verilator.sim_settings import (
     _arg_present,
     _option_value,
@@ -243,7 +244,7 @@ def _sim_case_metrics(
             first_mismatch.update(detail.groupdict(), seq=int(detail["seq"]), rd=int(detail["rd"]))
 
     commit_info = {}
-    if "[soc-sim][difftest] register round trip passed" in output:
+    if REGISTER_ROUND_TRIP in output:
         commit_info["register_round_trip"] = True
     source = _DIFFTEST_SOURCE_RE.search(output)
     if source:

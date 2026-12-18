@@ -824,6 +824,8 @@ def failure(command_input: CommandInput, context: CommandContext) -> CommandResu
         "log_cmd": disclosure_cmd(f"ecc-fe log --step {step}", **target),
     }
     if step == "sim" and causes:
+        if any(cause["category"] == "sim_preflight" for cause in causes):
+            record["doctor_cmd"] = disclosure_cmd("ecc-fe doctor --step sim", **target)
         _case_commands(context, detail, shown)
         counts: dict[str, int] = {}
         for cause in causes:

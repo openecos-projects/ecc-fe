@@ -99,6 +99,7 @@ _COUNT_PHRASE = {
     "sim_case": lambda count: _plural(count, "failed case"),
     "functional_coverage": lambda count: _plural(count, "unmet functional coverage goal"),
     "sim_build": lambda count: "the simulation did not build",
+    "sim_preflight": lambda count: "simulation preflight failed",
     "io_error": lambda count: "an I/O operation failed",
 }
 
@@ -295,7 +296,10 @@ def _lint_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[st
 
 def _sim_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str]) -> None:
     cases = _items(detail.get("cases"))
-    regression = _mapping(_mapping(detail.get("sim")).get("regression"))
+    sim = _mapping(detail.get("sim"))
+    if sim.get("preflight_error"):
+        causes.append(_cause("sim_preflight", str(sim["preflight_error"])))
+    regression = _mapping(sim.get("regression"))
     new_failures = regression.get("new_failures")
     newly_failing = set(map(str, new_failures)) if isinstance(new_failures, list) else set()
     for case in cases:
@@ -330,7 +334,7 @@ def _sim_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str
                 newly_failing=str(case.get("name") or "") in newly_failing,
             )
         )
-    functional = _mapping(_mapping(detail.get("sim")).get("functional"))
+    functional = _mapping(sim.get("functional"))
     if functional.get("status") == "failed":
         for goal in _items(functional.get("goals")):
             if goal.get("status") in {"missing", "below_target", "ambiguous", "unsupported"}:
