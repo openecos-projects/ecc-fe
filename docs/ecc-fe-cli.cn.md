@@ -1523,7 +1523,8 @@ CLI 会根据现有 workspace 生成这份基线文件；只读命令不会修�
 
 几点说明：
 
-- 仿真程序是增量构建的：编译参数和源文件列表没变时，只重编变了的部分。
+- 仿真程序支持增量构建。Verilator 启动程序、对应的 `verilator_bin` 或已构建的
+  仿真程序被替换后，下一次构建会重新生成目标文件。旧版构建记录首次使用时需要重建。
 - ysyxSoC 的 `tests/programs/*.c` 是共同用例，CoreMark 单独运行。
   扩展用例放在 `tests/programs/isa/<最低指令集>/*.c`，例如 `isa/rv32im/mul-div.c`。
   选取规则按 `sim.compile_march` 声明的扩展匹配，文件名须唯一。
