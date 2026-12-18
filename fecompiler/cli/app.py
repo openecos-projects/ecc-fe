@@ -50,6 +50,7 @@ from fecompiler.cli.core.options import (
     PlainOption,
     ProjectOption,
     RunIdOption,
+    SavedRunOption,
     WorkspaceOption,
 )
 from fecompiler.cli.core.version_info import (
@@ -346,7 +347,7 @@ def build_app() -> typer.Typer:
     def check_command(
         workspace: WorkspaceOption = None,
         project: ProjectOption = None,
-        run_id: RunIdOption = None,
+        run_id: SavedRunOption = None,
         step: Annotated[
             str | None, typer.Option("--step", help="Check one flow step")
         ] = None,
@@ -372,7 +373,7 @@ def build_app() -> typer.Typer:
     def doctor_command(
         workspace: WorkspaceOption = None,
         project: ProjectOption = None,
-        run_id: RunIdOption = None,
+        run_id: SavedRunOption = None,
         step: Annotated[
             str | None, typer.Option("--step", help="Check one flow step")
         ] = None,
@@ -750,7 +751,7 @@ def build_app() -> typer.Typer:
     def param_list_command(
         workspace: WorkspaceOption = None,
         project: ProjectOption = None,
-        run_id: RunIdOption = None,
+        run_id: SavedRunOption = None,
         step: Annotated[str | None, typer.Option("--step")] = None,
         all_parameters: Annotated[
             bool, typer.Option("--all", help="Include parameters at default values")
@@ -779,7 +780,7 @@ def build_app() -> typer.Typer:
         key: Annotated[str, typer.Argument(help="Parameter name")],
         workspace: WorkspaceOption = None,
         project: ProjectOption = None,
-        run_id: RunIdOption = None,
+        run_id: SavedRunOption = None,
         json_output: JsonOption = False,
         jsonl: JsonlOption = False,
         plain: PlainOption = False,
@@ -865,7 +866,7 @@ def build_app() -> typer.Typer:
     def param_diff_command(
         workspace: WorkspaceOption = None,
         project: ProjectOption = None,
-        run_id: RunIdOption = None,
+        run_id: SavedRunOption = None,
         json_output: JsonOption = False,
         jsonl: JsonlOption = False,
         plain: PlainOption = False,
@@ -1280,7 +1281,7 @@ def build_app() -> typer.Typer:
     def flow_list_command(
         workspace: WorkspaceOption = None,
         project: ProjectOption = None,
-        run_id: RunIdOption = None,
+        run_id: SavedRunOption = None,
         json_output: JsonOption = False,
         jsonl: JsonlOption = False,
         plain: PlainOption = False,
@@ -1306,7 +1307,7 @@ def build_app() -> typer.Typer:
         step: Annotated[str, typer.Argument(help="Step name, as `flow list` prints it")],
         workspace: WorkspaceOption = None,
         project: ProjectOption = None,
-        run_id: RunIdOption = None,
+        run_id: SavedRunOption = None,
         json_output: JsonOption = False,
         jsonl: JsonlOption = False,
         plain: PlainOption = False,

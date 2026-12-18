@@ -144,6 +144,41 @@ def test_run_reports_each_step_before_the_final_record(
     assert captured.err == ""
 
 
+def test_progress_and_results_distinguish_reuse_from_execution(tmp_path, monkeypatch, capsys):
+    for name in ("XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / name.lower()))
+    source = tmp_path / "unit.sv"
+    source.write_text("module unit(input a, output y); assign y = a; endmodule\n")
+    project = tmp_path / "project"
+    assert cli_main.run(["init", str(project), "--kind", "rtl", "--top", "unit", "--rtl", str(source)]) == 0
+    capsys.readouterr()
+
+    def run(*args, reused):
+        assert cli_main.run(["run", "--project", str(project), *args, "--jsonl"]) == 0
+        records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        assert records[-1]["status"] == "success"
+        results = [r for r in records if r["kind"] == "step"]
+        finished = [r for r in records if r.get("event") == "step_finished"]
+        for rows in (results, finished):
+            assert len(rows) == 1 and rows[0]["step"] == "prepare"
+            assert rows[0]["state"] == "success"
+            assert rows[0].get("reused", False) is reused
+
+    run("--to", "prepare", reused=False)
+    flow = project / "runs/default/home/flow.json"
+    before = flow.read_bytes()
+    run("--resume", "--to", "prepare", reused=True)
+    run("--only", "prepare", reused=True)
+    assert flow.read_bytes() == before
+    run("--only", "prepare", "--force", reused=False)
+    source.write_text("module unit(input a, output y); assign y = ~a; endmodule\n")
+    run("--resume", "--to", "prepare", reused=False)
+    assert cli_main.run(["run", "--project", str(project), "--only", "prepare", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["records"][0]["reused"] is True
+    assert "prepare reused" in captured.err
+
+
 def test_follow_prints_the_tail_of_a_finished_log_and_returns(tmp_path, capsys) -> None:
     directory = _workspace(tmp_path)
     log = directory / "lint_verilator" / "report" / "log.txt"

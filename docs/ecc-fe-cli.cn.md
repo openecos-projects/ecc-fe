@@ -84,9 +84,13 @@ ecc-fe run --resume
 `status` 只是提示，不会改动 run；真正的重跑发生在下一次 `run`，它会从第一个过期的步骤
 开始重跑。新建的 run 读到的也总是当前的文件。
 
-运行过程中 `ecc-fe run` 会在每个步骤开始和结束时输出一行进度；`--jsonl` 和 `--plain`
-下进度以 `kind=progress` 的记录逐行输出到 stdout，便于脚本边跑边读。另开一个终端可以
-跟随日志：
+`ecc-fe run` 在开始处理每一步时输出 `started`，随后检查旧结果能否复用。
+复用时结束行显示 `reused`。`--jsonl` 和 `--plain` 将进度作为 `kind=progress` 记录
+逐行写到 stdout。复用的步骤会在 `step_finished` 进度和最终 `kind=step` 记录中
+标注 `reused=true`，步骤状态仍为 `success`。`--json` 只在最终步骤记录中标注。
+该标记表示复用了整步结果。重新执行 `sim` 时仍可能复用编译产物。
+
+另开一个终端可以跟随日志。
 
 ```bash
 ecc-fe log sim --follow      # 打印日志末尾并持续输出新增内容，run 结束后自动退出
@@ -641,7 +645,17 @@ ecc-fe doctor --step elab
 ecc-fe doctor --step sim
 ```
 
-在工程内，`doctor` 和 `check` 按当前设计和步骤选择工具和资源。通用 RTL 工程
+在工程内，`doctor` 和 `check` 与 `flow list`、`param show` 使用相同的配置选择规则。
+省略 `--run-id` 时按模板和当前工程参数检查下一次运行，即使 `flow.run` 指向的运行已存在。
+要检查旧运行或它创建时的 `--set` 参数，显式指定 `--run-id`。运行不存在时返回
+`run_not_found`。直接指定 `--workspace` 时只读该工作区的参数。
+
+```bash
+ecc-fe check --step sim                         # 预览当前工程的仿真配置
+ecc-fe doctor --step sim --run-id default       # 检查已有 default 运行
+```
+
+两条命令按所选设计和步骤检查工具和资源。通用 RTL 工程
 不检查 CPU 和 SoC 目录。CPU 工程的 `frontend_catalog` 只核对选中的 CPU、
 SoC 及当前文件清单，`scope` 为 `workspace`。自带 CPU 源码时无需安装其他内核。
 尚未配置 SoC 文件清单时，可先对 CPU 执行 `prepare` 和 `review`。
@@ -1510,6 +1524,11 @@ run 保持可复现。单次实验使用可重复的 `ecc-fe run --set key=value
 一次命令可用多个 `--set` 设置不同的键，每个键只能出现一次。多个 RTL 顶层参数应放在
 同一个列表中，例如 `--set 'design.parameters=["WIDTH=8","DEPTH=16"]'`。
 每项都要写成 `NAME=value`，名称区分大小写，同名重复赋值会在替换旧 run 之前报错。
+
+`review` 按该运行的 `design.frequency_mhz` 做结构预检。目标频率达到 200 MHz
+且组合块数量超过时序块数量两倍时，会提示检查组合逻辑路径。这条提示只依据 RTL
+结构，实际时序估算的时钟周期仍由 `review.sdc` 决定。运行记录缺少频率跟踪时，
+`status` 会提示从 `review` 开始重跑，可用 `ecc-fe run --run-id <运行名> --resume` 更新。
 
 查看某个 run 实际使用的参数（而不是工程当前的设置）：
 

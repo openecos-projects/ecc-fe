@@ -18,7 +18,7 @@ from typing import Any
 from fecompiler.tools.common.filelist import RTL_SOURCE_SUFFIXES, library_files, read_complete_filelist
 from fecompiler.tools.common.rtl_inputs import rtl_source_key
 from fecompiler.tools.common.sv_module import strip_sv_comments
-from fecompiler.tools.common.tool_config import config_text
+from fecompiler.tools.common.tool_config import config_text, tool_config
 from fecompiler.tools.review.inputs import prepared_review_inputs
 from fecompiler.tools.common.rtl_ownership import (
     is_actionable_rtl_ownership,
@@ -701,7 +701,8 @@ def _design_level_issues(
     metrics: dict[str, Any],
     workspace: dict[str, Any],
 ) -> None:
-    frequency = _float_or_zero(workspace.get("Frequency max [MHz]") or workspace.get("frequency_max"))
+    settings = tool_config(workspace)
+    frequency = _float_or_zero(settings.get("Frequency max [MHz]") or settings.get("frequency_max"))
     if frequency >= 200 and int(metrics.get("combinational_blocks", 0)) > int(metrics.get("sequential_blocks", 0)) * 2:
         issues.append(_issue(
             "warning",

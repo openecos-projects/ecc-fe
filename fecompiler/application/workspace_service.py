@@ -778,6 +778,8 @@ def _run_flow(args: argparse.Namespace) -> CliResult:
             observer=observer,
         )
         report = _step_report_payload(workspace, workspace_step, state)
+        if workspace_step.name in observer.reused_steps:
+            report["reused"] = True
         report["detail_path"] = _write_frontend_step_detail(
             workspace,
             engine,
@@ -873,6 +875,8 @@ def _run_step(args: argparse.Namespace) -> CliResult:
     data: dict[str, Any] = {"step": step, "state": state.value, "directory": workspace["directory"]}
     if workspace_step is not None:
         data.update(_step_report_payload(workspace, workspace_step, state))
+        if step in observer.reused_steps:
+            data["reused"] = True
         data["detail_path"] = _write_frontend_step_detail(
             workspace,
             engine,

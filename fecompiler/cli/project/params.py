@@ -42,7 +42,7 @@ PARAMETERS = (
         "design_parameters",
         "string_list",
         [],
-        "review,elab,lint",
+        "review,elab,lint,sim",
         "Top-level parameter overrides as a JSON array of NAME=value.",
         advanced=True,
     ),

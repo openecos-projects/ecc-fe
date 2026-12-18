@@ -20,6 +20,10 @@ RunIdOption = Annotated[
     str | None,
     typer.Option("--run-id", help="Project run id (default: flow.run or default)"),
 ]
+SavedRunOption = Annotated[
+    str | None,
+    typer.Option("--run-id", help="Use a saved run's settings (default: preview the next run)"),
+]
 JsonOption = Annotated[
     bool, typer.Option("--json", help="Emit one JSON records envelope")
 ]

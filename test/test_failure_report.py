@@ -493,6 +493,24 @@ def _lint_failure(workspace: Path, errors: int = 2) -> Path:
     )
 
 
+def test_preflight_diagnosis_targets_the_saved_default_run(workspace, capsys, monkeypatch) -> None:
+    project = workspace.parent / "project"
+    args = ["--project", str(project)]
+    assert cli_main.run(["init", str(project)]) == 0
+    assert cli_main.run(["run", *args, "--to", "prepare"]) == 0
+    capsys.readouterr()
+    saved = project / "runs/default"
+    _set_states(saved, sim="Incomplete")
+    _write_detail(saved, "sim_verilator", {"sim": {"preflight_error": "missing reference"}})
+    assert cli_main.run(["report", "failure", *args, "--json"]) == 0
+    failure = json.loads(capsys.readouterr().out)["records"][0]
+    assert failure["doctor_cmd"] == f"ecc-fe doctor --step sim --project {project} --run-id default"
+    monkeypatch.setenv("ECC_FE_PROGRAM", "ecc fe")
+    assert cli_main.run(["report", "failure", *args, "--json"]) == 0
+    wrapped = json.loads(capsys.readouterr().out)["records"][0]
+    assert wrapped["doctor_cmd"] == f"ecc fe doctor --step sim --project {project} --run-id default"
+
+
 def test_the_first_failed_step_is_explained(workspace, capsys) -> None:
     detail = _lint_failure(workspace)
 

@@ -157,6 +157,18 @@ def test_changed_parameter_marks_the_first_affected_step(workspace_dir, capsys) 
     assert lint["stale_reason"] == "step configuration changed"
 
 
+def test_frequency_change_first_invalidates_review(workspace_dir, capsys):
+    _mark_succeeded(workspace_dir, 5)
+    path = workspace_dir / "home/parameters.json"
+    parameters = json.loads(path.read_text())
+    parameters["Frequency max [MHz]"] = 300
+    path.write_text(json.dumps(parameters))
+    _, records = _status(capsys, workspace_dir)
+    assert records[0]["stale_steps"] == ["review", "elab", "lint", "sim"]
+    review = next(record for record in records if record.get("step") == "review")
+    assert review["stale_reason"] == "step configuration changed"
+
+
 def test_qor_distinguishes_historical_success_from_current_inputs(workspace_dir, capsys):
     _mark_succeeded(workspace_dir, 5)
     args = ["report", "qor", "--workspace", str(workspace_dir)]
