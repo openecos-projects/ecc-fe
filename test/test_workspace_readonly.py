@@ -71,13 +71,19 @@ def test_invalidating_a_step_discards_only_its_recorded_stages(tmp_path) -> None
     directory = _workspace(tmp_path)
     subflows = _with_recorded_stages(directory)
     engine = EngineFlow(load_workspace(str(directory)))
-    first, second = engine.flow["steps"][:2]
+    second = engine.flow["steps"][1]
     second["state"] = "Success"
+    second["provenance"] = {"signature": "outdated"}
+    engine.save()
 
-    assert engine._mark_step_stale(second, "upstream changed", first["name"]) is True
+    assert engine.refresh_stale_states() is True
 
+    stored = json.loads((directory / "home/flow.json").read_text())["steps"][1]
+    assert stored["state"] == "Unstart" and stored["info"]["stale"] is True
+    assert "provenance" not in stored
     assert json.loads(subflows[0].read_text(encoding="utf-8")) == _RECORDED
     assert json.loads(subflows[1].read_text(encoding="utf-8")) == {"steps": []}
+    assert all(json.loads(path.read_text()) == _RECORDED for path in subflows[2:])
 
 
 def test_get_info_creates_nothing_in_the_workspace(tmp_path) -> None:
