@@ -986,10 +986,19 @@ with ordered `stale_steps`, `stale_reasons` and a targeted `resume_cmd`, or
 busy, incomplete or legacy runs). This does not change scores or exit codes.
 
 For a completed or failed Review step, `review_scope` exposes the recorded
-Review summary status and `checks` for `yosys_precheck`, `clockcross`, and
-`rtl_buddy_cdc` from `review.rpt`. Individual statuses and reasons retain their
-tool-specific meanings. Missing evidence yields `unknown`. An unavailable tool
-adds a targeted `doctor_cmd`. Inspect these alongside `freshness` and the score.
+Review summary status and native `checks` from `review.rpt`. The parallel
+`outcomes` object maps `yosys_precheck`, `clockcross`, `rtl_buddy_cdc`, `mapping`,
+`equivalence`, `timing` and `power` to `passed`, `violations`, `partial`,
+`not_requested`, `skipped`, `unavailable`, `timeout`, `failed` or `unknown`.
+Only a recorded opt-out yields `not_requested`. Missing evidence, including
+absent optional keys in legacy summaries, yields `unknown`. An unavailable tool
+adds a targeted `doctor_cmd`. A completed ClockCross run yields `partial` for
+black boxes or a `constraint_status` of `needs_review` or `incomplete` unless
+violations take precedence. Skipped SDC commands appear in
+`ignored_constraint_notes` and may be unrelated to crossings.
+A successful estimate applies only to the recorded
+scope. Inspect native reasons, advisory findings, waivers and `freshness`
+separately. These outcomes do not change scores, exit codes or handoff policy.
 
 How state, quality and score relate, and how each score is put together, is
 specified in [quality-scoring.md](quality-scoring.md).

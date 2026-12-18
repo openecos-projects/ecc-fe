@@ -28,7 +28,7 @@ def run(root: Path, liberty: Path, period: float) -> dict:
         check=True, stdout=subprocess.PIPE, text=True,
     )
 
-    def review(name: str, *settings: str, expected: int = 0) -> dict:
+    def review(name: str, *settings: str, expected: int = 0, **outcomes: str) -> dict:
         command = [
             "ecc-fe", "run", "--project", str(project), "--to", "review", "--run-id", name,
             *(arg for setting in settings for arg in ("--set", setting)), "--plain",
@@ -37,7 +37,18 @@ def run(root: Path, liberty: Path, period: float) -> dict:
         (root / f"{name}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
         assert result.returncode == expected, result.stdout + result.stderr
         path = project / "runs" / name / "review_fe/report/rtl_review.json"
-        return json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        qor = subprocess.run(
+            ["ecc-fe", "report", "qor", "--project", str(project), "--run-id", name, "--json"],
+            text=True, capture_output=True,
+        )
+        assert qor.returncode == expected, qor.stdout + qor.stderr
+        scope = json.loads(qor.stdout)["records"][0]["review_scope"]
+        for key in ("mapping", "equivalence", "timing", "power"):
+            assert scope["outcomes"][key] == outcomes.get(key, "not_requested"), scope
+            if key in raw:
+                assert scope["checks"][key]["status"] == raw[key]["status"], scope
+        return raw
 
     basic = review("without_liberty")
     assert all(name not in basic for name in ("mapping", "timing", "power")), basic.keys()
@@ -55,7 +66,10 @@ def run(root: Path, liberty: Path, period: float) -> dict:
 
     with liberty.open("rb") as stream:
         library_hash = hashlib.file_digest(stream, "sha256").hexdigest()
-    good = review("normal", *settings, "review.equivalence=true", "review.sdc=normal.sdc")
+    good = review(
+        "normal", *settings, "review.equivalence=true", "review.sdc=normal.sdc",
+        mapping="passed", equivalence="passed", timing="passed", power="passed",
+    )
     mapping, timing, power = (good[key] for key in ("mapping", "timing", "power"))
     assert mapping["status"] == "complete" and mapping["area"] > 0, mapping
     assert good["equivalence"]["status"] == "proven", good["equivalence"]
@@ -69,10 +83,16 @@ def run(root: Path, liberty: Path, period: float) -> dict:
         rel_tol=1e-5,
     ), power
 
-    tight = review("tight", library, "review.timing=true", "review.sdc=tight.sdc", expected=1)
+    tight = review(
+        "tight", library, "review.timing=true", "review.sdc=tight.sdc", expected=1,
+        mapping="passed", timing="violations",
+    )
     slack = tight["timing"]["corners"][0]["setup"]["worst_slack_ns"]
     assert tight["timing"]["status"] == "violated" and slack < 0, tight["timing"]
-    missing = review("missing_constraints", *settings, expected=1)
+    missing = review(
+        "missing_constraints", *settings, expected=1,
+        mapping="passed", timing="skipped", power="skipped",
+    )
     assert missing["timing"]["status"] == missing["power"]["status"] == "not_run", missing
 
     return {

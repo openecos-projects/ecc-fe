@@ -17,6 +17,7 @@ from typing import Any
 
 from fecompiler.tools.common.filelist import read_complete_filelist
 from fecompiler.tools.common.sv_module import strip_sv_comments
+from fecompiler.tools.common.tool_config import config_text
 from fecompiler.tools.review.inputs import prepared_review_inputs
 from fecompiler.tools.common.rtl_ownership import (
     is_actionable_rtl_ownership,
@@ -117,6 +118,7 @@ def merge_structural_probe(report: dict[str, Any], probe: dict[str, Any]) -> dic
         "status": probe.get("status", ""),
         "tool": probe.get("tool", ""),
         "reason": probe.get("reason", ""),
+        "gate": probe.get("quality", {}).get("gate"),
         "cells": probe_metrics.get("cells", 0) if isinstance(probe_metrics, dict) else 0,
         "wires": probe_metrics.get("wires", 0) if isinstance(probe_metrics, dict) else 0,
         "modules": probe_metrics.get("modules", 0) if isinstance(probe_metrics, dict) else 0,
@@ -209,6 +211,7 @@ def finalize_review_report(
             "status": crossing["status"],
             "constraint_status": constraints.get("status", "unavailable"),
             "blackbox_instances": len(limits.get("blackbox_instances", [])),
+            "ignored_constraint_notes": limits.get("ignored_constraint_notes", []),
             "reason": crossing.get("reason", ""),
             "unwaived_errors": sum(
                 issue["origin"] == "clockcross" and issue["severity"] == "error"
@@ -235,20 +238,27 @@ def finalize_review_report(
             "status": buddy_status, "reason": buddy.get("reason", ""),
             "advisories": len(buddy.get("violations", [])),
         }
+    # Record opt-outs while the run settings are available. A later report
+    # cannot infer them from missing files or from the current project defaults.
+    for name, fields in (
+        ("mapping", ("cells", "area")), ("equivalence", ("partition",)),
+        ("timing", ()), ("power", ("total_w",)),
+    ):
+        result = report.get(name)
+        if result:
+            summary[name] = {key: result.get(key) for key in ("status", "reason", *fields)}
+            if result.get("missing_tool"):
+                summary[name]["missing_tool"] = result["missing_tool"]
+            continue
+        requested = (
+            bool(config_text(workspace, "review_liberty")) if name == "mapping"
+            else config_text(workspace, f"review_{name}").lower() == "true"
+        )
+        summary[name] = {"status": "unknown" if requested else "not_requested"}
     mapping = report.get("mapping")
-    if mapping:
-        summary["mapping"] = {
-            key: mapping.get(key) for key in ("status", "reason", "cells", "area")
-        }
     power = report.get("power")
-    if power:
-        summary["power"] = {key: power.get(key) for key in ("status", "reason", "total_w")}
     timing = report.get("timing")
-    if timing:
-        summary["timing"] = {key: timing.get(key) for key in ("status", "reason")}
     proof = report.get("equivalence")
-    if proof:
-        summary["equivalence"] = {key: proof.get(key) for key in ("status", "reason", "partition")}
     if (
         actionable_counts["error"] or actionable_counts["warning"] or buddy.get("violations")
         or (mapping and mapping["status"] != "complete")

@@ -18,11 +18,11 @@ from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, loa
 from fecompiler.engine.flow import EngineFlow
 from fecompiler.engine.provenance import _step_configuration
 from fecompiler.tools.common.tool_config import resolve_liberty
-from fecompiler.tools.review.equivalence import _verdict
+from fecompiler.tools.review.equivalence import _verdict, run_equivalence
 from fecompiler.tools.review.power import _model_gaps, _watts, run_power
 from fecompiler.tools.review.mapping import summarize
 from fecompiler.tools.review.structural_probe import run_structural_probe
-from fecompiler.tools.review.timing import _constraints, _read_corner
+from fecompiler.tools.review.timing import _constraints, _read_corner, run_timing
 
 
 @pytest.fixture(autouse=True)
@@ -149,6 +149,8 @@ def test_rtl_review_uses_design_scope_for_generic_rtl(tmp_path: Path, monkeypatc
     assert report["structural_probe"]["mode"] == "design_yosys_precheck"
     assert report["clockcross"]["status"] == "unavailable"
     assert "mapping" not in report
+    for name in ("mapping", "equivalence", "timing", "power"):
+        assert report["summary"][name]["status"] == "not_requested"
     assert all(issue["ownership"] == "design" for issue in report["issues"])
     assert report["summary"]["actionable_issues"] == len(report["issues"])
 
@@ -173,6 +175,58 @@ def test_qor_reports_recorded_review_and_changes_to_project_rtl(tmp_path, monkey
     assert scope["checks"]["clockcross"]["status"] == "unavailable"
     assert scope["checks"]["rtl_buddy_cdc"]["status"] == "skipped"
     assert scope["doctor_cmd"] == f"ecc-fe doctor --step review --project '{project}' --run-id probe"
+    assert scope["outcomes"] == {
+        "yosys_precheck": "passed", "clockcross": "unavailable", "rtl_buddy_cdc": "skipped",
+        "mapping": "not_requested", "equivalence": "not_requested",
+        "timing": "not_requested", "power": "not_requested",
+    }
+
+
+@pytest.mark.parametrize("name,status,extra,expected", [
+    ("yosys_precheck", "tool_limited", {}, "partial"),
+    ("yosys_precheck", "success", {"gate": "failed"}, "violations"),
+    ("clockcross", "completed", {"constraint_status": "checked"}, "passed"),
+    ("clockcross", "completed", {"constraint_status": "inferred"}, "passed"),
+    ("clockcross", "completed", {"constraint_status": "no_clocks"}, "passed"),
+    ("clockcross", "completed", {}, "unknown"),
+    ("clockcross", "completed", {"constraint_status": "needs_review"}, "partial"),
+    ("clockcross", "completed", {"blackbox_instances": 1}, "partial"),
+    ("clockcross", "completed", {"constraint_status": "incomplete"}, "partial"),
+    ("clockcross", "completed", {
+        "constraint_status": "checked",
+        "ignored_constraint_notes": [
+            "SDC: 2 command(s) not relevant to crossings were skipped (all_outputs, set_output_delay)"
+        ],
+    }, "passed"),
+    ("clockcross", "violations", {"blackbox_instances": 1}, "violations"),
+    ("clockcross", "completed", {"unwaived_errors": 1}, "violations"),
+    ("rtl_buddy_cdc", "disabled", {}, "not_requested"),
+    ("rtl_buddy_cdc", "partial", {"advisories": 1}, "partial"),
+    ("rtl_buddy_cdc", "violations", {}, "violations"),
+    ("mapping", "complete", {}, "passed"),
+    ("mapping", "partial", {}, "partial"),
+    ("mapping", "failed", {}, "failed"),
+    ("equivalence", "proven", {}, "passed"),
+    ("equivalence", "counterexample", {}, "violations"),
+    ("equivalence", "unknown", {}, "unknown"),
+    ("equivalence", "tool_error", {"missing_tool": "eqy"}, "unavailable"),
+    ("timing", "met", {}, "passed"),
+    ("timing", "violated", {}, "violations"),
+    ("timing", "timeout", {}, "timeout"),
+    ("timing", "not_run", {}, "skipped"),
+    ("power", "estimated", {}, "passed"),
+    ("power", "incomplete", {}, "partial"),
+    ("power", "tool_error", {}, "failed"),
+    ("power", "tool_error", {"missing_tool": "sta"}, "unavailable"),
+    ("power", "met", {}, "unknown"),
+    ("power", "new_status", {}, "unknown"),
+])
+def test_review_check_outcomes_preserve_native_status(name, status, extra, expected):
+    from fecompiler.analysis.review_checks import review_outcome
+
+    check = {"status": status, **extra}
+    assert review_outcome(name, check) == expected
+    assert check == {"status": status, **extra}
 
 
 def _hierarchical_stats(kind="LAT", area=2):
@@ -484,6 +538,28 @@ def test_power_requires_models_per_used_cell_not_library_defaults(tmp_path):
 def test_power_rejects_invalid_totals(row):
     with pytest.raises(ValueError):
         _watts(f"Power (Watts)\nTotal  {row}\n")
+
+
+def test_missing_analysis_executables_are_distinct_from_tool_failures(tmp_path, monkeypatch):
+    step = SimpleNamespace(report={"dir": tmp_path}, script={"dir": tmp_path})
+    (tmp_path / "cells.lib").write_text(
+        'cell(BUF) {cell_leakage_power: 1; internal_power() {rise_power(t) {values("1");}}}'
+    )
+    (tmp_path / "mapped.v").write_text("module demo; endmodule")
+    (tmp_path / "clk.sdc").write_text("create_clock -period 5 [get_ports clk]\n")
+    settings = {"directory": str(tmp_path), "review_power": True, "review_timing": True,
+                "review_sdc": "clk.sdc"}
+    mapping = {"status": "complete", "top": "demo", "netlist": tmp_path / "mapped.v",
+               "cells_by_type": {"BUF": 1}}
+    for module in ("equivalence", "timing", "power"):
+        monkeypatch.setattr(f"fecompiler.tools.review.{module}.tool_executable", lambda _: None)
+    proof = run_equivalence(step, {"top_module": "demo"}, mapping, tmp_path)
+    assert proof["status"] == "tool_error" and proof["missing_tool"] == "eqy"
+    for run in (run_timing, run_power):
+        result = run(settings, step, mapping, tmp_path)
+        assert result["status"] == "tool_error" and result["missing_tool"] == "sta"
+        invalid = run(dict(settings, review_sdc="missing.sdc"), step, mapping, tmp_path)
+        assert invalid["status"] == "tool_error" and "missing_tool" not in invalid
 
 
 def test_power_vcd_scope_and_annotation_are_independent_checks(tmp_path, monkeypatch):

@@ -144,6 +144,7 @@ def _analyze(workspace: dict, step: Any, mapping: dict, work: Path, result: dict
         return
     executable = tool_executable("sta")
     if not executable:
+        result["missing_tool"] = "sta"
         raise ValueError("OpenSTA executable sta not found on PATH")
     netlist = work / "timing.v"
     shutil.copyfile(mapping["netlist"], netlist)
