@@ -670,6 +670,45 @@ def test_run_step_interruption_clears_ongoing_state(tmp_path, monkeypatch):
     assert all(not path.exists() for path in stale_paths)
 
 
+def test_rerun_drops_previous_measurements_and_provenance_before_tool_start(tmp_path, monkeypatch):
+    engine, ws = _build_engine(tmp_path)
+    assert engine.run_step(FIRST_STEP) == StateEnum.Success
+    observed = {}
+
+    def interrupt(_step):
+        observed.update(json.loads(Path(ws["flow_path"]).read_text())["steps"][0])
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(engine, "_run_single_step", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        engine.run_step(FIRST_STEP, rerun=True)
+
+    assert observed["state"] == "Ongoing"
+    assert observed["runtime"] == "" and observed["peak memory (mb)"] == 0
+    assert "runtime_s" not in observed and "provenance" not in observed
+    stored = json.loads(Path(ws["flow_path"]).read_text())["steps"][0]
+    assert stored["state"] == "Incomplete" and "provenance" not in stored
+
+
+def test_stale_cleanup_failure_persists_invalidation_before_touching_reports(tmp_path, monkeypatch):
+    engine, ws = _build_engine(tmp_path)
+    assert engine.run_step(FIRST_STEP) == StateEnum.Success
+    source = Path(ws["origin_verilog"])
+    original = source.read_bytes()
+    source.write_bytes(original + b"// edit\n")
+
+    def fail_cleanup(_directory):
+        raise OSError("cannot clear old quality reports")
+
+    monkeypatch.setattr("fecompiler.engine.flow.clear_step_qor", fail_cleanup)
+    with pytest.raises(OSError, match="cannot clear"):
+        engine.refresh_stale_states()
+    source.write_bytes(original)
+    stored = json.loads(Path(ws["flow_path"]).read_text())["steps"][0]
+    assert stored["state"] == "Unstart" and stored["info"]["stale"] is True
+    assert "provenance" not in stored
+
+
 def test_run_step_interruption_after_qor_publication_clears_artifacts(
     tmp_path,
     monkeypatch,
@@ -849,14 +888,21 @@ def test_clear_stale_ongoing_states_marks_incomplete(tmp_path):
     stale_detail = Path(workspace_step.report["dir"]) / "frontend_detail.json"
     stale_qor.write_text('{"generation":"stale"}', encoding="utf-8")
     stale_detail.write_text('{"qor":{"generation":"stale"}}', encoding="utf-8")
-    engine.set_state(name=FIRST_STEP, tool=FIRST_TOOL, state=StateEnum.Ongoing)
+    engine.set_state(
+        name=FIRST_STEP, tool=FIRST_TOOL, state=StateEnum.Ongoing,
+        runtime="00:00:42", runtime_seconds=42.1, peak_memory=50.0,
+    )
+    engine.get_step(FIRST_STEP, FIRST_TOOL)["provenance"] = {"signature": "previous run"}
     engine.get_step(FIRST_STEP, FIRST_TOOL).setdefault("info", {})["runtime_operation"] = {
         "schema": 1,
     }
     engine.save()
 
     assert engine.clear_stale_ongoing_states() is True
-    assert engine.get_step(FIRST_STEP, FIRST_TOOL)["state"] == "Incomplete"
+    recovered = engine.get_step(FIRST_STEP, FIRST_TOOL)
+    assert recovered["state"] == "Incomplete"
+    assert recovered["runtime"] == "" and recovered["peak memory (mb)"] == 0
+    assert "runtime_s" not in recovered and "provenance" not in recovered
     assert "runtime_operation" not in engine.get_step(FIRST_STEP, FIRST_TOOL)["info"]
     assert not stale_qor.exists()
     assert not stale_detail.exists()

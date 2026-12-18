@@ -748,9 +748,6 @@ def _run_flow(args: argparse.Namespace) -> CliResult:
     failed_state = StateEnum.Incomplete
     prepare_refreshed = False
     selected_steps = engine.workspace_steps[start_index:end_index]
-    if from_step:
-        for workspace_step in selected_steps:
-            _remove_frontend_step_detail(workspace_step)
     for workspace_step in selected_steps:
         if not prepare_refreshed and workspace_step.name != input_preparation_step().name:
             prepare_refreshed = _refresh_prepare_if_stale(
@@ -865,8 +862,6 @@ def _run_step(args: argparse.Namespace) -> CliResult:
         [f"start frontend step {step}: {workspace['directory']}"],
         json_output=json_output,
     )
-    if args.rerun or force_rerun:
-        _remove_frontend_step_detail(workspace_step)
     state = engine.run_step(
         step,
         rerun=bool(args.rerun or force_rerun),

@@ -123,7 +123,10 @@ Linux 上如果主程序被强制终止，可先用 `ecc-fe status --run-id fast
 
 重新仿真时会清除上一轮的当前报告，保留 CPU 已归档的历史运行。CPU 和通用 RTL 都会核对 `sim_verilator/report/sim.rpt` 里的 `cases_sha256` 与本轮 `cases.json` 的文件摘要。仅有成功日志、用例字段 `ok` 为字符串或报告内容变化时，不能据此判定通过。旧版报告缺少摘要时可用 `ecc-fe run --run-id faster-sim --from sim` 重新生成。
 
-如果 `ecc-fe report failure --run-id faster-sim --json` 显示 `io_error`，先查看错误信息里的文件路径和系统错误码。例如 `Errno 28` 表示没有可用空间。排除原因后再执行 `--resume`。若连工作区状态也无法写入，保留终端报错，恢复磁盘空间后再检查运行状态。
+重跑时，ECC-FE 在清理旧报告之前先将要重跑的步骤及其下游标记为未完成。即使清理失败，
+也不能用上一次的成功结果通过默认交接。如果 `ecc-fe report failure --run-id faster-sim --json`
+显示 `io_error`，先查看错误信息里的文件路径和系统错误码。例如 `Errno 28` 表示没有可用空间。
+排除原因后再执行 `--resume`。若连工作区状态也无法写入，保留终端报错，恢复磁盘空间后再检查运行状态。
 
 已存在的 run 默认不会被覆盖；确认替换时显式使用 `--overwrite`。覆盖前 CLI 会
 验证目标确实是 ECC-FE run，并拒绝项目根目录、`runs/` 容器、内部模板及符号链接
