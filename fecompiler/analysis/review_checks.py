@@ -45,7 +45,9 @@ def review_outcome(name: str, check: dict) -> str:
         if check.get("unwaived_errors"):
             return "violations"
         constraints = check.get("constraint_status")
-        if constraints == "needs_review" or check.get("blackbox_instances") or check.get("ignored_constraints"):
+        # A skip note can describe unrelated SDC commands such as output delays.
+        # Use Review's assessment of clock coverage instead of counting notes.
+        if constraints in ("needs_review", "incomplete") or check.get("blackbox_instances"):
             return "partial"
         if constraints not in ("checked", "inferred", "no_clocks"):
             return "unknown"

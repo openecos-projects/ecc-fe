@@ -286,14 +286,19 @@ def _render_review_scope(scope: dict, target: TextIO) -> None:
             details.append(f"outcome={outcome}")
         if check.get("reason"):
             details.append(" ".join(str(check["reason"]).split()))
-        for field in ("gate", "constraint_status", "blackbox_instances", "ignored_constraints",
-                      "unwaived_errors", "advisories", "missing_tool"):
+        for field in (
+            "gate", "constraint_status", "blackbox_instances", "unwaived_errors", "advisories", "missing_tool",
+        ):
             if check.get(field) and check[field] != "unavailable":
                 details.append(f"{field}={check[field]}")
         for field in ("area", "total_w"):
             if check.get(field) is not None:
                 details.append(f"{field}={check[field]}")
         print(f"      {label}: {'  '.join(details)}", file=target)
+        notes = check.get("ignored_constraint_notes")
+        if isinstance(notes, list):
+            for note in notes:
+                print("        " + " ".join(str(note).split()), file=target)
     if scope.get("doctor_cmd"):
         print(f"    doctor_cmd: {scope['doctor_cmd']}", file=target)
 

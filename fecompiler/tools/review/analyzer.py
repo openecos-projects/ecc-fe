@@ -211,7 +211,7 @@ def finalize_review_report(
             "status": crossing["status"],
             "constraint_status": constraints.get("status", "unavailable"),
             "blackbox_instances": len(limits.get("blackbox_instances", [])),
-            "ignored_constraints": len(limits.get("ignored_constraint_notes", [])),
+            "ignored_constraint_notes": limits.get("ignored_constraint_notes", []),
             "reason": crossing.get("reason", ""),
             "unwaived_errors": sum(
                 issue["origin"] == "clockcross" and issue["severity"] == "error"

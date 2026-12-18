@@ -992,9 +992,11 @@ Review summary status and native `checks` from `review.rpt`. The parallel
 `not_requested`, `skipped`, `unavailable`, `timeout`, `failed` or `unknown`.
 Only a recorded opt-out yields `not_requested`. Missing evidence, including
 absent optional keys in legacy summaries, yields `unknown`. An unavailable tool
-adds a targeted `doctor_cmd`. A completed ClockCross run with black boxes,
-ignored constraints or constraints requiring review yields `partial` unless
-violations take precedence. A successful estimate applies only to the recorded
+adds a targeted `doctor_cmd`. A completed ClockCross run yields `partial` for
+black boxes or a `constraint_status` of `needs_review` or `incomplete` unless
+violations take precedence. Skipped SDC commands appear in
+`ignored_constraint_notes` and may be unrelated to crossings.
+A successful estimate applies only to the recorded
 scope. Inspect native reasons, advisory findings, waivers and `freshness`
 separately. These outcomes do not change scores, exit codes or handoff policy.
 

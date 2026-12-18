@@ -191,7 +191,13 @@ def test_qor_reports_recorded_review_and_changes_to_project_rtl(tmp_path, monkey
     ("clockcross", "completed", {}, "unknown"),
     ("clockcross", "completed", {"constraint_status": "needs_review"}, "partial"),
     ("clockcross", "completed", {"blackbox_instances": 1}, "partial"),
-    ("clockcross", "completed", {"ignored_constraints": 1}, "partial"),
+    ("clockcross", "completed", {"constraint_status": "incomplete"}, "partial"),
+    ("clockcross", "completed", {
+        "constraint_status": "checked",
+        "ignored_constraint_notes": [
+            "SDC: 2 command(s) not relevant to crossings were skipped (all_outputs, set_output_delay)"
+        ],
+    }, "passed"),
     ("clockcross", "violations", {"blackbox_instances": 1}, "violations"),
     ("clockcross", "completed", {"unwaived_errors": 1}, "violations"),
     ("rtl_buddy_cdc", "disabled", {}, "not_requested"),

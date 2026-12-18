@@ -1558,7 +1558,7 @@ OpenSTA 时序与功耗。JSON 中 `checks` 保留每项的原始状态和原因
 | --- | --- |
 | `passed` | 该项在本次范围内成功。功耗的 `estimated` 表示得到了估算值，仍需自行对照功耗预算。 |
 | `violations` | 工具报告违规或反例。需结合豁免和检查性质判断影响，rtl-buddy-cdc 仍只提供建议。 |
-| `partial` | 分析范围受限。例如 ClockCross 已完成，但存在黑盒、忽略的约束或待复核的时钟约束。 |
+| `partial` | 分析范围受限。例如 ClockCross 已完成，但存在黑盒或时钟约束需要复核。 |
 | `not_requested` | 本次明确未启用。 |
 | `skipped` | 已跳过。例如启用了时序分析却缺少 `review.sdc`。 |
 | `unavailable` | 工具不可用，可按 `doctor_cmd` 检查环境。 |
@@ -1566,7 +1566,10 @@ OpenSTA 时序与功耗。JSON 中 `checks` 保留每项的原始状态和原因
 | `unknown` | 缺少记录、无法识别状态或等价性证明无结论。旧报告缺项时不会用当前配置推断当时的设置。 |
 
 例如 `OpenSTA timing: violated  outcome=violations` 表示已有时序违规证据。
-`not_run  outcome=skipped` 则需要先补齐分析条件。评分、命令退出码和交接要求保持原样。
+`not_run  outcome=skipped` 则需要先补齐分析条件。ClockCross 会在
+`checks.clockcross.ignored_constraint_notes` 中记录跳过的命令，例如与跨域分析无关的
+`set_output_delay`。判断覆盖范围时看 `constraint_status` 和黑盒信息。
+评分、命令退出码和交接要求保持原样。
 
 每个步骤有三个互相独立的结论：
 

@@ -670,7 +670,10 @@ def test_qor_failed_review_keeps_native_results_and_explains_missing_sta(monkeyp
     summary = {
         "status": "needs_attention",
         "yosys_precheck": {"status": "success"},
-        "clockcross": {"status": "completed", "constraint_status": "checked"},
+        "clockcross": {
+            "status": "completed", "constraint_status": "checked",
+            "ignored_constraint_notes": ["SDC: unrelated output delays were skipped"],
+        },
         "rtl_buddy_cdc": {"status": "disabled"},
         "mapping": {"status": "complete", "area": 3.5},
         "equivalence": {"status": "proven"},
@@ -687,6 +690,8 @@ def test_qor_failed_review_keeps_native_results_and_explains_missing_sta(monkeyp
     assert scope["outcomes"]["equivalence"] == "passed"
     text = capsys.readouterr().out
     assert "area=3.5" in text and "sta missing" in text and "missing constraint" in text
+    assert "SDC: unrelated output delays were skipped" in text
+    assert scope["outcomes"]["clockcross"] == "passed"
     assert "outcome=unavailable" in text and scope["doctor_cmd"] in text
 
 
