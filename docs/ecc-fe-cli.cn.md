@@ -1187,6 +1187,17 @@ uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py
 都会返回非零。故障注入用例只有在确认预期差异和交接阻断后才算验收通过。
 可在同一工具环境复制 `replay_command`，用新目录重跑失败套件。
 
+需要检查跨时钟协议时，使用同一入口显式选择 `--suite cdc`。在默认仿真环境之外，
+还需要 Clockcross、rtl-buddy-cdc、Yosys、SBY、yosys-smtbmc 和 Bitwuzla。
+
+```bash
+uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py --suite cdc
+```
+
+这组验收运行[双时钟协议回归](#双时钟协议回归)及严格交接回归。汇总列出 7 个协议仿真报告、
+12 项形式任务状态、正常桥和仲裁器的交接清单。重复接收、同时授权两路和验证深度不足
+都必须被交接门禁拦住。默认三类套件的工具要求保持不变。
+
 这里的全量指每个样例声明的全部适用用例。对只有 RTL 的新项目，自动激励可检查是否能运行
 以及输入响应。功能是否符合规格仍需要独立的预期。工艺库相关的面积、时序和功耗估算以及后端实现另行验收。
 
