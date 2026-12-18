@@ -49,6 +49,28 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
+def test_handoff_records_host_tools_only_for_verilator_simulation(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERILATOR_ROOT", str(tmp_path))
+    _write(tmp_path / "include/verilated.mk", "  CXX := host-cxx # compiler\nLINK = other-linker\n")
+    monkeypatch.setenv("MAKE", "host-make")
+    monkeypatch.delenv("MAKEFLAGS", raising=False)
+    monkeypatch.setattr(handoff_handler, "tool_executable", lambda name: str(tmp_path / name))
+    monkeypatch.setattr(handoff_handler.shutil, "which", lambda name: str(tmp_path / name))
+    steps = [{"step": "lint"}]
+    assert "build_tools" not in handoff_handler._tools(steps, {}, {})["verilator"]
+
+    steps.append({"step": "sim"})
+    tools = handoff_handler._tools(steps, {}, {})
+    assert tools["verilator"]["build_tools"] == {
+        key: {"path": str(tmp_path / f"host-{key}"), "version": "tool 1.0"} for key in ("cxx", "make")
+    }
+    config = {"testbench_suite:tools": ["iverilog", "vvp"]}
+    flow = {"steps": [{"name": "sim", "provenance": {"configuration": config}}]}
+    tools = handoff_handler._tools(steps, {}, flow)
+    assert "iverilog" in tools and "vvp" in tools
+    assert "build_tools" not in tools["verilator"]
+
+
 @pytest.fixture
 def rtl(tmp_path) -> Path:
     root = tmp_path / "src" / "rtl"

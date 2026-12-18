@@ -193,6 +193,52 @@ def test_tool_replacement_with_same_size_and_mtime_is_stale(tmp_path, monkeypatc
     assert identity() != before
 
 
+@pytest.mark.parametrize(("name", "payload"), [
+    ("verilator", "verilator_bin"), ("iverilog", "iverilog"), ("iverilog", "ivl"),
+    ("iverilog", "ivlpp"), ("vvp", "vvp"), ("eqy", "eqy"), ("sby", "sby"),
+])
+def test_suite_launcher_tracks_its_libexec_program(tmp_path, monkeypatch, name, payload):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    monkeypatch.setenv("PATH", str(bindir))
+    monkeypatch.delenv("VERILATOR_BIN", raising=False)
+    for program in (name, "verilator_bin"):
+        (bindir / program).write_text("#!/bin/sh\n")
+        (bindir / program).chmod(0o755)
+    target = tmp_path / "libexec" / payload
+    target.parent.mkdir()
+
+    def identity():
+        return tool_identity.executable_identity(name, str(bindir / name))
+
+    absent = identity()
+    target.write_bytes(b"old")
+    before = identity()
+    assert before != absent
+    stat = target.stat()
+    target.write_bytes(b"new")
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert identity() != before
+    target.unlink()
+    assert identity() == absent
+
+
+def test_verilator_bin_override_tracks_only_the_selected_suite(tmp_path, monkeypatch):
+    for root in (tmp_path / "first", tmp_path / "second"):
+        (root / "bin").mkdir(parents=True)
+        (root / "libexec").mkdir()
+        (root / "libexec/verilator_bin").write_text("payload")
+        (root / "bin/verilator_bin").touch(mode=0o755)
+    launcher = tmp_path / "first/bin/verilator"
+    launcher.touch(mode=0o755)
+    monkeypatch.setenv("VERILATOR_BIN", str(tmp_path / "second/bin/verilator_bin"))
+    before = tool_identity.executable_identity("verilator", str(launcher))
+    (tmp_path / "first/libexec/verilator_bin").write_text("not selected")
+    assert tool_identity.executable_identity("verilator", str(launcher)) == before
+    (tmp_path / "second/libexec/verilator_bin").write_text("replacement")
+    assert tool_identity.executable_identity("verilator", str(launcher)) != before
+
+
 def test_unreadable_tool_preserves_timestamp_as_fallback(tmp_path, monkeypatch):
     tool = tmp_path / "tool"
     tool.write_text("payload")

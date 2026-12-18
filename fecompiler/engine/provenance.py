@@ -284,10 +284,15 @@ def _tool_identity(step_name: str, tool: str, configuration: dict[str, Any]) -> 
             *_COMMON_STEP_SOURCE_FILES,
         )
     ]
-    executables = {
-        name: executable_identity(name, tool_executable(name), mapping=bool(configuration.get("review_liberty")))
-        for name in (definition.executables_for(configuration) if definition else ())
-    }
+    executables = {}
+    for name in definition.executables_for(configuration) if definition else ():
+        selected = tool_executable(name)
+        if step_name == "sim" and name == "verilator":
+            from fecompiler.tools.verilator.build_tools import build_identity
+
+            executables[name] = build_identity(selected)
+        else:
+            executables[name] = executable_identity(name, selected, mapping=bool(configuration.get("review_liberty")))
     return {
         "runner": tool,
         "runtime_root": str(root),

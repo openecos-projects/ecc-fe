@@ -205,7 +205,7 @@ Top-level fields:
 | `excluded` | object | What was left out and why; `soc_harness` for a CPU project. |
 | `standalone_check` | object | `status` (`pass`, `fail`, `skipped`), and `tool`, `errors`, `log`, `defines` or `reason`. |
 | `flow` | object | See below. |
-| `tools` | object | Per tool used by the flow: `path` and `version`. |
+| `tools` | object | Each tool used by the flow has a `path` and `version`. When simulation uses Verilator, `tools.verilator.build_tools` can also record `cxx` and `make`, each with its own `path` and `version`. |
 | `conventions` | object | `frontend_defines` (`["SYNTHESIS"]`) and `default_timescale` (`1ns/1ps`): what the frontend added when it compiled the design. |
 
 `design`:

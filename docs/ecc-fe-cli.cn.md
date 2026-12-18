@@ -1487,6 +1487,10 @@ eval "$(ecc-fe resource env --shell zsh)"
 
 通常不需要执行这一步，因为 `ecc-fe` 启动时会自动读取资源清单。
 
+受管工具以清单的 `path` 为安装目录。搬迁后，若清单仍记录着旧目录中的可执行文件，
+ECC-FE 会在当前安装目录内重新查找。空安装路径按资源缺失处理。手动登记为
+`managed = false` 的工具仍可引用安装目录外的命令。
+
 Slang 按 `ECOS_SLANG`、`SLANG` 的顺序读取非空设置，Verilator 按 `ECOS_VERILATOR`、
 `VERILATOR` 的顺序读取。显式路径不可执行时，`doctor` 会指出需要修正或取消的变量。
 未指定时，优先使用已启用且完整的独立安装，再找受管工具套件附带的副本，最后搜索
@@ -1507,8 +1511,21 @@ Yosys 依次使用 `YOSYS`、`ECOS_YOSYS`、`ECOS_OSS_CAD_BIN` 指定的命令�
 内容相同就能继续复用。替换工具内容即使保留大小和修改时间，仍会让对应步骤及下游
 结果过期。工具只能执行、无法读取时，仍用大小和修改时间判断。对于常见安装布局，还会核对
 `verilator_bin`、Yosys 的 `libexec/yosys`、Slang 插件及映射时使用的 ABC 文件。
+OSS CAD Suite 的 `bin/` 中有些文件是启动脚本。选用这些工具时，还会跟踪
+Verilator、Icarus Verilog、EQY 和 SymbiYosys 对应的 `libexec/` 程序。
 自定义启动脚本间接调用的其他程序和系统动态库不一定在跟踪范围内。
 升级后首次检查旧工程时，旧记录缺少工具摘要，按提示用 `--resume` 重跑。
+
+Verilator 仿真还会核对 `include/verilated.mk`、Make 和构建文件中可识别的
+C++ 编译器、链接器与归档工具。仿真步骤和本地编译产物共用这份工具记录。
+只换编译器时，`status` 会标记 `sim` 过期，`--resume` 会重新编译仿真程序。
+纯静态检查和只用 Icarus Verilog 的仿真不依赖这些宿主机构建工具。
+
+用 `ecc-fe doctor --step sim` 核对编译器和 Make 路径。ECC-FE 读取
+`VERILATOR_ROOT` 或安装目录下的构建文件，识别简单的字面赋值，以及 `MAKE`
+和 `MAKEFLAGS` 中的工具选择。只设置环境变量 `CXX` 通常无法覆盖构建文件中的
+`CXX = g++`。检查时不会执行 Make 解析动态表达式，复杂脚本或多层包装命令
+请结合编译日志核对。交接清单的 `tools.verilator.build_tools` 记录所选编译器和 Make。
 
 想用自己装的工具而不是受管版本时，设置对应的环境变量即可，例如
 `ECOS_VERILATOR=/opt/verilator/bin/verilator`。同一个工具的几个变量是成组处理的：

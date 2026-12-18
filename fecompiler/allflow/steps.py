@@ -237,6 +237,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/verilator/regression.py",
             "tools/verilator/parallel.py",
             "tools/verilator/build_stamp.py",
+            "tools/verilator/build_tools.py",
             "tools/verilator/program_build.py",
             "tools/verilator/testbench.py",
             "tools/verilator/stimulus.py",

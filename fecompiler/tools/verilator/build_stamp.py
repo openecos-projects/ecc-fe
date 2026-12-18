@@ -19,14 +19,14 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from fecompiler.tools.common.tool_identity import executable_identity
+from fecompiler.tools.verilator.build_tools import build_identity
 
 # Earlier stamps could reuse objects after a change in header or library lookup.
 _SCHEMA_VERSION = 4
 
 
 def _tool(command: Sequence[str]) -> dict:
-    return executable_identity("verilator", shutil.which(str(command[0])))
+    return build_identity(shutil.which(str(command[0])))
 
 
 def stamp_path(program: Path) -> Path:
@@ -62,7 +62,7 @@ def build_status(program: Path, command: Sequence[str], inputs: Iterable[str]) -
     if recorded.get("command") != [str(item) for item in command]:
         return BuildStatus("the build command changed")
     if recorded.get("tool") != _tool(command):
-        return BuildStatus("the Verilator installation changed")
+        return BuildStatus("the Verilator build tools changed")
     if not _matches_program(program, recorded):
         return BuildStatus("the simulation binary changed")
     files = recorded.get("files")

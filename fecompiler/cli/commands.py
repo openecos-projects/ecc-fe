@@ -82,6 +82,7 @@ from fecompiler.tools.common.sv_module import macro_names, module_definitions
 from fecompiler.tools.common.tool_config import config_list, resolve_config_path, resolve_liberty
 from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite, suite_tools
 from fecompiler.tools.slang.discovery import DiscoveryError, discover_rtl
+from fecompiler.tools.verilator.build_tools import build_commands
 from fecompiler.tools.verilator.program_build import compiler_name
 from fecompiler.cli.workspace_access import (
     load_existing_workspace,
@@ -1427,8 +1428,13 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         relevant += (("eqy", "EQY", ("eqy",), True),)
         if not any(check[0] == "make" for check in relevant):
             relevant += (("make", "Make", ("make",), True),)
+    host = {}
+    if any(item[0] == "cxx" for item in relevant):
+        host = build_commands(tool_executable("verilator"))
     for check_id, label, candidates, required in relevant:
-        if check_id == "yosys":
+        if check_id in host:
+            candidates = (host[check_id],)
+        elif check_id == "yosys":
             required = required or bool(library or equivalence or timing or power or gate)
             candidates = (tool_executable("yosys") or "",)
         elif check_id == "riscv":
@@ -1458,6 +1464,8 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                 missing_tools.append(os.getenv("HEXDUMP_BIN") or "hexdump")
         usable = path if not version_error and not missing_tools else None
         remediation_cmd, remediation = _doctor_remediation(check_id, usable)
+        if not usable and check_id in host and host[check_id] not in ("c++", "make"):
+            remediation = f"Check the Verilator build command {host[check_id]!r} and its PATH."
         variable = tool_variable(check_id)
         if check_id == "riscv" and os.getenv("RISCV_PREFIX"):
             variable = "RISCV_PREFIX"
@@ -2442,7 +2450,7 @@ def _doctor_requirements(
         # Resolve tool overrides only after filtering by design and step.
         "slang": ("slang", "Slang", (), True),
         "verilator": ("verilator", "Verilator", (), True),
-        "cxx": ("cxx", "Host C++ compiler", ("c++", "g++", "clang++"), True),
+        "cxx": ("cxx", "Host C++ compiler", (), True),
         "make": ("make", "Make", ("make",), True),
         "riscv": ("riscv", "RISC-V GCC", (), True),
         "yosys": ("yosys", "Yosys", ("yosys",), False),

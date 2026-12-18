@@ -481,6 +481,9 @@ def test_doctor_uses_actionable_tool_specific_remediation(
     monkeypatch, tmp_path, capsys
 ) -> None:
     _isolate_xdg(monkeypatch, tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for key in ("VERILATOR", "ECOS_VERILATOR", "VERILATOR_ROOT", "MAKEFLAGS"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(cli_commands, "_find_executable", lambda candidates: None)
 
     assert cli_main.run(["doctor", "--json"]) == 1
