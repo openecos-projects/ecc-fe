@@ -72,6 +72,72 @@ def test_up_to_date_results_are_not_stale(workspace_dir, capsys) -> None:
     assert all("stale" not in record for record in records[1:])
 
 
+@pytest.mark.parametrize("damage", [
+    "step", "tool", "schema_version", "input_fingerprint", "config_fingerprint",
+    "tool_fingerprint", "configuration", "upstream", "resources", "tools",
+    "difftest_inputs", "no_input", "missing_all", "stale", "io_error",
+    "runtime_operation", "bad_info",
+])
+def test_resume_does_not_reuse_inconsistent_success(workspace_dir, capsys, damage):
+    _mark_succeeded(workspace_dir, 5)
+    path = _flow_path(workspace_dir)
+    flow = json.loads(path.read_text())
+    step = flow["steps"][3]
+    proof = step["provenance"]
+    if damage == "missing_all":
+        for entry in flow["steps"]:
+            del entry["provenance"]
+    elif damage == "no_input":
+        del proof["input_fingerprint"]
+    elif damage == "upstream":
+        proof["inputs"]["upstream"]["signature"] = "f" * 64
+    elif damage == "schema_version":
+        proof[damage] = True  # compares equal to 1 in Python, but is not a version
+    elif damage in ("stale", "io_error", "runtime_operation"):
+        step["info"][damage] = True
+    elif damage == "bad_info":
+        step["info"] = ["broken"]
+    else:
+        proof[damage] = "f" * 64 if damage.endswith("fingerprint") else "changed"
+    path.write_text(json.dumps(flow))
+    before = path.read_bytes()
+    first = 0 if damage == "missing_all" else 3
+    code, records = _status(capsys, workspace_dir)
+    assert code == 0
+    assert records[0].get("stale_steps") == [s["name"] for s in flow["steps"][first:]]
+    assert path.read_bytes() == before
+    engine = EngineFlow(load_workspace(str(workspace_dir)))
+    assert engine.refresh_stale_states()
+    saved = json.loads(path.read_text())["steps"]
+    assert saved[:first] == flow["steps"][:first]
+    assert all(s["state"] == "Unstart" and "provenance" not in s for s in saved[first:])
+
+
+def test_handoff_rejects_changed_input_hash_even_if_signature_matches(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    project = tmp_path / "project"
+    rtl = tmp_path / "top.v"
+    rtl.write_text("module top(input clk); endmodule\n")
+    assert cli_main.run(["init", str(project), "--kind", "rtl", "--top", "top",
+                         "--clock", "clk", "--rtl", str(rtl), "--json"]) == 0
+    args = ["--project", str(project), "--json"]
+    assert cli_main.run(["run", "--to", "prepare", *args]) == 0
+    directory = project / "runs/default"
+    _mark_succeeded(directory, 4)
+    handoff = ["handoff", "--no-check", *args]
+    assert cli_main.run(handoff) == 0
+    capsys.readouterr()
+    path = _flow_path(directory)
+    flow = json.loads(path.read_text())
+    flow["steps"][-1]["provenance"]["input_fingerprint"] = "f" * 64
+    path.write_text(json.dumps(flow))
+    assert cli_main.run(handoff) == 1
+    record, = json.loads(capsys.readouterr().out)["records"]
+    assert record["error"] == "handoff_not_ready"
+    assert record["blockers"][0]["step"] == "lint"
+    assert not (project / "handoff/default/handoff.json").exists()
+
+
 @pytest.mark.parametrize(("selector", "blocked", "restart"), [
     (["--only", "lint", "--force"], "lint_verilator/analysis/qor_metrics.json", "lint"),
     (["--only", "lint", "--force"], "lint_verilator/report/frontend_detail.json", "lint"),

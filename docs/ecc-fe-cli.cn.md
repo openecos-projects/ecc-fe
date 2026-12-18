@@ -87,6 +87,11 @@ ecc-fe run --resume
 和目录是否存在来检查。CPU 和 SoC 分别提供清单时，还会跟踪合并搜索路径中找到的
 头文件和库文件。CPU 交接仍单独核对 CPU 的依赖。
 
+运行记录保存在工作区的 `home/flow.json`。除了总签名，ECC-FE 还会核对每一步保存的输入、
+配置、工具、上游结果和各自的指纹。即使步骤标成 `Success`，这些内容彼此矛盾或仍带有失败、
+运行中或过期标记时，也不能复用或通过默认交接。旧工程缺少全部步骤的来源记录时，
+`status` 仍可只读查看，第一次 `run --resume` 会从 `prepare` 开始重新生成记录。
+
 `ecc-fe run` 在开始处理每一步时输出 `started`，随后检查旧结果能否复用。
 复用时结束行显示 `reused`。`--jsonl` 和 `--plain` 将进度作为 `kind=progress` 记录
 逐行写到 stdout。复用的步骤会在 `step_finished` 进度和最终 `kind=step` 记录中
