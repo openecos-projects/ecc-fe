@@ -81,8 +81,11 @@ ecc-fe status      # 结果已过期的步骤会带 stale=True 和原因，并�
 ecc-fe run --resume
 ```
 
-`status` 只是提示，不会改动 run；真正的重跑发生在下一次 `run`，它会从第一个过期的步骤
-开始重跑。新建的 run 读到的也总是当前的文件。
+`status` 只读运行记录。下一次 `run --resume` 会从第一个过期的步骤开始重跑。
+例如嵌套清单使用 `+incdir+$HDL_SEARCH` 时，如果环境变量指向了另一个目录，
+即使清单的文本没有改变，`prepare` 也要重新整理输入。`-y` 库目录同样按实际路径
+和目录是否存在来检查。CPU 和 SoC 分别提供清单时，还会跟踪合并搜索路径中找到的
+头文件和库文件。CPU 交接仍单独核对 CPU 的依赖。
 
 `ecc-fe run` 在开始处理每一步时输出 `started`，随后检查旧结果能否复用。
 复用时结束行显示 `reused`。`--jsonl` 和 `--plain` 将进度作为 `kind=progress` 记录
