@@ -195,7 +195,10 @@ def constraint_coverage(report: dict, conservative: dict, clocks: ClockDeclarati
             or "create_clock without" in note or "create_generated_clock without" in note
         )
     ]
-    if clocks is None:
+    if "<none>" in report.get("domains", {}):
+        notes.append("Clockcross reports storage without a resolved clock. Check clock pins and constant drivers.")
+        status = "needs_review"
+    elif clocks is None:
         status = "inferred" if active else "no_clocks"
     elif notes or extra or undeclared or not clocks.complete:
         status = "needs_review"

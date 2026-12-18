@@ -1510,6 +1510,53 @@ def test_gates_driving_async_reset_pins(kind, ports, warnings):
     assert len(_reset_logic_issues(module)) == warnings
 
 
+def _clockcross_paths(*domains, crossing=False):
+    return {
+        "domains": {name: {"derived_clocks": []} for name in domains},
+        "reset_domains": {}, "reset_crossings": [],
+        "stats": {"storage_bits": len(domains), "crossings": int(crossing), "reset_crossings": 0},
+        "crossings": [{
+            "from_domain": domains[0], "to_domain": domains[1], "from": "src", "to": "q",
+            "bits": 1, "status": "violation", "detail": "CDC-UNSYNC",
+        }] if crossing else [],
+    }
+
+
+@pytest.mark.parametrize("bad", [
+    {"domains": None}, {"domains": {"A": None}}, {"domains": {"A": {"derived_clocks": [[]]}}},
+    {"reset_domains": []}, {"reset_crossings": None}, {"crossings": None},
+    {"stats": {"storage_bits": 1, "crossings": 0, "reset_crossings": 0}},
+    {"stats": {"storage_bits": 0, "crossings": 1, "reset_crossings": 0}},
+    {"stats": {"storage_bits": 0, "crossings": 0, "reset_crossings": 1}},
+    {"stats": {"storage_bits": 0, "crossings": False, "reset_crossings": 0}},
+    {"summary": {"error": False, "warning": 0, "info": 0}},
+    _clockcross_paths("A", "B", crossing=True),
+])
+def test_clockcross_cannot_pass_with_partial_or_contradictory_evidence(bad):
+    from fecompiler.tools.review.crossings import _valid_report
+
+    clean = {
+        "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": True,
+        "summary": {"error": 0, "warning": 0, "info": 0}, "notes": [], "findings": [],
+        **_clockcross_paths(),
+    }
+    assert _valid_report(clean, 0, "top")
+    assert not _valid_report({**clean, **bad}, 0, "top")
+    for field in ("domains", "crossings", "reset_domains", "reset_crossings"):
+        assert not _valid_report({k: v for k, v in clean.items() if k != field}, 0, "top")
+
+
+def test_missing_clock_on_storage_is_not_a_combinational_design():
+    from fecompiler.tools.review.clock_constraints import constraint_coverage
+
+    data = {"notes": [], **_clockcross_paths()}
+    assert constraint_coverage(data, {}, None)["status"] == "no_clocks"
+    for names in (("<none>",), ("A", "<none>")):
+        coverage = constraint_coverage({"notes": [], **_clockcross_paths(*names)}, {}, None)
+        assert coverage["status"] == "needs_review"
+        assert "storage" in coverage["clock_warnings"][0]
+
+
 def test_crossing_report_gate_waiver_and_failed_retries(tmp_path, monkeypatch):
     from fecompiler.tools.common.process import ToolResult
     from fecompiler.tools.review import crossings
@@ -1541,7 +1588,8 @@ def test_crossing_report_gate_waiver_and_failed_retries(tmp_path, monkeypatch):
         assert not output.exists()
         output.write_text(json.dumps({
             "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": False,
-            "summary": {"error": 1, "warning": 0, "info": 0}, "stats": {}, "notes": [],
+            "summary": {"error": 1, "warning": 0, "info": 0}, "notes": [],
+            **_clockcross_paths("clk_a", "clk_b", crossing=True),
             "findings": [{
                 "rule": "CDC-UNSYNC", "message": "Direct crossing", "severity": "error",
                 "from": "src", "to": "q", "from_location": f"{rtl}:3", "to_location": f"{rtl}:4",
@@ -1584,7 +1632,8 @@ def test_crossing_report_gate_waiver_and_failed_retries(tmp_path, monkeypatch):
         output = Path(args[0][args[0].index("--output") + 1])
         output.write_text(json.dumps({
             "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": True,
-            "summary": {"error": 0, "warning": 0, "info": 0}, "stats": {}, "notes": [],
+            "summary": {"error": 0, "warning": 0, "info": 0}, "notes": [],
+            **_clockcross_paths(),
             "findings": [],
         }))
         return ToolResult(0, "")
@@ -1642,8 +1691,8 @@ def test_review_checks_implicit_sdc_relations_and_keeps_explicit_errors(tmp_path
         error = any(groups in path.read_text() for path in paths)
         output.write_text(json.dumps({
             "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": not error,
-            "domains": {"B": {}, "A": {}}, "stats": {"crossings": int(error)}, "notes": [],
-            "crossings": [{"from_domain": "A", "to_domain": "B"}] if error else [],
+            **_clockcross_paths("A", "B", crossing=error),
+            "notes": [],
             "summary": {"error": int(error), "warning": 0, "info": 0},
             "findings": [{
                 "rule": "CDC-UNSYNC", "message": "Direct crossing", "severity": "error",

@@ -853,6 +853,10 @@ ecc-fe run --run-id crossings --to review
 - `unavailable` 或 `skipped` 表示缺少工具、Yosys 未成功或顶层参数覆盖超出整数范围。
   这时仍可查看其他检查的结果。安装工具后可执行 `ecc-fe run --run-id crossings --only review --force`。
 - `failed` 或 `timeout` 表示执行失败、报告异常或超时，review 会停止。
+  Clockcross 报告必须提供时钟域、复位域和两类路径列表，且路径数量与统计值一致。
+  组合电路可以返回空表，缺少字段时不能确认检查覆盖范围。
+  如果存在存储位却没有任何域记录，Review 会拒绝该报告。如果工具明确报告
+  `<none>` 域，检查结果标为 `needs_review`，请核对时钟引脚与常量驱动。
 
 例如，寄存器直接采样另一个异步时钟域的信号时，查 `CDC-UNSYNC`。
 两个寄存器共用时钟但发送端能够独立异步复位时，查 `RDC-CROSS`。
@@ -944,7 +948,8 @@ ecc-fe run --run-id dual --to review --set review.sdc=clocks.sdc
 uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py --suite crossings
 ```
 
-该套件跑 44 个 CDC/RDC 用例，包括跨域违例、复位旁路、黑盒和跳过的时钟约束。
+该套件跑 48 个 CDC/RDC 用例，包括跨域违例、外部输入时钟、时钟重名、
+复位极性转换与旁路、黑盒和跳过的时钟约束。
 汇总中的 `review_reports` 指向每个用例的结构化报告。CI 显式运行此套件。
 本地默认的组合、时序和 CPU 验收仍沿用原有的工具要求。
 

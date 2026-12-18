@@ -248,13 +248,41 @@ def _run_clockcross(
     except UnicodeDecodeError:
         return dict(check, reason="Clockcross report is not UTF-8"), {}
     if not _valid_report(report, result.returncode, top):
-        return dict(check, reason="Missing, invalid or inconsistent clockcross report"), {}
+        return dict(check, reason=(
+            "Missing, invalid or inconsistent clockcross report. Check the top, domains, "
+            "CDC/RDC path counts and findings in " + output.name
+        )), {}
     check.update(
         status="violations" if result.returncode else "completed",
         report=str(output), version=report["version"], top=report["top"],
         summary=report["summary"], stats=report["stats"], notes=report["notes"],
     )
     return check, report
+
+
+def _valid_domains(domains: Any, field: str) -> bool:
+    return isinstance(domains, dict) and all(
+        name and isinstance(info, dict) and isinstance(info.get(field), list)
+        and all(isinstance(net, str) and net for net in info[field])
+        for name, info in domains.items()
+    )
+
+
+def _valid_paths(rows: Any, count: Any, rules: set[str]) -> bool:
+    if not isinstance(rows, list) or type(count) is not int or len(rows) != count:
+        return False
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("bits")) is not int or row["bits"] < 1:
+            return False
+        if not all(isinstance(row.get(key), str) and row[key] for key in (
+            "from", "to", "from_domain", "to_domain", "status",
+        )):
+            return False
+        if row["status"] == "violation" and (
+            not isinstance(row.get("detail"), str) or row["detail"] not in rules
+        ):
+            return False
+    return True
 
 
 def _valid_report(data: dict, code: int, top: str | None) -> bool:
@@ -264,13 +292,13 @@ def _valid_report(data: dict, code: int, top: str | None) -> bool:
         and isinstance(data.get("top"), str) and (not top or data["top"] == top)
         and isinstance(data.get("stats"), dict) and isinstance(data.get("notes"), list)
         and isinstance(data.get("summary"), dict) and isinstance(findings, list)
-        and isinstance(data.get("domains", {}), dict) and isinstance(data.get("crossings", []), list)
-        and all(
-            isinstance(row, dict) and isinstance(row.get("from_domain"), str)
-            and isinstance(row.get("to_domain"), str) for row in data.get("crossings", [])
-        )
+        and _valid_domains(data.get("domains"), "derived_clocks")
+        and _valid_domains(data.get("reset_domains"), "clocks")
         and data.get("passed") is (code == 0)
     ):
+        return False
+    storage = data["stats"].get("storage_bits")
+    if type(storage) is not int or storage < 0 or (storage and not data["domains"]):
         return False
     levels = ("error", "warning", "info")
     counts: Counter[str] = Counter()
@@ -282,8 +310,15 @@ def _valid_report(data: dict, code: int, top: str | None) -> bool:
         )):
             return False
         counts[item["severity"]] += 1
+    # Empty sections are normal on combinational designs. Missing sections
+    # cannot establish that there were no paths, even on a zero exit code.
+    rules = {item["rule"] for item in findings}
     return bool(counts["error"]) == bool(code) and all(
-        data["summary"].get(level) == counts[level] for level in levels
+        type(data["summary"].get(level)) is int and data["summary"][level] == counts[level]
+        for level in levels
+    ) and all(
+        _valid_paths(data.get(key), data["stats"].get(key), rules)
+        for key in ("crossings", "reset_crossings")
     )
 
 
