@@ -1420,6 +1420,12 @@ Yosys 依次使用 `YOSYS`、`ECOS_YOSYS`、`ECOS_OSS_CAD_BIN` 指定的命令�
 `ecc-fe status --run-id <运行名>` 查看受影响的步骤，再用
 `ecc-fe run --run-id <运行名> --resume` 更新结果后交接。
 
+步骤记录包含可读取的工具文件的 SHA-256 摘要。即使原路径、大小和修改时间相同，
+替换工具内容也会让对应步骤及下游结果过期。对于常见安装布局，还会核对
+`verilator_bin`、Yosys 的 `libexec/yosys`、Slang 插件及映射时使用的 ABC 文件。
+自定义启动脚本间接调用的其他程序和系统动态库不一定在跟踪范围内。
+升级后首次检查旧工程时，旧记录缺少工具摘要，按提示用 `--resume` 重跑。
+
 想用自己装的工具而不是受管版本时，设置对应的环境变量即可，例如
 `ECOS_VERILATOR=/opt/verilator/bin/verilator`。同一个工具的几个变量是成组处理的：
 只要你指定了自己的版本，这个工具的其他变量（如 `VERILATOR_ROOT`）就不会再被设成

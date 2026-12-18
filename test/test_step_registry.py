@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -157,6 +158,36 @@ def test_yosys_identity_follows_execution_override(tmp_path, monkeypatch, step, 
         monkeypatch.setenv("YOSYS", f"./{name}")
         identity = provenance._tool_identity(step, tool, {"testbench_gate": True})
         assert identity["executables"]["yosys"]["path"] == str(tmp_path / name)
+
+
+@pytest.mark.parametrize(("step", "tool", "selector", "name", "payload"), [
+    ("elab", "slang", "ECOS_SLANG", "slang", "bin/slang"),
+    ("lint", "verilator", "ECOS_VERILATOR", "verilator", "bin/verilator_bin"),
+    ("review", "fe", "YOSYS", "yosys", "libexec/yosys"),
+    ("review", "fe", "YOSYS", "yosys", "share/yosys/plugins/slang.so"),
+    ("review", "fe", "YOSYS", "yosys", "libexec/yosys-abc"),
+])
+def test_tool_replacement_with_same_size_and_mtime_is_stale(tmp_path, monkeypatch, step, tool, selector, name, payload):
+    launcher = tmp_path / "bin" / name
+    launcher.parent.mkdir()
+    launcher.write_text("#!/bin/sh\nexit 0\n")
+    launcher.chmod(0o755)
+    monkeypatch.setenv(selector, str(launcher))
+    monkeypatch.delenv("VERILATOR_BIN", raising=False)
+    target = tmp_path / payload
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("old")
+    target.chmod(0o755)
+    stat = target.stat()
+
+    def identity():
+        return provenance._tool_identity(step, tool, {"review_liberty": "cells.lib"})["executables"][name]
+
+    before = identity()
+    assert identity() == before
+    target.write_text("new")
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert identity() != before
 
 
 def test_tool_identity_follows_the_registry() -> None:
