@@ -35,6 +35,10 @@ def file_identity(path: Path) -> dict[str, Any]:
         # Execute-only programs can still run. Preserve the metadata and
         # distinguish this case from a verified content digest.
         result["sha256"] = None
+    else:
+        # mtime invalidates the digest cache, but touching identical bytes
+        # must not invalidate the flow result or the compiled program.
+        del result["mtime_ns"]
     return result
 
 
