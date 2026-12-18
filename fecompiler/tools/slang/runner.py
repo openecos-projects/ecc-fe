@@ -308,7 +308,7 @@ def build_elab_summary(
     warnings = _diagnostic_count(log_content, diagnostics, "warning")
     status = "pass" if int(run_info.get("returncode", 1)) == 0 and errors == 0 else "fail"
     top_module = str(run_info.get("top_module") or workspace.get("top_module") or "top")
-    unresolved_modules = compiler_unresolved_modules(diagnostics)
+    unresolved_modules = compiler_unresolved_modules(diagnostics, annotate=True)
     source_top_found = top_module in {str(item.get("module")) for item in structure["modules"]}
     top_found = status == "pass" or source_top_found
 
@@ -364,7 +364,7 @@ def build_elab_summary(
     }
 
 
-def compiler_unresolved_modules(diagnostics: list[dict[str, Any]]) -> list[str]:
+def compiler_unresolved_modules(diagnostics: list[dict[str, Any]], *, annotate: bool = False) -> list[str]:
     """Extract only module names explicitly reported unresolved by Slang."""
     unresolved: set[str] = set()
     for diagnostic in diagnostics:
@@ -375,6 +375,8 @@ def compiler_unresolved_modules(diagnostics: list[dict[str, Any]]) -> list[str]:
             match = pattern.search(message)
             if match is not None:
                 unresolved.add(match.group("module"))
+                if annotate:
+                    diagnostic["unresolved_module"] = match.group("module")
                 break
     return sorted(unresolved)
 

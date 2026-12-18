@@ -172,6 +172,53 @@ def test_review_names_what_the_tool_said_then_the_blocking_issues() -> None:
     }
 
 
+def _failed_gate(name, actual, expected=0):
+    return {"id": name, "state": "failed",
+            "metrics": [{"actual": actual, "operator": "==", "expected": expected}]}
+
+
+def test_review_reports_one_source_error_once_without_hiding_independent_gates():
+    issue = {
+        "severity": "error", "category": "syntax", "title": "error: expected expression",
+        "origin": "yosys_structural", "evidence": {"diagnostic": True},
+        "source": "/rtl/broken.sv", "line": 2, "column": 18,
+        "recommendation": "Fix the syntax.",
+    }
+    detail = {
+        "step": "review", "state": "Incomplete",
+        "review": {"yosys_precheck": {"status": "failed", "reason": "expected expression"},
+                   "issues": [issue]},
+        "qor": {"summary": {"gates": [
+            _failed_gate("yosys_precheck", 0, 1), _failed_gate("no_actionable_errors", 1),
+            _failed_gate("independent", 1),
+        ]}},
+    }
+    result = diagnose(detail)
+    assert _categories(result) == ["review_issue", "gate"]
+    first, second = result["causes"]
+    assert (first["tool"], first["source"], first["line"], first["column"]) == ("yosys", "/rtl/broken.sv", 2, 18)
+    assert first["advice"] == "Fix the syntax."
+    assert second["gate"] == "independent"
+    detail["qor"]["summary"]["gates"][1] = _failed_gate("no_actionable_errors", 2)
+    assert diagnose(detail)["causes"][1]["gate"] == "no_actionable_errors"
+
+
+def test_elab_and_lint_keep_distinct_source_errors_and_fold_matching_counts():
+    missing = {"severity": "error", "message": "unknown module 'fifo'", "unresolved_module": "fifo"}
+    result = diagnose({
+        "step": "elab", "state": "Incomplete",
+        "elab": {"diagnostics": [dict(missing, line=3), dict(missing, line=7)], "unresolved_modules": ["fifo"]},
+        "qor": {"summary": {"gates": [
+            _failed_gate("no_elaboration_errors", 2), _failed_gate("all_modules_resolved", 1),
+        ]}},
+    })
+    assert [(cause["module"], cause["line"]) for cause in result["causes"]] == [("fifo", 3), ("fifo", 7)]
+    assert result["advice"]
+    detail = _lint_detail([{"severity": "error", "message": "bad width", "ownership": "design"}])
+    detail["qor"] = {"summary": {"gates": [_failed_gate("no_design_lint_errors", 1)]}}
+    assert _categories(diagnose(detail)) == ["lint_error"]
+
+
 def test_elab_names_errors_unresolved_modules_and_a_missing_top() -> None:
     result = diagnose(
         {
