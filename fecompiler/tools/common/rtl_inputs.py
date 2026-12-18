@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shlex
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 
 from fecompiler.tools.common.filelist import include_dirs, library_files, parse_filelist
 from fecompiler.tools.common.sv_includes import included_files
+from fecompiler.tools.common.tool_config import config_base_dir
 from fecompiler.utility.json import json_read
 
 
@@ -34,6 +36,20 @@ _FINGERPRINT_TEXT_FIELDS = (
     "cpu_socket_contract",
     "required_cpu_top_module",
 )
+
+
+def rtl_source_key(source: str, workspace: dict[str, Any]) -> str:
+    """Keep source directories distinct across runs and checkout locations."""
+    if not source or not Path(source).is_absolute():
+        return source
+    filelist = workspace.get("cpu_filelist") or workspace.get("input_filelist")
+    base = Path(filelist).resolve().parent if filelist else None
+    # Generated filelists live below runs/<id>/origin, outside the user's RTL.
+    if workspace.get("directory") and (
+        base is None or base == Path(workspace["directory"]).resolve() / "origin"
+    ):
+        base = config_base_dir(workspace)
+    return os.path.relpath(Path(source).resolve(), base) if base else source
 
 
 def workspace_input_fingerprint(workspace: dict[str, Any]) -> dict[str, str]:

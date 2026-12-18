@@ -246,6 +246,51 @@ def test_waiver_written_with_the_old_fingerprint_still_applies(tmp_path) -> None
     assert waived["issues"][0]["waived"] is True
 
 
+def test_waivers_do_not_follow_a_different_crossing(tmp_path):
+    def review(source="A", target="B", severity="error", waivers=None):
+        issue = {
+            "origin": "clockcross", "category": "cdc", "title": "CDC-UNSYNC d -> q",
+            "severity": severity, "evidence": {"from_domain": source, "to_domain": target},
+        }
+        return finalize_review_report({"issues": [issue]}, None, waivers or [], {})["issues"][0]
+
+    first = review()
+    accepted = [{"fingerprint": first["fingerprint"], "reason": "A to B"}]
+    assert review(waivers=accepted)["waived"]
+    assert not review(source="C", waivers=accepted)["waived"]
+    assert not review(target="C", waivers=accepted)["waived"]
+    assert not review(severity="warning", waivers=accepted)["waived"]
+    accepted[0]["fingerprint"] = first["legacy_fingerprint"]
+    assert not review(waivers=accepted)["waived"]
+
+
+def test_waiver_source_outside_generated_filelist_keeps_directories(tmp_path):
+    def fingerprint(run, unit):
+        directory = tmp_path / "runs" / run
+        workspace = {"directory": str(directory), "input_filelist": str(directory / "origin/design.f")}
+        return _issue_fingerprint({"source": str(tmp_path / unit / "top.sv")}, workspace)
+
+    assert fingerprint("first", "a") == fingerprint("second", "a")
+    assert fingerprint("first", "a") != fingerprint("second", "b")
+
+
+def test_ambiguous_legacy_waiver_cannot_cover_two_issues():
+    issues = [{"source": "top.sv", "line": 1, "title": "same"} for _ in range(2)]
+    report = finalize_review_report({"issues": issues}, None, [], {})
+    waiver = {"fingerprint": report["issues"][0]["legacy_fingerprint"], "reason": "one only"}
+    result = finalize_review_report({"issues": issues}, None, [waiver], {})
+    assert result["waivers"]["invalid"] and result["waivers"]["applied"] == 0
+
+
+@pytest.mark.parametrize("change", [{"reason": None}, {"reason": 1}, {"expires": "2020-01-01"}, {}])
+def test_invalid_or_duplicate_waiver_does_not_apply(tmp_path, change):
+    issue = _review(tmp_path, _DUT)["issues"][0]
+    waiver = {"fingerprint": issue["fingerprint"], "reason": "reviewed"}
+    rows = [{**waiver, **change}] if change else [waiver, waiver, waiver]
+    result = _review(tmp_path, _DUT, waivers=rows)
+    assert result["waivers"]["invalid"] and result["waivers"]["applied"] == 0
+
+
 def test_delta_against_the_previous_run_ignores_line_moves(tmp_path) -> None:
     previous = _review(tmp_path, _DUT)
 

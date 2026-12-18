@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from fecompiler.tools.common.filelist import RTL_SOURCE_SUFFIXES, library_files, read_complete_filelist
+from fecompiler.tools.common.rtl_inputs import rtl_source_key
 from fecompiler.tools.common.sv_module import strip_sv_comments
 from fecompiler.tools.common.tool_config import config_text
 from fecompiler.tools.review.inputs import prepared_review_inputs
@@ -178,7 +179,15 @@ def finalize_review_report(
         if isinstance(issue, dict)
     ]
     current_ids = {str(issue["fingerprint"]) for issue in current_issues}
-    waiver_by_id, invalid_waivers = _valid_waivers(waivers)
+    waiver_by_id, invalid_waivers = review_waivers(waivers)
+    matches = Counter(
+        key for issue in current_issues
+        for key in (issue["fingerprint"], issue["legacy_fingerprint"])
+    )
+    for key in list(waiver_by_id):
+        if matches[key] > 1:
+            invalid_waivers.append({"fingerprint": key, "reason": "waiver matches multiple issues"})
+            del waiver_by_id[key]
 
     new_count = 0
     existing_count = 0
@@ -190,10 +199,12 @@ def finalize_review_report(
             new_count += 1
         else:
             existing_count += 1
-        waiver = waiver_by_id.get(fingerprint) or waiver_by_id.get(
-            str(issue.get("legacy_fingerprint", ""))
-        )
+        waiver = waiver_by_id.get(fingerprint)
+        # A line-only waiver cannot identify the domains of a crossing.
+        if waiver is None and issue["origin"] != "clockcross":
+            waiver = waiver_by_id.get(issue["legacy_fingerprint"])
         issue["waived"] = waiver is not None
+        issue.pop("waiver", None)
         if waiver is not None:
             issue["waiver"] = waiver
             waived_count += 1
@@ -827,25 +838,6 @@ def _decorate_issue(
     return decorated
 
 
-def _fingerprint_source_key(source: str, workspace: dict[str, Any]) -> str:
-    """Name a source so the fingerprint survives a different checkout location."""
-    if not source:
-        return ""
-    for field in ("cpu_filelist", "input_filelist"):
-        filelist = str(workspace.get(field, "")).strip()
-        if not filelist:
-            continue
-        try:
-            return (
-                Path(source).resolve()
-                .relative_to(Path(filelist).resolve().parent)
-                .as_posix()
-            )
-        except ValueError:
-            continue
-    return Path(source).name
-
-
 def _issue_fingerprint(issue: dict[str, Any], workspace: dict[str, Any]) -> str:
     """Identify an issue by what it is about, not by where the line sits.
 
@@ -857,10 +849,16 @@ def _issue_fingerprint(issue: dict[str, Any], workspace: dict[str, Any]) -> str:
         "origin": str(issue.get("origin", "")),
         "category": str(issue.get("category", "")),
         "title": str(issue.get("title", "")),
-        "source": _fingerprint_source_key(str(issue.get("source", "")).strip(), workspace),
+        "source": rtl_source_key(str(issue.get("source", "")).strip(), workspace),
         "anchor": str(issue.get("anchor", "")),
         "occurrence": int(issue.get("occurrence", 0) or 0),
     }
+    if issue.get("origin") == "clockcross":
+        evidence = issue.get("evidence") or {}
+        identity.update(
+            severity=issue.get("severity"), from_domain=evidence.get("from_domain"),
+            to_domain=evidence.get("to_domain"),
+        )
     payload = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -911,24 +909,34 @@ def _assign_anchors(issues: list[dict[str, Any]]) -> None:
         seen[key] += 1
 
 
-def _valid_waivers(waivers: Any) -> tuple[dict[str, dict[str, str]], list[dict[str, Any]]]:
+def review_waivers(waivers: Any) -> tuple[dict[str, dict[str, str]], list[dict[str, Any]]]:
+    """Validate local exceptions. Expiring approvals belong to the handoff ledger."""
     if not isinstance(waivers, list):
-        return {}, []
+        return {}, [{"reason": "review.waivers must be an array"}]
     valid: dict[str, dict[str, str]] = {}
     invalid: list[dict[str, Any]] = []
+    seen = set()
     for index, raw_waiver in enumerate(waivers):
         if not isinstance(raw_waiver, dict):
             invalid.append({"index": index, "reason": "waiver must be an object"})
             continue
-        fingerprint = str(raw_waiver.get("fingerprint", "")).strip().lower()
-        reason = str(raw_waiver.get("reason", "")).strip()
-        if not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or not reason:
+        key = raw_waiver.get("fingerprint")
+        fingerprint = key.strip().lower() if isinstance(key, str) else ""
+        reason = raw_waiver.get("reason")
+        if fingerprint in seen:
+            valid.pop(fingerprint, None)
+            invalid.append({"index": index, "reason": "duplicate waiver fingerprint"})
+            continue
+        seen.add(fingerprint)
+        if (set(raw_waiver) != {"fingerprint", "reason"}
+                or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+                or not isinstance(reason, str) or not reason.strip()):
             invalid.append({
                 "index": index,
-                "reason": "waiver requires a 64-character fingerprint and non-empty reason",
+                "reason": "waiver expects only a 64-digit hex fingerprint and non-empty reason string",
             })
             continue
-        valid[fingerprint] = {"fingerprint": fingerprint, "reason": reason}
+        valid[fingerprint] = {"fingerprint": fingerprint, "reason": reason.strip()}
     return valid, invalid
 
 
