@@ -653,6 +653,18 @@ CPU 工程的 `doctor --step sim` 按 ysyxSoC 构建脚本的顺序选择 RISC-V
 设置 `RISCV_PREFIX` 后只检查该前缀，包含 `gcc`、`ld`、`objdump` 和 `objcopy`。
 如果只找到编译器，`missing_tools` 会列出缺少的配套工具。通用 RTL 仿真无需 RISC-V 工具链。
 
+### 核对 Review 使用的设计
+
+`review_fe/report/yosys_precheck.json` 的 `inputs.parameters` 记录顶层参数。
+即使没有安装跨域工具或配置工艺库，结构预检也会使用这些整数参数。
+如果参数不是支持的整数字面量，结构预检会标为 `skipped` 并给出原因。
+Elab 和 Lint 仍检查原参数，显式要求的工艺映射仍需预检成功。
+
+文件列表中的 `-y` 指定库目录，`+libext+` 增加搜索后缀。使用自定义后缀
+（如 `.rtl`）时，结构预检需要 Yosys 的 slang 插件。同一目录中同时有
+`child.v` 和 `child.sv` 时，各工具可能选中不同实现。Review 会提示候选文件，
+请在文件列表中直接列出所需的那一份源码。
+
 ### 提前估算标准单元面积
 
 在项目目录中指定一个 Liberty 标准单元库（`.lib`）。库中定义了门和触发器的功能及面积。

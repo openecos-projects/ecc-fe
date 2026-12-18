@@ -9,6 +9,7 @@ mapping, ABC, PDK-aware implementation, STA, or netlist handoff.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -141,14 +142,25 @@ def run_structural_probe(
 
     spaced = _paths_with_whitespace(inputs)
     supported = all(INTEGER_PARAMETER.fullmatch(value) for value in parameters)
-    if spaced or not supported:
+    frontend = _select_yosys_frontend(yosys, inputs)
+    unsafe_suffix = any(not re.fullmatch(r"[.\w-]+", ext) for ext in inputs.get("libexts", []))
+    custom_library = inputs.get("libdirs") and any(
+        ext not in {".v", ".sv"} for ext in inputs.get("libexts", [])
+    )
+    if spaced or not supported or unsafe_suffix or (frontend == "read_verilog" and custom_library):
         # Never elaborate defaults in place of a setting the script cannot express.
         if spaced:
             reason = "Yosys scripts cannot name paths that contain spaces: " + spaced[0]
             recommendation = "Move the sources to a path without spaces to obtain structural metrics."
-        else:
+        elif not supported:
             reason = "Yosys precheck requires integer literal design.parameters"
             recommendation = "Use integer literals for structural metrics. Elab and lint still use the configured values."
+        elif unsafe_suffix:
+            reason = "Yosys script cannot represent the configured +libext+ suffixes"
+            recommendation = "Use only letters, digits, dots, underscores and hyphens in library suffixes."
+        else:
+            reason = "Yosys read_verilog cannot apply custom +libext+ suffixes"
+            recommendation = "Install the Yosys slang plugin to use the same library search as elaboration."
         return _write_probe(paths, {
             "status": "skipped",
             "mode": mode,
@@ -176,7 +188,6 @@ def run_structural_probe(
     log_path = Path(paths["log"])
     stat_path = Path(paths["stat"])
     netlist_path = Path(paths["netlist"])
-    frontend = _select_yosys_frontend(yosys, inputs)
     script_path.write_text(
         _build_yosys_script(
             inputs, workspace, stat_path, netlist_path, frontend=frontend,

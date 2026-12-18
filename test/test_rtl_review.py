@@ -842,6 +842,36 @@ def test_yosys_precheck_reads_what_elaboration_reads(tmp_path: Path, monkeypatch
     assert "auto_discovered_rtl_files" not in inputs
 
 
+def test_verilog_top_uses_elaboration_library_search(tmp_path, monkeypatch):
+    top = tmp_path / "top.v"
+    top.write_text("module top; child u(); endmodule\n")
+    library = tmp_path / "lib"
+    library.mkdir()
+    for suffix in (".v", ".rtl"):
+        (library / f"child{suffix}").write_text("module child; endmodule\n")
+    filelist = tmp_path / "design.f"
+    filelist.write_text("top.v\n-y lib\n+libext+.rtl\n+define+FEATURE\n")
+    script, data = _review_script(tmp_path, monkeypatch, "ws_lib", cpu_filelist=str(filelist),
+                                  cpu_wrapper_top="top")
+    assert f"-y {library} -Y .rtl" in script
+    assert "+define+FEATURE" in script
+    issue, = [item for item in data["issues"] if "candidates" in item["evidence"]]
+    assert issue["severity"] == "warning"
+    assert issue["evidence"]["candidates"] == [str(library / f"child{s}") for s in (".rtl", ".v")]
+
+    monkeypatch.setattr("fecompiler.tools.review.yosys_env._yosys_supports_slang", lambda yosys: False)
+    step = SimpleNamespace(report={"dir": tmp_path / "report"}, script={"dir": tmp_path / "script"})
+    probe = run_structural_probe({"input_filelist": str(filelist)}, step)
+    assert probe["status"] == "skipped"
+    assert "+libext+" in probe["reason"]
+
+    monkeypatch.setattr("fecompiler.tools.review.yosys_env._yosys_supports_slang", lambda yosys: True)
+    filelist.write_text("top.v\n-y lib\n+libext+.rtl;stat\n")
+    probe = run_structural_probe({"input_filelist": str(filelist)}, step)
+    assert probe["status"] == "skipped"
+    assert not Path(probe["artifacts"]["script"]).exists()
+
+
 def test_yosys_precheck_skips_the_files_the_catalog_names(tmp_path: Path, monkeypatch):
     from fecompiler.catalog import registry as catalog_registry
 
