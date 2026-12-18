@@ -35,7 +35,13 @@ from fecompiler.cli.core.records import (
     normalize_state,
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult
-from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing_workspace, read_json_object
+from fecompiler.cli.workspace_access import (
+    flow_evidence_problem,
+    flow_profile_problem,
+    load_existing_workspace,
+    read_json_object,
+    read_profile_flow,
+)
 from fecompiler.data.step import StateEnum
 from fecompiler.utility.program import invoked
 from fecompiler.utility.workspace_lock import workspace_lock_owner
@@ -163,7 +169,10 @@ def qor(command_input: CommandInput, context: CommandContext) -> CommandResult:
     states = list(steps.values())
     if any(state in {"incomplete", "invalid"} for state in states):
         status = "failed"
-    elif states and all(state == "success" for state in states):
+    elif (
+        states and all(state == "success" for state in states)
+        and not flow_profile_problem(workspace, raw_steps)
+    ):
         status = "complete"
     else:
         status = "partial"
@@ -408,7 +417,7 @@ def _load_run_qor(project_dir: str, name: str) -> _RunQor | CommandResult:
             return CommandResult.err(
                 [error_record("run_not_found", run=name, workspace=directory)]
             )
-        flow = read_json_object(Path(workspace["flow_path"]))
+        flow = read_profile_flow(workspace)
         parameters = read_json_object(Path(workspace["parameters_path"]))
     except (OSError, TypeError, ValueError, json.JSONDecodeError) as error:
         return CommandResult.err(

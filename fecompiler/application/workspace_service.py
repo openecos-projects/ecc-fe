@@ -73,6 +73,7 @@ from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import (
     CreateWorkspaceData,
     UnsupportedWorkspaceSchemaError,
+    WorkspaceDataError,
     create_workspace,
     load_workspace,
 )
@@ -97,6 +98,13 @@ class WorkspaceApplicationService:
             return callback()
         except WorkspaceCliError as exc:
             return exc.result
+        except WorkspaceDataError as exc:
+            return CliResult(
+                cmd=_command_to_cmd(command),
+                response="failed",
+                data={"error": "workspace_unreadable", "path": str(exc.path)},
+                message=[str(exc)],
+            )
         except Exception as exc:
             return CliResult(
                 cmd=_command_to_cmd(command),

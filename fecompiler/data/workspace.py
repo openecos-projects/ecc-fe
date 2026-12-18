@@ -17,6 +17,7 @@ from fecompiler.allflow.profile import (
     flow_steps,
     normalize_frontend_design_kind,
 )
+from fecompiler.allflow.steps import step_names
 from fecompiler.tools.common.filelist import RTL_SOURCE_SUFFIXES, parse_filelist
 from fecompiler.tools.common.rtl_inputs import write_generated_rtl_filelist
 from fecompiler.utility.atomic_write import atomic_write_json
@@ -115,6 +116,14 @@ _PARAMETER_OVERRIDE_FIELDS = (
 # would make an older ecc-fe misread a workspace; a workspace without the field
 # predates it and is version 1.
 WORKSPACE_SCHEMA_VERSION = 1
+
+
+class WorkspaceDataError(ValueError):
+    """A saved workspace file cannot be interpreted without guessing."""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        self.path = path
+        super().__init__(f"{path}: {reason}")
 
 
 class UnsupportedWorkspaceSchemaError(ValueError):
@@ -330,8 +339,41 @@ def load_workspace(directory: str) -> dict[str, Any] | None:
     return workspace
 
 
+def flow_step_problem(steps: object) -> str | None:
+    """Check records before profile sync can hide an ambiguous step."""
+    if not isinstance(steps, list) or not steps:
+        return "expected a nonempty flow step list"
+    known = step_names()
+    names: dict[str, None] = {}
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            return f"steps[{index}] must be an object"
+        for field in ("name", "tool"):
+            value = step.get(field)
+            if not isinstance(value, str) or not value or value != value.strip():
+                return f"invalid steps[{index}].{field}"
+        name = step["name"]
+        if name in names:
+            return f"duplicate flow step: {name}"
+        if name not in known and name.lower() in known:
+            return f"invalid step name: {name}"
+        names[name] = None
+        if step.get("state") not in tuple(StateEnum):
+            return f"invalid state for step {name}"
+    # Profiles can gain or drop steps, but the retained ones cannot change order.
+    if [name for name in names if name in known] != [name for name in known if name in names]:
+        return "flow steps out of order"
+    return None
+
+
 def load_flow(flow_path: Path) -> dict[str, Any]:
-    return _read_json(flow_path)
+    flow = _read_json(flow_path)
+    if not isinstance(flow, dict):
+        raise WorkspaceDataError(flow_path, "expected a JSON object")
+    problem = flow_step_problem(flow.get("steps"))
+    if problem:
+        raise WorkspaceDataError(flow_path, problem)
+    return flow
 
 
 def save_flow(flow_path: Path, flow: dict[str, Any]) -> None:

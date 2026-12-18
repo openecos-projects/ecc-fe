@@ -6,14 +6,15 @@ from typing import Any
 
 from fecompiler.allflow.profile import flow_steps
 from fecompiler.data.step import StateEnum
-from fecompiler.data.workspace import load_workspace
+from fecompiler.data.workspace import WorkspaceDataError, flow_step_problem, load_workspace
 from fecompiler.tools.common.tool_config import tool_config
 
 
-def flow_evidence_problem(workspace: dict, steps: object) -> str | None:
-    """Check what a staleness scan of the recorded steps alone cannot establish."""
-    if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
-        return "invalid flow step list"
+def flow_profile_problem(workspace: dict, steps: object) -> str | None:
+    """A partial list of successful steps must not look like the entire flow."""
+    problem = flow_step_problem(steps)
+    if problem:
+        return problem
     try:
         expected = flow_steps(tool_config(workspace))
     except ValueError as error:
@@ -23,14 +24,27 @@ def flow_evidence_problem(workspace: dict, steps: object) -> str | None:
         for name, tool in expected:
             if (name, tool) not in actual:
                 return f"{name} step missing or wrong tool, {tool} results unavailable"
-        return "flow steps duplicated, out of order or outside the design profile"
+        return "flow steps outside the design profile"
+    return None
+
+
+def read_profile_flow(workspace: dict) -> dict:
+    path = Path(workspace["flow_path"])
+    flow = read_json_object(path)
+    problem = flow_profile_problem(workspace, flow.get("steps"))
+    if problem:
+        raise WorkspaceDataError(path, problem)
+    return flow
+
+
+def flow_evidence_problem(workspace: dict, steps: object) -> str | None:
+    """Check what a staleness scan of the recorded steps alone cannot establish."""
+    problem = flow_profile_problem(workspace, steps)
+    if problem:
+        return problem
     for step in steps:
-        if str(step.get("state")).strip().lower() != "success":
-            continue
-        # The engine verifies only canonical Success records and permits
-        # historical flows without provenance for read-only inspection.
         if step["state"] != StateEnum.Success.value:
-            return f"{step['name']} has an invalid success state"
+            continue
         provenance = step.get("provenance")
         if not isinstance(provenance, dict) or not all(
             isinstance(provenance.get(key), str) and provenance[key].strip()

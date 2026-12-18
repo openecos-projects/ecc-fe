@@ -152,6 +152,53 @@ def test_recovery_leaves_a_newer_workspace_alone(tmp_path) -> None:
     assert _state(directory) == before
 
 
+@pytest.mark.parametrize("damage", [
+    "duplicate_success_last", "duplicate_failed_last", "duplicate_other_tool",
+    "out_of_order", "empty", "missing", "null", "number", "entry", "name", "tool", "state",
+    "padded_name", "mixed_case",
+])
+def test_ambiguous_flow_cannot_be_rewritten_or_resumed(tmp_path, monkeypatch, capsys, damage):
+    _isolate(monkeypatch, tmp_path)
+    directory = _workspace(tmp_path)
+    path = directory / "home/flow.json"
+    flow = json.loads(path.read_text())
+    steps = flow["steps"]
+    if damage.startswith("duplicate"):
+        steps[0]["state"] = "Success"
+        failed = dict(steps[0], state="Incomplete")
+        if damage == "duplicate_other_tool":
+            failed["tool"] = "other"
+        steps.insert(0 if damage == "duplicate_success_last" else 1, failed)
+    elif damage == "out_of_order":
+        steps.reverse()
+    elif damage == "empty":
+        steps.clear()
+    elif damage == "missing":
+        del flow["steps"]
+    elif damage in {"null", "number"}:
+        flow["steps"] = None if damage == "null" else 7
+    elif damage == "entry":
+        steps[0] = None
+    elif damage in {"padded_name", "mixed_case"}:
+        steps[0]["name"] = "prepare " if damage == "padded_name" else "Prepare"
+    else:
+        steps[0][damage] = {"name": [], "tool": {}, "state": "success"}[damage]
+    path.write_text(json.dumps(flow))
+    before = _state(directory)
+    for command in (["status"], ["run", "--resume"]):
+        assert cli_main.run([*command, "--workspace", str(directory), "--json"]) == 1
+        record = json.loads(capsys.readouterr().out)["records"][-1]
+        assert record["error"] == "workspace_unreadable"
+        assert str(path) in str(record)
+    for command in ("load", "run-flow", "reset-flow"):
+        result = workspace_application.execute_payload(command, {"directory": str(directory)})
+        assert result.response == "failed"
+        assert result.data["error"] == "workspace_unreadable"
+        assert str(path) in result.message[0]
+    assert _state(directory) == before
+    assert sorted(p.name for p in directory.iterdir()) == ["home", "log", "origin"]
+
+
 @pytest.mark.parametrize("command", [["status"], ["run"], ["log"], ["config"], ["report", "qor"]])
 def test_cli_reports_a_newer_workspace(tmp_path, monkeypatch, capsys, command) -> None:
     _isolate(monkeypatch, tmp_path)
