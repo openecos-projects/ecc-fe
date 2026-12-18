@@ -481,12 +481,14 @@ def test_power_vcd_scope_and_annotation_are_independent_checks(tmp_path, monkeyp
     )
     settings = {"directory": str(tmp_path), "review_power": True, "review_sdc": "clk.sdc"}
     annotated = 3
+    clock_coverage = ""
 
     def fake_sta(cmd, cwd):
         assert cmd[1:] == ["-no_init", "-no_splash", "-exit", "power.tcl"]
         script = (cwd / "power.tcl").read_text()
         assert wave.name not in script
-        assert ("activity.vcd" in script) == bool(settings.get("review_power_vcd"))
+        if "check_setup -verbose -no_clock > power-clock.rpt" in script:
+            (cwd / "power-clock.rpt").write_text(clock_coverage)
         (cwd / "power.txt").write_text("2.5.0\n5\nclk\ncount[0]\ncount[1]\n")
         output = f"Annotated {annotated} pin activities.\nPower (Watts)\nTotal 1 2 3 6 100%\nECC-FE power completed\n"
         return subprocess.CompletedProcess(cmd, 0, stdout=output, stderr="")
@@ -495,10 +497,19 @@ def test_power_vcd_scope_and_annotation_are_independent_checks(tmp_path, monkeyp
     monkeypatch.setattr("fecompiler.tools.review.power.run_tool", as_run_tool(fake_sta))
     default = run_power(settings, step, mapping, tmp_path)
     assert default["status"] == "estimated" and default["activity"] == {"source": "opensta_default"}
+    assert "activity.vcd" not in (tmp_path / "power.tcl").read_text()
     settings.update(review_power_vcd=wave.name, review_power_scope="tb/dut")
     active = run_power(settings, step, mapping, tmp_path)
+    assert "activity.vcd" in (tmp_path / "power.tcl").read_text()
     assert active["activity"]["matched_port_bits"] == 3 and active["activity"]["port_match_ratio"] == 1
     assert active["dynamic_w"] == 3 and active["leakage_w"] == 3 and active["total_w"] == 6
+    clock_coverage = "Warning: There is 1 register/latch pin with no clock.\n  ff/CLK\n"
+    for config in (settings, {key: value for key, value in settings.items() if not key.startswith("review_power_")}):
+        no_clock = run_power(config, step, mapping, tmp_path)
+        assert no_clock["status"] == "incomplete" and "total_w" not in no_clock
+        assert "no clock" in no_clock["reason"]
+        assert no_clock["clock_coverage"][-1] == "  ff/CLK"
+    clock_coverage = ""
     annotated = 0
     assert run_power(settings, step, mapping, tmp_path)["status"] == "incomplete"
     annotated = 10
