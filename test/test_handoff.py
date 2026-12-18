@@ -1267,6 +1267,38 @@ def test_approved_file_replaced_during_export_is_blocked(external, project, monk
     assert not (project / "handoff/default/handoff.json").exists()
 
 
+@pytest.mark.parametrize("target", ["ledger", "report", "expiry", "policy", "ledger_reissued"])
+def test_approval_evidence_must_still_hold_after_elaboration(external, project, monkeypatch, capsys, target):
+    from fecompiler.cli.handlers import approvals
+
+    check, path, report, ledger, data = external
+    check(code=0)
+
+    class Future(approvals.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2200, 1, 1, tzinfo=tz)
+
+    def change_after_approval(rtl, design, destination):
+        if target == "ledger":
+            ledger.write_text(json.dumps({**data, "grants": []}))
+        elif target == "report":
+            path.write_text(json.dumps({**report, "status": "fail"}))
+        elif target == "policy":
+            with (project / "ecc-fe.toml").open("a") as config:
+                config.write("require_standalone=true\n")
+        elif target == "ledger_reissued":
+            ledger.write_text(json.dumps(data, indent=4))
+        else:
+            monkeypatch.setattr(approvals, "datetime", Future)
+        return {"status": "pass"}
+
+    monkeypatch.setattr(handoff_handler, "_standalone_check", change_after_approval)
+    code, records = _call(capsys, "handoff", "--project", str(project), "--bundle")
+    assert code == 1 and "approval" in records[0]["reason"]
+    assert not (project / "handoff/default/handoff.json").exists()
+
+
 def test_external_report_fails_closed(external, tmp_path):
     check, path, report, ledger, data = external
     for field in ("binding", "status", "rule", "scope", "tool", "tool_version", "result", "rule_version"):

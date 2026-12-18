@@ -144,6 +144,11 @@ and verify the origin and meaning of third-party results. This is not a
 signature verifier. Local history, project-supplied reviewer labels and
 diagnostic exports are not proof of approval.
 
+Before writing a complete manifest in approval mode, ECC-FE checks the
+policy and approval evidence again after standalone elaboration. An expired
+decision, changed ledger digest, modified external report or changed binding
+blocks export. Retry handoff against the current evidence.
+
 `flow.handoff_policy.evidence.approvals` (or `evidence.approvals` on a blocked
 request) contains:
 
