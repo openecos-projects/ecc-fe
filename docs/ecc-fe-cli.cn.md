@@ -645,6 +645,10 @@ ecc-fe doctor --step sim
 前端 catalog 和资源清单。Yosys 和 clockcross 是 review 的可选工具，
 缺失时 `doctor` 提示 `attention`。
 
+Slang 和 Verilator 的 `--version` 必须成功返回可识别的工具版本。
+`tool_version_unavailable` 表示未能确认版本，`tool_too_old` 表示版本低于要求。
+Verilator 至少需要 5.0。若使用自定义启动脚本，请转发工具的版本输出和退出码。
+
 ### 提前估算标准单元面积
 
 在项目目录中指定一个 Liberty 标准单元库（`.lib`）。库中定义了门和触发器的功能及面积。
