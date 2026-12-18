@@ -86,6 +86,32 @@ def test_explicit_tool_environment_has_priority(tmp_path) -> None:
     assert env["ECOS_SLANG"] == "/explicit/slang"
 
 
+@pytest.mark.parametrize("layout", ["bin/slang", "slang"])
+@pytest.mark.parametrize("bundle_first", [False, True])
+def test_dedicated_slang_precedes_bundled_copy(tmp_path, layout, bundle_first):
+    dedicated = tmp_path / "slang"
+    bundle = tmp_path / "yosys"
+    for executable in (dedicated / layout, bundle / "bin/yosys", bundle / "bin/slang"):
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        executable.write_text("#!/bin/sh\n")
+        executable.chmod(0o755)
+    slang = _tool_entry("slang", dedicated, Path(layout))
+    yosys = _tool_entry("yosys", bundle, bundle / "bin/yosys")
+    entries = [slang, yosys] if not bundle_first else [yosys, slang]
+    _write_manifest(tmp_path, {f"tool:{entry['name']}": entry for entry in entries})
+    env = {"XDG_STATE_HOME": str(tmp_path)}
+    assert tool_entry_health(slang)["status"] == "ok"
+    activate_managed_resources(env)
+    assert env["ECOS_SLANG"] == str(dedicated / layout)
+    assert env["PATH"].split(os.pathsep)[0] == str((dedicated / layout).parent)
+
+    (dedicated / layout).chmod(0o644)
+    assert tool_entry_health(slang)["status"] == "invalid"
+    fallback = {"XDG_STATE_HOME": str(tmp_path)}
+    activate_managed_resources(fallback)
+    assert fallback["ECOS_SLANG"] == str(bundle / "bin/slang")
+
+
 def test_resource_roots_preserve_explicit_order(monkeypatch, tmp_path) -> None:
     first = tmp_path / "first"
     second = tmp_path / "second"
