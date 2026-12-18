@@ -1203,6 +1203,10 @@ uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py --su
 
 ### CPU 全套差分与交接
 
+对 CPU RTL，ECC-FE 的功能验证范围为差分测试。仿真运行测试程序，将 CPU 的指令提交结果
+与参考模型比较。异常与中断等专项由独立验证工具负责。Lint、跨时钟域和跨复位域检查
+继续按通用 RTL 流程执行。
+
 在 ECC-FE 源码根目录运行下列命令。先将 Slang、Verilator、RISC-V 交叉编译器、
 主机 C++ 编译器和 Make 加到 `PATH`。脚本使用独立的临时资源配置，选用本仓库的
 `fecompiler/thirdparty/SoC` 和 Spike，避免其他版本的桌面资源影响结果。
