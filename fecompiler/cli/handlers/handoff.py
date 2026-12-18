@@ -40,7 +40,7 @@ from fecompiler.cli.handlers.approvals import check_approvals
 from fecompiler.cli.handlers.coverage_history import _passing_cases, check_verification, coverage_history
 from fecompiler.cli.project.config import load_project_config, run_setting_differences
 from fecompiler.cli.project.layout import enclosing_project
-from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
+from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing_workspace, read_json_object
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.filelist import Filelist, include_dirs, library_files, parse_filelist
 from fecompiler.tools.common.sv_module import (
@@ -113,33 +113,33 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
 
 
 def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandResult:
+    from fecompiler.cli.commands import _inspect_staleness, _target_cmd
+
+    destination = _destination(command_input, context)
     try:
         workspace = load_existing_workspace(context.workspace_dir)
         if workspace is None:
-            return CommandResult.err(
-                [
-                    error_record(
-                        "workspace_not_found",
-                        workspace=context.workspace_dir,
-                        remediation_cmd=invoked("ecc-fe run"),
-                    )
-                ]
-            )
+            return _reject_handoff(context, destination, error_record(
+                "workspace_not_found", workspace=context.workspace_dir,
+                remediation_cmd=invoked("ecc-fe run"),
+            ))
         flow = read_json_object(Path(workspace["flow_path"]))
         parameters = read_json_object(Path(workspace["parameters_path"]))
     except (OSError, TypeError, ValueError) as error:
-        return CommandResult.err(
-            [failure_record("workspace_unreadable", error, workspace=context.workspace_dir)]
-        )
+        return _reject_handoff(context, destination, failure_record(
+            "workspace_unreadable", error, workspace=context.workspace_dir,
+        ))
 
     parent = enclosing_project(context.workspace_dir) if context.workspace_mode else None
     try:
         config = load_project_config(parent or context.config_dir)
     except (OSError, ValueError, TypeError) as error:
-        return CommandResult.err([failure_record("invalid_project_config", error)])
+        return _reject_handoff(context, destination, failure_record("invalid_project_config", error))
     policy = config.handoff if config else {}
-    destination = _destination(command_input, context)
-    steps = _flow_records(workspace, flow)
+    raw_steps = flow.get("steps")
+    problem = flow_evidence_problem(workspace, raw_steps)
+    stale, checked = _inspect_staleness(workspace, raw_steps) if not problem else ({}, False)
+    steps = _flow_records(workspace, flow, stale)
     blockers = [
         {"step": step["step"], "reason": reason}
         for step in steps
@@ -154,6 +154,8 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
     check_report = rtl and not blockers and (has_testbench(parameters) or simulated)
     if selected:
         blockers.append({"step": "sim", "reason": "diagnostic testbench.case selection, run the full suite"})
+    elif problem or not checked:
+        blockers.append({"step": "flow", "reason": problem or "could not verify step inputs or outputs"})
     elif check_report:
         report = step_directory(context.workspace_dir, "sim") / "report"
         try:
@@ -163,8 +165,6 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         except ValueError as error:
             blockers.append({"step": "sim", "reason": str(error)})
         else:
-            if not simulated:
-                blockers.append({"step": "sim", "reason": "simulation step missing from flow"})
             if generated and not all(_stimulus_complete(case) for case in cases):
                 blockers.append({"step": "sim", "reason": "stimulus samples incomplete"})
             if reference != "off" or parameters.get("testbench_expected"):
@@ -207,7 +207,7 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
             if partial is not None
             else {
                 "reason": "every step must have succeeded on the current inputs",
-                "remediation_cmd": invoked("ecc-fe run --resume"),
+                "remediation_cmd": _target_cmd("ecc-fe run --rerun" if problem else "ecc-fe run --resume", context),
             }
         )
         if evidence or skipped_required:
@@ -224,21 +224,16 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
                     "ecc-fe run --from sim" if context.workspace_mode else "ecc-fe run --run-id <new-run>"
                 ),
             }
-        elif check_report:
-            advice["remediation_cmd"] = invoked("ecc-fe run --from sim")
+        elif check_report and checked:
+            advice["remediation_cmd"] = _target_cmd("ecc-fe run --from sim", context)
         return _not_ready(context, destination, blockers, advice)
 
     try:
         design_inputs = _design_inputs(parameters)
     except (OSError, ValueError) as error:
-        if not rtl and parameters.get("soc_filelist"):
-            try:
-                _retire_previous_manifest(destination, context.workspace_dir)
-            except (OSError, TypeError, ValueError) as write_error:
-                return CommandResult.err([failure_record("handoff_write_failed", write_error, path=str(destination))])
-        return CommandResult.err(
-            [failure_record("handoff_inputs_unavailable", error, workspace=context.workspace_dir)]
-        )
+        return _reject_handoff(context, destination, failure_record(
+            "handoff_inputs_unavailable", error, workspace=context.workspace_dir,
+        ))
     top = _top_module(parameters, design_inputs)
     clock = _design_clock(parameters, design_inputs, top, named=command_input.clock)
     if clock.problem is not None:
@@ -451,11 +446,8 @@ def _check_policy(policy: dict, context: CommandContext, workspace: dict, steps:
     return {"failures": []}
 
 
-def _flow_records(workspace: dict[str, Any], flow: dict[str, Any]) -> list[dict[str, Any]]:
-    from fecompiler.cli.commands import _stale_step_reasons
-
+def _flow_records(workspace: dict[str, Any], flow: dict[str, Any], stale: dict) -> list[dict[str, Any]]:
     raw_steps = flow.get("steps", [])
-    stale = _stale_step_reasons(workspace, raw_steps)
     records: list[dict[str, Any]] = []
     for step in raw_steps if isinstance(raw_steps, list) else []:
         if not isinstance(step, dict):

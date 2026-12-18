@@ -45,8 +45,12 @@ so that a consumer needs no knowledge of them:
 
 ## Readiness
 
-By default a manifest is written only when every step of the run succeeded
-and none is stale, and when the design elaborates on its own:
+The recorded steps and tools must match the ordered flow for the run's
+design and simulation settings. A complete handoff requires a successful
+result and verifiable input and output fingerprints for each step. This
+also applies to runs merged for coverage. Use `run --rerun` to regenerate
+missing provenance in legacy runs. An unsuccessful freshness inspection
+blocks a complete handoff.
 
 | Error | Meaning |
 | --- | --- |

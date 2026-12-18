@@ -35,7 +35,7 @@ from fecompiler.cli.core.records import (
     normalize_state,
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult
-from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
+from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing_workspace, read_json_object
 from fecompiler.data.step import StateEnum
 from fecompiler.utility.program import invoked
 from fecompiler.utility.workspace_lock import workspace_lock_owner
@@ -54,6 +54,9 @@ def _qor_freshness(workspace: dict, flow: dict, context: CommandContext) -> dict
     if workspace_lock_owner(context.workspace_dir) is not None:
         return {"freshness": "unknown", "freshness_reason": "workspace busy"}
     steps = flow.get("steps", [])
+    problem = flow_evidence_problem(workspace, steps)
+    if problem:
+        return {"freshness": "unknown", "freshness_reason": problem}
     stale, checked = _inspect_staleness(workspace, steps)
     if stale:
         return {
@@ -68,8 +71,6 @@ def _qor_freshness(workspace: dict, flow: dict, context: CommandContext) -> dict
         not isinstance(step, dict) or step.get("state") != StateEnum.Success.value for step in steps
     ):
         return {"freshness": "unknown", "freshness_reason": "flow has unfinished or failed steps"}
-    if any(not isinstance(step.get("provenance"), dict) for step in steps):
-        return {"freshness": "unknown", "freshness_reason": "missing step provenance"}
     return {"freshness": "current"}
 
 
@@ -115,7 +116,8 @@ def qor(command_input: CommandInput, context: CommandContext) -> CommandResult:
     details: dict[str, str] = {}
     qor_steps: dict[str, object] = {}
     malformed: list[dict[str, object]] = []
-    for raw_step in flow.get("steps", []):
+    raw_steps = flow.get("steps")
+    for raw_step in raw_steps if isinstance(raw_steps, list) else []:
         if not isinstance(raw_step, dict):
             continue
         name = str(raw_step.get("name", ""))

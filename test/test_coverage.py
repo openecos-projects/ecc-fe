@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from fecompiler.allflow.profile import flow_steps
 from fecompiler.cli import main as cli_main
 from fecompiler.cli.handlers.coverage_history import _check_cases
 from fecompiler.cli.handlers.history import _new_coverage, _source_lines
@@ -772,7 +773,8 @@ def history(tmp_path, capsys):
             filelist = root / "origin/input.f"
             filelist.write_text(f"{source}\n")
             parameters.update(
-                frontend_design_kind="generic_rtl", testbench_coverage=True, input_filelist=str(filelist),
+                frontend_design_kind="generic_rtl", testbench_top="tb", testbench_coverage=True,
+                input_filelist=str(filelist),
             )
         (root / "home/parameters.json").write_text(json.dumps(parameters))
         sim = root / "sim_verilator"
@@ -814,12 +816,14 @@ def history(tmp_path, capsys):
         }))
         if source:
             workspace = load_existing_workspace(str(root))
-            step = build_step(workspace=workspace, step_name="sim", tool="verilator")
-            provenance = build_step_provenance(workspace, "sim", "verilator", None)
-            provenance["output_fingerprint"] = step_output_fingerprint(step)
-            flow.write_text(json.dumps({"steps": [{
-                "name": "sim", "tool": "verilator", "state": "Success", "provenance": provenance,
-            }]}))
+            steps = []
+            provenance = None
+            for name, tool in flow_steps(parameters):
+                step = build_step(workspace=workspace, step_name=name, tool=tool)
+                provenance = build_step_provenance(workspace, name, tool, provenance)
+                provenance["output_fingerprint"] = step_output_fingerprint(step)
+                steps.append({"name": name, "tool": tool, "state": "Success", "provenance": provenance})
+            flow.write_text(json.dumps({"steps": steps}))
         return sim
 
     def check(*args, code=0):
@@ -942,6 +946,25 @@ def test_annotation_requires_source_evidence_and_design_owner(history, tmp_path)
     args = ["--annotate", str(tmp_path / "old.html")]
     assert "rerun simulation" in check(*args, code=1)[0]["message"]
     assert check(*args, "--ownership", "soc", code=2)[0]["error"] == "invalid_annotation_owner"
+
+
+@pytest.mark.parametrize("reason", ["prepare step missing", "complete successful flow"])
+def test_handoff_rejects_incomplete_merged_run(annotated, tmp_path, capsys, reason):
+    source, save, _ = annotated
+    save("base", {0, 1, 2, 3}, source=source)
+    project = tmp_path / "dut"
+    with (project / "ecc-fe.toml").open("a") as stream:
+        stream.write('\n[handoff]\nmerge_runs=["base"]\n')
+    path = project / "runs/base/home/flow.json"
+    flow = json.loads(path.read_text())
+    if reason == "prepare step missing":
+        flow["steps"] = flow["steps"][-1:]
+    else:
+        flow["steps"][0]["state"] = "Incomplete"
+    path.write_text(json.dumps(flow))
+    assert cli_main.run(["handoff", "--project", str(project), "--run-id", "now", "--json"]) == 1
+    blocker = json.loads(capsys.readouterr().out)["records"][0]["blockers"][0]
+    assert "base" in blocker["reason"] and reason in blocker["reason"]
 
 
 def test_project_coverage_gates_current_and_explicit_history(annotated, tmp_path, capsys):

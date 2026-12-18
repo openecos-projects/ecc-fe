@@ -2054,7 +2054,10 @@ ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可�
   两边指向同一文件、CPU 顶层选成仿真顶层、缺少 CPU 清单或外壳清单缺文件时，
   会报 `handoff_inputs_unavailable`。即使用 `--allow-incomplete --no-check`
   也无法绕过。请按报错路径拆分输入，再重新验证。
-- 默认要求所有步骤都成功、且结果没有过期，否则报 `handoff_not_ready` 并列出原因。
+- 正式交接会按照运行参数核对步骤、顺序和工具。纯 RTL 需要四步，配置仿真的 RTL
+  和 CPU 需要五步。缺少步骤、成功记录缺少输入或输出指纹、无法核实结果是否过期，
+  都会报 `handoff_not_ready`。参与覆盖率合并的运行也要通过核对。
+  旧运行缺少来源记录时，使用诊断中的 `ecc-fe run --rerun` 重建证据。
 - 交接期间会锁定对应工作区。若有其他命令正在运行，返回 `workspace_busy`，请等它结束再交接。重新调用 `handoff` 时，如果步骤失败、尚未完成或结果过期，ECC-FE 会撤销当前输出目录中属于同一工作区的旧 `handoff.json`。其他目录里已复制的包不会自动更新。修复后先 `ecc-fe run --resume`，再执行原交接命令。
 - CPU 工程还要求仿真跑的是整套用例（`sim.cases` 为 `all`）。默认的运行只跑一个
   快速用例，说明不了 CPU 是否正确，所以同样报 `handoff_not_ready`。工程里的运行

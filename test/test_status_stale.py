@@ -160,11 +160,15 @@ def test_qor_distinguishes_historical_success_from_current_inputs(workspace_dir,
     assert _flow_path(workspace_dir).read_bytes() == stored
 
 
-@pytest.mark.parametrize("reason", ["busy", "legacy", "unreadable"])
+@pytest.mark.parametrize("reason", ["busy", "legacy", "unreadable", "missing_sim"])
 def test_qor_does_not_claim_unverified_results_are_current(workspace_dir, capsys, monkeypatch, reason):
     _mark_succeeded(workspace_dir, 5)
     if reason == "busy":
         monkeypatch.setattr("fecompiler.cli.handlers.report.workspace_lock_owner", lambda _: {"pid": 1})
+    elif reason == "missing_sim":
+        flow = json.loads(_flow_path(workspace_dir).read_text())
+        flow["steps"].pop()
+        _flow_path(workspace_dir).write_text(json.dumps(flow))
     elif reason == "legacy":
         flow = json.loads(_flow_path(workspace_dir).read_text())
         for step in flow["steps"]:

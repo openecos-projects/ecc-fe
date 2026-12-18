@@ -16,7 +16,7 @@ from fecompiler.cli.core.records import error_record, failure_record, normalize_
 from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.handlers.coverage_html import write_annotation
 from fecompiler.cli.project.layout import is_valid_run_id, resolve_run_dir
-from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
+from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing_workspace, read_json_object
 from fecompiler.data.step import StateEnum
 from fecompiler.engine.flow import stale_steps, step_output_fingerprint
 from fecompiler.engine.provenance import difftest_inputs
@@ -47,6 +47,12 @@ def _read_run(
     if workspace is None:
         raise ValueError("run not found")
     flow = read_json_object(Path(workspace["flow_path"]))
+    if policy is not None:
+        problem = flow_evidence_problem(workspace, flow.get("steps"))
+        if problem:
+            raise ValueError(problem)
+        if any(step.get("state") != StateEnum.Success.value for step in flow["steps"]):
+            raise ValueError("handoff requires a complete successful flow")
     if not any(
         isinstance(step, dict) and step.get("name") == "sim" and normalize_state(step.get("state")) == "success"
         for step in flow["steps"]
