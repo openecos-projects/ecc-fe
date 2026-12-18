@@ -1,0 +1,204 @@
+"""Run small RTL designs through strict verification and the handoff contract."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+import tomllib
+from pathlib import Path
+
+from stimulus_regression import cli
+
+DECODER = """
+module decoder(input logic [2:0] a, input logic en, output logic [7:0] y);
+  assign y = en ? (8'b1 << a) : 8'b0;
+endmodule
+"""
+
+DECODER_TB = """
+module tb;
+  logic [2:0] a;
+  logic en;
+  logic [7:0] y;
+  decoder dut(.*);
+  initial begin
+    for (int i = 0; i < 16; i++) begin
+      {en, a} = i[3:0];
+      #1;
+      for (int j = 0; j < 8; j++)
+        if (y[j] !== (en && (j == int'(a)))) $fatal(1, "decoder mismatch");
+    end
+    $display("PASS");
+    $finish;
+  end
+endmodule
+"""
+
+COUNTER = """
+module counter #(parameter WIDTH = 4)
+    (input logic clk, reset, enable, output logic [WIDTH-1:0] q);
+  always_ff @(posedge clk) begin
+    if (reset) q <= '0;
+    else if (enable) q <= q + WIDTH'(1);
+  end
+endmodule
+"""
+
+COUNTER_TB = """
+module tb #(parameter WIDTH = 4);
+  logic clk, reset, enable;
+  logic [WIDTH-1:0] q;
+  counter #(.WIDTH(WIDTH)) dut(.*);
+  task automatic tick;
+    #1; clk = 1; #1; clk = 0;
+  endtask
+  initial begin
+    if (WIDTH != 3) $fatal(1, "testbench parameter mismatch");
+    clk = 0; reset = 1; enable = 0;
+    tick();
+    if (q !== '0) $fatal(1, "reset mismatch");
+    reset = 0; enable = 1;
+    for (int i = 1; i <= 9; i++) begin
+      tick();
+      if (q !== WIDTH'(i % 8)) $fatal(1, "counter mismatch");
+    end
+    enable = 0;
+    tick();
+    if (q !== WIDTH'(1)) $fatal(1, "hold mismatch");
+    $display("PASS");
+    $finish;
+  end
+endmodule
+"""
+
+SAMPLES = (
+    ("decoder", DECODER, DECODER_TB, ("8'b1 << a", "8'b1 >> a"), None),
+    ("counter", COUNTER, COUNTER_TB, ("q + WIDTH'(1)", "q + WIDTH'(2)"), ["WIDTH=3"]),
+)
+
+
+def sample(root, name, rtl, bench, fault, parameters, *, bad=False):
+    project = root / (name + ("-fault" if bad else ""))
+    source = project.with_suffix(".sv")
+    source.write_text(rtl.replace(*fault) if bad else rtl)
+    testbench = root / f"tb_{name}.sv"
+    testbench.write_text(bench)
+    cli("init", str(project), "--kind", "rtl", "--top", name, "--rtl", str(source),
+        "--testbench", str(testbench), "--testbench-top", "tb")
+    with (project / "ecc-fe.toml").open("a", encoding="utf-8") as config:
+        config.write("\n[handoff]\nrequire_strict = true\nrequire_standalone = true\n")
+    options = ("--project", str(project), "--run-id", "check")
+    run_args = ("run", *options, "--set", "testbench.strict=true",
+                "--set", "testbench.pass_pattern=^PASS$")
+    if parameters:
+        run_args += ("--set", f"design.parameters={json.dumps(parameters)}")
+    print(shlex.join(("ecc-fe", *run_args)), flush=True)
+    records = cli(*run_args, fail="fault" if bad else "")
+    sim = next(row for row in records if row.get("step") == "sim")
+    report = Path(sim["report"]).with_name("cases.json")
+    case, = json.loads(report.read_text())["cases"]
+    assert case["ok"] is not bad, case
+    handoff_args = ("handoff", *options, "--bundle")
+    timing = None
+    if parameters:
+        timing = root / "counter-timing.toml"
+        fixture = Path(__file__).with_name("riscv") / "ysyx-timing.toml"
+        timing.write_text(fixture.read_text().replace("CLK_clock", "CLK_clk").replace("get_ports clock", "get_ports clk"))
+        handoff_args += ("--sdc", str(timing))
+    records = cli(*handoff_args, fail="fault" if bad else "")
+    manifest = project / "handoff/check/handoff.json"
+    if bad:
+        assert records[0]["error"] == "handoff_not_ready" and not manifest.exists(), records
+        assert any(f"{name} mismatch" in path.read_text() for path in
+                   (project / "runs/check/sim_verilator").rglob("*.log")), report
+        print(name, "fault blocked", flush=True)
+        return None
+    data = json.loads(manifest.read_text())
+    assert data["flow"]["status"] == "complete" and data["standalone_check"]["status"] == "pass"
+    design = data["design"]
+    assert design["top"] == name and design["parameters"] == (parameters or [])
+    expected_clock = ("clk", "detected") if parameters else (None, "none")
+    assert (design["clock_port"], design["clock_port_source"]) == expected_clock, design
+    assert case["design_parameters"] == {"applied": parameters or [], "not_applied": []}
+    sdc = data["constraints"]["sdc"]
+    if timing:
+        assert (manifest.parent / sdc["path"]).read_bytes() == timing.read_bytes()
+        assert sdc["sha256"] == hashlib.sha256(timing.read_bytes()).hexdigest()
+    else:
+        assert sdc is None
+    entry, = data["rtl"]["files"]
+    assert not data["rtl"]["headers"]
+    content = (manifest.parent / entry["path"]).read_bytes()
+    assert content == source.read_bytes()
+    assert entry["sha256"] == hashlib.sha256(content).hexdigest()
+    assert testbench.name not in (manifest.parent / data["rtl"]["filelist"]).read_text()
+    assert "--no-check" in str(cli(*handoff_args, "--no-check", fail="strict")[0]["blockers"])
+    assert not manifest.exists()
+    cli(*handoff_args)
+    print(name, "strict handoff accepted", manifest, flush=True)
+    return manifest
+
+
+def import_sample(ecc, root, manifest):
+    data = json.loads(manifest.read_text())
+    name = data["design"]["top"]
+    backend = root / f"backend-{name}"
+    subprocess.run([ecc, "init", backend.name, "--plain"], cwd=root, check=True)
+    command = [ecc, "rtl", "import", "--project", backend, "--from-fe", manifest, "--plain"]
+    result = subprocess.run(command, check=True, text=True, capture_output=True)
+    print(result.stdout, end="", flush=True)
+    design = tomllib.loads((backend / "ecc.toml").read_text())["design"]
+    assert design["top"] == name and design["rtl"] == ["rtl/design.f"], design
+    entry, = data["rtl"]["files"]
+    original = manifest.parent / entry["path"]
+    assert (backend / "rtl" / original.name).read_bytes() == original.read_bytes()
+    assert design.get("clock_port") == data["design"]["clock_port"]
+    filelist = (backend / "rtl/design.f").read_text().splitlines()
+    assert [line for line in filelist if line.startswith("-G ")] == [
+        f"-G {value}" for value in data["design"]["parameters"]
+    ]
+    sdc = data["constraints"]["sdc"]
+    if sdc:
+        assert (backend / design["sdc"]).read_bytes() == (manifest.parent / sdc["path"]).read_bytes()
+    else:
+        assert "no_clock=true" in result.stdout and "sdc" not in design
+
+    # Give the actual importer a copy with altered RTL, leaving the good export intact.
+    tampered = root / f"tampered-{name}"
+    shutil.copytree(manifest.parent, tampered)
+    with (tampered / entry["path"]).open("ab") as stream:
+        stream.write(b"\n")
+    rejected = subprocess.run([*command[:-2], tampered / manifest.name, "--plain", "--force"],
+                              text=True, capture_output=True)
+    assert rejected.returncode != 0 and "error=fe_handoff_file_changed" in rejected.stdout, rejected
+    assert (backend / "rtl" / original.name).read_bytes() == original.read_bytes()
+    print(name, "ECC import accepted; changed RTL refused", backend, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=Path("build/handoff-samples"))
+    parser.add_argument("--ecc", type=Path, help="ECC executable supporting rtl import --from-fe")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Run without -O to keep validation enabled")
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="run-", dir=output))
+    os.environ["XDG_STATE_HOME"] = str(root / "state")
+    print(root, flush=True)
+    for item in SAMPLES:
+        manifest = sample(root, *item)
+        sample(root, *item, bad=True)
+        if args.ecc:
+            import_sample(args.ecc.resolve(), root, manifest)
+
+
+if __name__ == "__main__":
+    main()

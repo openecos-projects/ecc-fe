@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '24 2 * * *'
 
 permissions:
   contents: read
@@ -38,10 +40,35 @@ jobs:
           uv run --frozen --group test --python 3.11 ecc-fe resource install yosys --version 20260827
           uv run --frozen --group test --python 3.11 ecc-fe resource install slang --version 11.0
           uv run --frozen --group test --python 3.11 ecc-fe resource install verilator --version 5.050
-          uv run --frozen --group test --python 3.11 ecc-fe resource install riscv-toolchain --version 2026.06.06
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            uv run --frozen --group test --python 3.11 ecc-fe resource install riscv-toolchain --version 2026.06.06
+          fi
 
       - name: Test acceptance entry point
         run: uv run --frozen --group test --python 3.11 pytest -q test/test_cli_acceptance.py test/test_rtl_review.py test/test_handoff.py
+
+      - uses: actions/checkout@v4
+        with:
+          repository: openecos-projects/ecc
+          ref: 46c3985e449d63c36487e03068e6aa0736465ef7
+          path: build/ecc-importer
+          persist-credentials: false
+
+      - name: Check RTL handoff and ECC import
+        shell: bash
+        run: |
+          tool_env="$RUNNER_TEMP/ecc-fe-tools.sh"
+          uv run --frozen --group test --python 3.11 ecc-fe resource env --shell bash > "$tool_env"
+          source "$tool_env"
+          export ECC_IMPORT_SOURCE="$GITHUB_WORKSPACE/build/ecc-importer"
+          importer="$RUNNER_TEMP/ecc-import"
+          cat > "$importer" <<'SH'
+          #!/bin/sh
+          export PYTHONPATH="$ECC_IMPORT_SOURCE"
+          exec uv run --no-project --python 3.11 --with typer==0.29.2 --with tomli-w==1.2.0 --with packaging==25.0 --with pyyaml==6.0.3 python -m chipcompiler.cli.main "$@"
+          SH
+          chmod +x "$importer"
+          uv run --frozen --group test --python 3.11 python -B test/handoff_sample_regression.py --ecc "$importer"
 
       - name: Run CLI acceptance
         shell: bash
@@ -49,7 +76,11 @@ jobs:
           tool_env="$RUNNER_TEMP/ecc-fe-tools.sh"
           uv run --frozen --group test --python 3.11 ecc-fe resource env --shell bash > "$tool_env"
           source "$tool_env"
-          uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py
+          suites=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            suites=(--suite combinational --suite sequential)
+          fi
+          uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py "${suites[@]}"
 
       - name: Run static CDC and RDC acceptance
         shell: bash
@@ -67,6 +98,8 @@ jobs:
         with:
           name: ecc-fe-cli-acceptance
           path: |
+            build/handoff-samples/**/handoff/*/**
+            build/handoff-samples/**/sim_verilator/report/cases.json
             build/cli-acceptance/*/summary.json
             build/cli-acceptance/*/*/*.log
             build/cli-acceptance/**/sim_verilator/report/cases.json
