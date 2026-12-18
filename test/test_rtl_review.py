@@ -1510,6 +1510,53 @@ def test_gates_driving_async_reset_pins(kind, ports, warnings):
     assert len(_reset_logic_issues(module)) == warnings
 
 
+def _clockcross_paths(*domains, crossing=False):
+    return {
+        "domains": {name: {"derived_clocks": []} for name in domains},
+        "reset_domains": {}, "reset_crossings": [],
+        "stats": {"storage_bits": len(domains), "crossings": int(crossing), "reset_crossings": 0},
+        "crossings": [{
+            "from_domain": domains[0], "to_domain": domains[1], "from": "src", "to": "q",
+            "bits": 1, "status": "violation", "detail": "CDC-UNSYNC",
+        }] if crossing else [],
+    }
+
+
+@pytest.mark.parametrize("bad", [
+    {"domains": None}, {"domains": {"A": None}}, {"domains": {"A": {"derived_clocks": [[]]}}},
+    {"reset_domains": []}, {"reset_crossings": None}, {"crossings": None},
+    {"stats": {"storage_bits": 1, "crossings": 0, "reset_crossings": 0}},
+    {"stats": {"storage_bits": 0, "crossings": 1, "reset_crossings": 0}},
+    {"stats": {"storage_bits": 0, "crossings": 0, "reset_crossings": 1}},
+    {"stats": {"storage_bits": 0, "crossings": False, "reset_crossings": 0}},
+    {"summary": {"error": False, "warning": 0, "info": 0}},
+    _clockcross_paths("A", "B", crossing=True),
+])
+def test_clockcross_cannot_pass_with_partial_or_contradictory_evidence(bad):
+    from fecompiler.tools.review.crossings import _valid_report
+
+    clean = {
+        "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": True,
+        "summary": {"error": 0, "warning": 0, "info": 0}, "notes": [], "findings": [],
+        **_clockcross_paths(),
+    }
+    assert _valid_report(clean, 0, "top")
+    assert not _valid_report({**clean, **bad}, 0, "top")
+    for field in ("domains", "crossings", "reset_domains", "reset_crossings"):
+        assert not _valid_report({k: v for k, v in clean.items() if k != field}, 0, "top")
+
+
+def test_missing_clock_on_storage_is_not_a_combinational_design():
+    from fecompiler.tools.review.clock_constraints import constraint_coverage
+
+    data = {"notes": [], **_clockcross_paths()}
+    assert constraint_coverage(data, {}, None)["status"] == "no_clocks"
+    for names in (("<none>",), ("A", "<none>")):
+        coverage = constraint_coverage({"notes": [], **_clockcross_paths(*names)}, {}, None)
+        assert coverage["status"] == "needs_review"
+        assert "storage" in coverage["clock_warnings"][0]
+
+
 def test_crossing_report_gate_waiver_and_failed_retries(tmp_path, monkeypatch):
     from fecompiler.tools.common.process import ToolResult
     from fecompiler.tools.review import crossings
@@ -1541,7 +1588,8 @@ def test_crossing_report_gate_waiver_and_failed_retries(tmp_path, monkeypatch):
         assert not output.exists()
         output.write_text(json.dumps({
             "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": False,
-            "summary": {"error": 1, "warning": 0, "info": 0}, "stats": {}, "notes": [],
+            "summary": {"error": 1, "warning": 0, "info": 0}, "notes": [],
+            **_clockcross_paths("clk_a", "clk_b", crossing=True),
             "findings": [{
                 "rule": "CDC-UNSYNC", "message": "Direct crossing", "severity": "error",
                 "from": "src", "to": "q", "from_location": f"{rtl}:3", "to_location": f"{rtl}:4",
@@ -1584,7 +1632,8 @@ def test_crossing_report_gate_waiver_and_failed_retries(tmp_path, monkeypatch):
         output = Path(args[0][args[0].index("--output") + 1])
         output.write_text(json.dumps({
             "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": True,
-            "summary": {"error": 0, "warning": 0, "info": 0}, "stats": {}, "notes": [],
+            "summary": {"error": 0, "warning": 0, "info": 0}, "notes": [],
+            **_clockcross_paths(),
             "findings": [],
         }))
         return ToolResult(0, "")
@@ -1642,8 +1691,8 @@ def test_review_checks_implicit_sdc_relations_and_keeps_explicit_errors(tmp_path
         error = any(groups in path.read_text() for path in paths)
         output.write_text(json.dumps({
             "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": not error,
-            "domains": {"B": {}, "A": {}}, "stats": {"crossings": int(error)}, "notes": [],
-            "crossings": [{"from_domain": "A", "to_domain": "B"}] if error else [],
+            **_clockcross_paths("A", "B", crossing=error),
+            "notes": [],
             "summary": {"error": int(error), "warning": 0, "info": 0},
             "findings": [{
                 "rule": "CDC-UNSYNC", "message": "Direct crossing", "severity": "error",
@@ -1706,7 +1755,9 @@ def test_review_clock_groups_cover_remaining_domains_and_reject_ambiguous_names(
         _clock_groups(None, [])
 
 
-@pytest.mark.parametrize("reference", ["EXT", "{EXT}", "[get_clocks EXT]"])
+@pytest.mark.parametrize("reference", [
+    "EXT", "{EXT}", '"EXT"', "[get_clocks EXT]", "[get_clocks {EXT}]", '[get_clocks "EXT"]',
+])
 def test_input_only_clock_coverage(tmp_path, reference):
     from fecompiler.tools.review.clock_constraints import constraint_coverage, read_clocks
 
@@ -1721,6 +1772,40 @@ def test_input_only_clock_coverage(tmp_path, reference):
     assert coverage["input_clocks"] == ["EXT"]
     path.write_text(path.read_text() + "create_clock -period 5 [get_ports clk_b]\n")
     assert constraint_coverage(report, {}, read_clocks(path))["status"] == "checked"
+
+
+def test_input_clock_commands_do_not_admit_dynamic_or_commented_out_groups(tmp_path):
+    from fecompiler.tools.review.clock_constraints import read_clocks
+
+    path = tmp_path / "input.sdc"
+    path.write_text("create_clock -name A -period 4; set_input_delay 1 -clock [get_clocks {A}] [get_ports d]\n"
+                    "set_input_delay -clock B 2 [get_ports e]; # ignored; set_input_delay -clock C 1 d\n")
+    clocks = read_clocks(path)
+    assert clocks.inputs == {"A", "B"} and clocks.complete
+    path.write_text('set_input_delay -clock "$external" 1 [get_ports d]\n'
+                    'set_input_delay -clock [get_clocks {A B}] 1 [get_ports e]\n'
+                    'set x {example; set_input_delay -clock C 1 d}\n')
+    clocks = read_clocks(path)
+    assert not clocks.inputs and not clocks.complete
+
+
+def test_clock_name_conflicts_require_distinct_active_unbound_ports():
+    from fecompiler.tools.review.clock_constraints import clock_name_conflicts
+
+    module = {
+        "ports": {name: {"direction": "input", "bits": [bit]} for name, bit in (("a", 2), ("b", 3))},
+        "cells": {"src": {"type": "$dff", "connections": {"CLK": [2]}},
+                  "dst": {"type": "$adff", "connections": {"CLK": [3]}}},
+    }
+    domains = {"b": {"derived_clocks": ["a"]}}
+    warning, = clock_name_conflicts(module, domains)
+    assert "'a'" in warning and "'b'" in warning and "review.sdc" in warning
+    assert not clock_name_conflicts(module, {**domains, "dst": {"derived_clocks": ["b"]}})
+    module["ports"]["b"]["bits"] = [2]
+    assert not clock_name_conflicts(module, domains)
+    module["ports"]["b"]["bits"] = [3]
+    del module["cells"]["dst"]
+    assert not clock_name_conflicts(module, domains)
 
 
 def test_group_divider_only_with_unambiguous_evidence(tmp_path):
@@ -1838,6 +1923,16 @@ def test_reset_bypass_requires_a_live_same_edge_release_chain():
     cells["raw"]["parameters"]["CLK_POLARITY"] = "1"
     cells["safe"]["parameters"]["ARST_POLARITY"] = "1"
     assert not reset_bypass_issues(module)
+    # Active-low raw reset, active-high release. Both stages must reset high
+    # and the first stage must shift in the inactive value.
+    cells["chain"]["parameters"]["ARST_VALUE"] = "11"
+    assert not reset_bypass_issues(module)
+    cells["chain"]["connections"]["D"][0] = "0"
+    inverted, = reset_bypass_issues(module)
+    assert inverted["evidence"] == issue["evidence"]
+    cells["chain"]["parameters"]["ARST_VALUE"] = "10"
+    assert not reset_bypass_issues(module)
+    cells["chain"]["parameters"]["ARST_VALUE"] = "00"
     cells["safe"]["parameters"]["ARST_POLARITY"] = "0"
     for start in ("0", 5, 6):
         cells["chain"]["connections"]["D"] = [start, 4]

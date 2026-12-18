@@ -124,6 +124,8 @@ always @(posedge gated_clk) q <= ~q;"""), AB),
     "div_data": (design(DIVIDER.replace("div <= ~div", "div <= d"), SINGLE), DIV),
     "div_wrong": (design(DIVIDER.replace("posedge clk_a", "posedge clk_b")), DIV + B),
     "external": (design("always @(posedge clk_b) q <= d;"), A + B),
+    "external_braced": (design("always @(posedge clk_b) q <= d;"),
+                        A.replace("-clock A", "-clock [get_clocks {A}]") + B),
     "virtual": (design("always @(posedge clk_b) q <= d;", "input clk_b, d, output reg q"),
                 A.replace(" [get_ports clk_a]", "") + B),
     "level_no_groups": (design(SYNC), A + B),
@@ -131,6 +133,7 @@ always @(posedge gated_clk) q <= ~q;"""), AB),
     "level_exclusive": (design(SYNC), AB.replace("-asynchronous", "-logically_exclusive")),
     "missing_sdc": (design(DIRECT), None),
     "wrong_clock": (design(DIRECT), AB.replace("clk_b", "typo")),
+    "clock_alias": (design(DIRECT), A.replace(" A ", " clk_b ")),
     "no_groups": (design(DIRECT), A + B),
     "untyped_input": (design("always @(posedge clk_a) q <= d;", SINGLE), A.split("set_input_delay")[0]),
 }
@@ -170,6 +173,13 @@ CASES["reset_other_clk"] = (
 CASES["reset_high"] = (
     reset.replace("negedge", "posedge").replace("!rst_n", "rst_n").replace("!released", "released")
     .replace("{released, meta} <= 0", "{released, meta} <= 3").replace("1'b1", "1'b0"), A,
+)
+CASES["release_high"] = (
+    reset.replace("negedge released", "posedge released").replace("!released", "released")
+    .replace("{released, meta} <= 0", "{released, meta} <= 3").replace("1'b1", "1'b0"), A,
+)
+CASES["release_low"] = (
+    reset.replace("negedge rst_n", "posedge rst_n").replace("!rst_n", "rst_n"), A,
 )
 CASES["reset_vector"] = (
     reset.replace("reg meta, released;", "reg [1:0] chain;\nwire released = chain[1];")
@@ -226,6 +236,7 @@ PRIMARY = {
     "div_data": {"CDC-UNSYNC"},
     "div_wrong": {"CDC-UNSYNC"},
     "external": {"CDC-UNSYNC"},
+    "external_braced": {"CDC-UNSYNC"},
     "virtual": {"CDC-UNSYNC"},
     "missing_sdc": {"CDC-UNSYNC"},
     "wrong_clock": {"CDC-UNSYNC"},
@@ -237,6 +248,8 @@ PRIMARY = {
     "reset_bypass": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
     "two_bypasses": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
     "reset_high": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
+    "release_high": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
+    "release_low": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
     "reset_vector": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
     "reset_three": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
     "reset_other_clk": {"CDC-UNSYNC", "RST-UNSYNC"},
@@ -251,20 +264,24 @@ ADVISORY = {
     "reset_logic": {"RDC-005"},
     "gated": {"CDC-010"},
     "wrong_clock": {"CDC-001", "CDC-021"},
+    "clock_alias": {"CDC-021"},
     "level_partial": {"CDC-021"},
     "untyped_input": {"CDC-011"},
     "two_bypasses": {"RDC-008"},
+    "release_high": {"RDC-007"},
+    "release_low": {"RDC-007"},
     "reset_other_clk": {"CDC-001"},
 }
 BLOCKING = {
     "direct", "reconvergence", "reset_domains", "missing_sdc", "wrong_clock", "no_groups",
-    "div_async", "div_data", "div_wrong", "external", "virtual", "reset_other_clk",
+    "div_async", "div_data", "div_wrong", "external", "external_braced", "virtual", "reset_other_clk",
 }
 # A synchronized path can expose an omitted relationship without blocking Review.
 CONSERVATIVE_PAIRS = {
     "pulse_implicit": [["A", "B"]],
     "level_no_groups": [["A", "B"]], "no_groups": [["A", "B"]],
     "external": [["A", "B"]], "virtual": [["A", "B"]],
+    "external_braced": [["A", "B"]],
     "div_wrong": [["A", "DIV"]], "div_data": [["A", "DIV"]],
 }
 LIMITS = {
@@ -291,7 +308,7 @@ def main() -> None:
             expected = "violations" if name in ADVISORY else "completed"
             if sdc is None:
                 expected = "skipped"
-            elif name in {"wrong_clock", "level_partial"}:
+            elif name in {"wrong_clock", "level_partial", "clock_alias"}:
                 expected = "partial"
             actual = (code, report["clockcross"]["status"], primary, buddy["status"], advisory)
             target = (
@@ -310,6 +327,10 @@ def main() -> None:
                     if issue["severity"] != "warning" or not issue["line"] or Path(issue["source"]).stem != name:
                         failures.append(f"{name}: missing source warning {issue}")
             coverage = report["clockcross"].get("constraints", {})
+            if name == "clock_alias":
+                target = (1, "failed", set(), expected, ADVISORY[name])
+                if coverage.get("status") != "incomplete" or "collides" not in report["clockcross"].get("reason", ""):
+                    failures.append(f"{name}: expected an ambiguous clock error, got {coverage}")
             pairs = CONSERVATIVE_PAIRS.get(name, [])
             if coverage.get("conservative_only_pairs") != pairs:
                 failures.append(f"{name}: expected extra clock pairs {pairs}, got {coverage}")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,7 +18,26 @@ _DIVIDER = re.compile(
     rf"create_generated_clock -name ({_NAME}) -source \[get_ports ({_NAME})\] "
     rf"-divide_by 2 \[get_nets ({_NAME})\]"
 )
-_INPUT_CLOCK = re.compile(rf" -clock (?:({_NAME})|\{{({_NAME})\}}|\[get_clocks ({_NAME})\])(?= |$)")
+_LITERAL = rf'(?:({_NAME})|\{{ *({_NAME}) *\}}|"({_NAME})")'
+_INPUT_CLOCK = re.compile(rf" -clock (?:{_LITERAL}|\[ *get_clocks {_LITERAL} *\])(?= |$)")
+
+
+def _commands(text: str) -> Iterator[str]:
+    """Split simple command lists only at unquoted, top-level semicolons."""
+    for line in text.replace("\\\n", " ").splitlines():
+        rest = " ".join(line.split())
+        while rest and not rest.startswith("#"):
+            command, _, tail = rest.partition(";")
+            if (
+                "\\" in command or command.count('"') % 2
+                or command.count("{") != command.count("}")
+                or command.count("[") != command.count("]")
+            ):
+                yield rest
+                break
+            if command.strip():
+                yield command.strip()
+            rest = tail.lstrip()
 
 
 @dataclass
@@ -37,18 +57,19 @@ def read_clocks(sdc: Path) -> ClockDeclarations:
         text = sdc.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return ClockDeclarations(complete=False)
-    for line in text.replace("\\\n", " ").splitlines():
-        command = " ".join(line.split())
-        if not command or command.startswith("#"):
-            continue
-        if any(char in command for char in ';$"\\'):
+    for command in _commands(text):
+        if any(char in command for char in ";$\\"):
             clocks.complete = False
         if command.startswith("set_input_delay "):
             match = _INPUT_CLOCK.search(command)
             if match:
                 clocks.inputs.add(next(name for name in match.groups() if name))
+                if '"' in command[:match.start()] + command[match.end():]:
+                    clocks.complete = False
             else:
                 clocks.complete = False
+        elif '"' in command:
+            clocks.complete = False
         elif clock := _CLOCK.fullmatch(command):
             name, period, port = clock.groups()
             name = name or port
@@ -74,6 +95,36 @@ def read_clocks(sdc: Path) -> ClockDeclarations:
         elif not command.startswith(("set_clock_groups ", "set_output_delay ", "set_false_path ")):
             clocks.complete = False
     return clocks
+
+
+def clock_name_conflicts(module: dict, domains: dict) -> list[str]:
+    """Detect an SDC alias that masks a different, directly clocked input."""
+    # Clockcross names an unconstrained clock after its net. If an SDC
+    # clock already has that name, the report can fold both domains into one.
+    driven = {
+        bit for cell in module.get("cells", {}).values()
+        if cell.get("type") in {
+            "$dff", "$dffe", "$adff", "$adffe", "$aldff", "$aldffe",
+            "$sdff", "$sdffe", "$sdffce", "$dffsr", "$dffsre",
+        }
+        for bit in cell["connections"]["CLK"] if isinstance(bit, int)
+    }
+    ports = {
+        name: port["bits"][0] for name, port in module.get("ports", {}).items()
+        if port["direction"] == "input" and len(port["bits"]) == 1 and port["bits"][0] in driven
+    }
+    # An input explicitly represented in a different domain has its own
+    # binding and does not use its port name as an inferred domain.
+    bound = {net for info in domains.values() for net in info.get("derived_clocks", [])}
+    conflicts = []
+    for name in sorted((ports.keys() & domains.keys()) - bound):
+        for target in domains[name].get("derived_clocks", []):
+            if target in ports and ports[target] != ports[name]:
+                conflicts.append(
+                    f"Clock name '{name}' on '{target}' collides with the inferred clock on input '{name}'. "
+                    "Declare both input clocks with distinct names in review.sdc."
+                )
+    return conflicts
 
 
 def _divider_sources(module: dict) -> dict[int, int]:
@@ -144,7 +195,10 @@ def constraint_coverage(report: dict, conservative: dict, clocks: ClockDeclarati
             or "create_clock without" in note or "create_generated_clock without" in note
         )
     ]
-    if clocks is None:
+    if "<none>" in report.get("domains", {}):
+        notes.append("Clockcross reports storage without a resolved clock. Check clock pins and constant drivers.")
+        status = "needs_review"
+    elif clocks is None:
         status = "inferred" if active else "no_clocks"
     elif notes or extra or undeclared or not clocks.complete:
         status = "needs_review"

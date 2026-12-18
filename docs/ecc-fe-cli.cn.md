@@ -853,6 +853,10 @@ ecc-fe run --run-id crossings --to review
 - `unavailable` 或 `skipped` 表示缺少工具、Yosys 未成功或顶层参数覆盖超出整数范围。
   这时仍可查看其他检查的结果。安装工具后可执行 `ecc-fe run --run-id crossings --only review --force`。
 - `failed` 或 `timeout` 表示执行失败、报告异常或超时，review 会停止。
+  Clockcross 报告必须提供时钟域、复位域和两类路径列表，且路径数量与统计值一致。
+  组合电路可以返回空表，缺少字段时不能确认检查覆盖范围。
+  如果存在存储位却没有任何域记录，Review 会拒绝该报告。如果工具明确报告
+  `<none>` 域，检查结果标为 `needs_review`，请核对时钟引脚与常量驱动。
 
 例如，寄存器直接采样另一个异步时钟域的信号时，查 `CDC-UNSYNC`。
 两个寄存器共用时钟但发送端能够独立异步复位时，查 `RDC-CROSS`。
@@ -869,7 +873,9 @@ Clockcross 运行后，ECC-FE 还会在合并报告里给出以下两类警告�
 - `RDC-RESET-BYPASS` 指出直接使用原始异步复位的寄存器。同一时钟和触发沿下，
   如果已有至少两级寄存器逐拍移入复位无效电平，且末级实际驱动其他寄存器的
   异步复位引脚，请对照 `evidence.endpoint` 和 `evidence.release_nets`
-  核查旁路是否符合设计意图。
+  核查旁路是否符合设计意图。同步链可以转换极性。例如原始复位低有效时，
+  两级寄存器异步置 1、随后逐拍移入 0，可为高有效复位引脚提供同步释放。
+  判断时请核对末级所驱动引脚的有效电平。
 
 默认由工具推断时钟关系。要提供时钟约束，可在工程里写 `clocks.sdc`，例如
 
@@ -882,7 +888,9 @@ set_clock_groups -asynchronous -group {A} -group {B}
 执行 `ecc-fe run --run-id constrained --to review --set review.sdc=clocks.sdc`。
 Clockcross 默认将约束文件中声明的时钟视为相关时钟。为防止遗漏异步分组，
 Review 会将寄存器等使用的时钟和 `set_input_delay -clock` 直接指定的输入时钟
-一起纳入复查。这样，即使外部时钟只负责发送输入数据，也会检查它到接收端的路径。
+一起纳入复查。支持单个字面时钟名，如 `A`、`"A"`、`{A}` 和 `[get_clocks {A}]`。
+即使外部时钟只负责发送输入数据，也会检查它到接收端的路径。
+动态 Tcl 表达式需要人工复核，ECC-FE 不执行这些表达式。
 两轮都保留原文件中的互斥约束。复查结果见 `clockcross_domains.json`，两轮的问题在
 `rtl_review.json` 中合并去重。复查失败或超时会阻止 Review 通过。
 
@@ -890,6 +898,10 @@ Review 会将寄存器等使用的时钟和 `set_input_delay -clock` 直接指�
 `--set review.sdc=clocks.sdc --set 'review.sync_groups=["A,B"]'`。
 每组至少填写两个报告中的有效时钟名，各组不能重叠。
 分组仅影响复查，原始约束中明确声明的异步路径仍会检查。只有一组时省去复查。
+如果把 `clk_a` 的时钟命名为 `clk_b`，而另一个实际驱动寄存器的输入 `clk_b`
+没有单独声明，工具可能将两个时钟域合并。Review 检出此类重名时会停止，
+请在 `review.sdc` 中为两个输入分别声明不同的时钟名称。
+
 对于下面的二分频声明，Review 会核对展平网表。只有确认单比特寄存器由
 `clk_a` 直接驱动，且每个有效沿都执行 `div <= ~div` 时，才自动把 A 和 DIV
 放入同一组。源时钟不匹配、带使能或时钟来源有歧义时，保留独立复查。
@@ -936,7 +948,8 @@ ecc-fe run --run-id dual --to review --set review.sdc=clocks.sdc
 uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py --suite crossings
 ```
 
-该套件跑 44 个 CDC/RDC 用例，包括跨域违例、复位旁路、黑盒和跳过的时钟约束。
+该套件跑 48 个 CDC/RDC 用例，包括跨域违例、外部输入时钟、时钟重名、
+复位极性转换与旁路、黑盒和跳过的时钟约束。
 汇总中的 `review_reports` 指向每个用例的结构化报告。CI 显式运行此套件。
 本地默认的组合、时序和 CPU 验收仍沿用原有的工具要求。
 
