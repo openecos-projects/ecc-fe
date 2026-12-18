@@ -157,6 +157,8 @@ def test_rtl_review_uses_design_scope_for_generic_rtl(tmp_path: Path, monkeypatc
 
 
 def test_qor_reports_recorded_review_and_changes_to_project_rtl(tmp_path, monkeypatch, capsys):
+    # In-process CLI activation must not export the host's registered SoC to later tests.
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     _mock_successful_yosys_precheck(monkeypatch)
     source = tmp_path / "buffer.sv"
     source.write_text("module buffer_top(input a, output y); assign y = a; endmodule\n")
