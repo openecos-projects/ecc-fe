@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from fecompiler.allflow.profile import GENERIC_RTL, has_testbench, user_top_module
@@ -48,6 +49,7 @@ from fecompiler.tools.common.sv_module import (
     strip_sv_comments,
 )
 from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path
+from fecompiler.tools.slang.discovery import DiscoveryError, read_interface
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.program import invoked
 
@@ -178,7 +180,9 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         policy_context = replace(context, workspace_mode=False, project_dir=parent) if parent else context
         evidence = _check_policy(policy, policy_context, workspace, flow.get("steps", []))
         blockers.extend({"step": "sim", "reason": reason} for reason in evidence["failures"])
-    skipped_required = policy.get("require_standalone") and not command_input.check
+    strict = bool(policy.get("require_strict"))
+    require_check = policy.get("require_standalone") or strict
+    skipped_required = require_check and not command_input.check
     if skipped_required:
         blockers.append({"step": "handoff", "reason": "standalone elaboration required: --no-check"})
     if blockers and not command_input.allow_incomplete:
@@ -281,12 +285,23 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
                 constraints, destination, bundle=command_input.bundle
             )
         }
-        check = (
-            {"status": "skipped", "reason": "--no-check"}
-            if not command_input.check
-            else _standalone_check(rtl, design, destination)
-        )
-        if policy.get("require_standalone") and command_input.check and check["status"] == "skipped":
+        if not command_input.check:
+            check = {"status": "skipped", "reason": "--no-check"}
+        elif strict:
+            with TemporaryDirectory(prefix="ecc-fe-clock-") as scratch:
+                ast = Path(scratch).resolve() / "design.json"
+                check = _standalone_check(rtl, design, destination, ast=ast)
+                if check["status"] == "pass":
+                    try:
+                        _verify_clock(ast, design)
+                    except DiscoveryError as error:
+                        reason = f"clock verification failed ({error.code}): {error}"
+                        blockers.append({"step": "handoff", "reason": reason})
+                        if not command_input.allow_incomplete:
+                            return _not_ready(context, destination, blockers, {"reason": reason})
+        else:
+            check = _standalone_check(rtl, design, destination)
+        if require_check and command_input.check and check["status"] == "skipped":
             reason = f"standalone elaboration required: {check['reason']}"
             if not command_input.allow_incomplete:
                 return CommandResult.err([error_record("handoff_not_ready", reason=reason)])
@@ -1037,8 +1052,15 @@ def _bundle(inputs: dict[str, Any], destination: Path) -> dict[str, Any]:
     }
 
 
+def _verify_clock(ast: Path, design: dict) -> None:
+    port = design["clock_port"]
+    if design["clock_port_source"] is None:
+        raise DiscoveryError("clock_port_unknown", "Specify the primary clock with --clock.", "clock")
+    read_interface(ast, design["top"], port, verify_clock=True)
+
+
 def _standalone_check(
-    rtl: dict[str, Any], design: dict[str, Any], destination: Path
+    rtl: dict[str, Any], design: dict[str, Any], destination: Path, *, ast: Path | None = None,
 ) -> dict[str, Any]:
     """Elaborate exactly what the manifest describes, and nothing else.
 
@@ -1055,6 +1077,8 @@ def _standalone_check(
         "--allow-use-before-declare",
         "--timescale", FRONTEND_TIMESCALE,
     ]
+    if ast is not None:
+        command.extend(["--ast-json", str(ast), "--ast-json-detailed-types"])
     for define in (*FRONTEND_DEFINES, *rtl["defines"]):
         command.extend(["-D", str(define)])
     for incdir in rtl["incdirs"]:

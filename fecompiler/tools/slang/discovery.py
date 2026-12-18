@@ -82,13 +82,22 @@ def _inspect(
         raise DiscoveryError("discovery_timeout", "Slang timed out during RTL discovery.")
     if result.returncode:
         raise DiscoveryError("discovery_failed", f"Slang could not elaborate the design: {result.output.strip()}")
+    return read_interface(ast, top, clock, simulation=simulation)
+
+
+def read_interface(
+    ast: Path, top: str, clock: str | None, *, simulation: bool = False,
+    verify_clock: bool = False,
+) -> dict[str, Any]:
+    """Read a detailed Slang AST from discovery or standalone elaboration."""
     try:
         # Slang includes all nested instances. Bound the in-memory JSON decode.
         if ast.stat().st_size > 128 * 1024 * 1024:
             raise DiscoveryError(
                 "discovery_too_large", "Slang AST exceeds 128 MiB. Use --kind rtl --top without --auto."
             )
-        return _interface(json.loads(ast.read_bytes()), top, clock, simulation=simulation)
+        return _interface(json.loads(ast.read_bytes()), top, clock, simulation=simulation,
+                          verify_clock=verify_clock)
     except DiscoveryError:
         raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
@@ -239,7 +248,8 @@ def _branch_targets(members: list[dict]) -> list[dict]:
 
 
 def _interface(
-    tree: dict[str, Any], top: str, clock: str | None, *, simulation: bool = False
+    tree: dict[str, Any], top: str, clock: str | None, *, simulation: bool = False,
+    verify_clock: bool = False,
 ) -> dict[str, Any]:
     roots = [m for m in tree["design"]["members"] if m["kind"] == "Instance"]
     if not roots:
@@ -278,13 +288,27 @@ def _interface(
             "clock",
         )
     resets = [name for name in inputs if _RESET.search(name)]
-    edges = _edge_inputs(members, simulation=simulation)
+    edges = _edge_inputs(members, simulation=simulation or (verify_clock and not clock))
     candidates = [
         name for name in inputs
         if name not in resets and (name in edges or _CLOCK.search(name))
     ]
     if clock and clock not in inputs:
         raise DiscoveryError("clock_port_not_found", f"--clock must name a one-bit input of {root['name']}.", "clock")
+    if verify_clock:
+        triggered = sorted(set(edges) - set(resets))
+        if clock and triggered and clock not in triggered:
+            raise DiscoveryError(
+                "clock_port_mismatch",
+                f"Clock {clock} does not match edge-sensitive inputs ({', '.join(triggered)}). Check --clock.",
+                "clock",
+            )
+        if not clock and (edges or candidates):
+            signals = sorted(set(edges).union(candidates))
+            raise DiscoveryError(
+                "clock_port_unknown",
+                f"Cannot confirm a clockless design ({', '.join(signals)}). Specify --clock.", "clock",
+            )
     if not clock and len(candidates) > 1:
         raise DiscoveryError(
             "clock_port_ambiguous", f"Possible clocks ({', '.join(candidates)}). Select one with --clock.", "clock"

@@ -145,6 +145,44 @@ def sample(root, name, rtl, bench, fault, parameters, *, bad=False):
     return manifest
 
 
+def strict_inputs(root):
+    project = root / "phase"
+    source = root / "phase.sv"
+    source.write_text(COUNTER.replace("clk", "phase"))
+    bench = root / "phase_tb.sv"
+    tb = COUNTER_TB.replace("clk", "phase")
+    bench.write_text(tb)
+    cli("init", str(project), "--kind", "rtl", "--top", "counter", "--rtl", str(source),
+        "--testbench", str(bench), "--testbench-top", "tb")
+    with (project / "ecc-fe.toml").open("a") as config:
+        config.write("\n[handoff]\nrequire_strict = true\n")
+    args = ("--project", str(project))
+    settings = ("--set", "testbench.strict=true", "--set", "testbench.pass_pattern=^PASS$",
+                "--set", 'design.parameters=["WIDTH=3"]')
+    cli("run", *args, *settings)
+    manifest = project / "handoff/default/handoff.json"
+    for options, reason in [
+        ((), "clock_port_unknown"), (("--clock", "enable"), "clock_port_mismatch"),
+        (("--no-check",), "--no-check"),
+    ]:
+        result = cli("handoff", *args, *options, fail=reason)
+        assert result[0]["error"] == "handoff_not_ready" and reason in str(result[0]["blockers"]), result
+        assert not manifest.exists()
+    cli("handoff", *args, "--allow-incomplete")
+    assert json.loads(manifest.read_text())["flow"]["status"] == "incomplete"
+    result = cli("handoff", *args, "--clock", "phase")[-1]
+    assert result["status"] == "complete" and result["clock_port"] == "phase"
+
+    bench.write_text(tb.replace(".WIDTH(WIDTH)", ".WIDTH(4)"))
+    cli("run", *args, "--run-id", "conflict", *settings, fail="parameter_mismatch")
+    report = project / "runs/conflict/sim_verilator/report/cases.json"
+    case, = json.loads(report.read_text())["cases"]
+    assert case["failure"]["kind"] == "parameter_mismatch", case
+    blocked = cli("handoff", *args, "--run-id", "conflict", "--clock", "phase", fail="conflict")
+    assert blocked[0]["error"] == "handoff_not_ready", blocked
+    print("strict clock and parameter checks passed", flush=True)
+
+
 def import_sample(ecc, root, manifest):
     data = json.loads(manifest.read_text())
     name = data["design"]["top"]
@@ -193,6 +231,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="run-", dir=output))
     os.environ["XDG_STATE_HOME"] = str(root / "state")
     print(root, flush=True)
+    strict_inputs(root)
     for item in SAMPLES:
         manifest = sample(root, *item)
         sample(root, *item, bad=True)

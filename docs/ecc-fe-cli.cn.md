@@ -1708,7 +1708,13 @@ require_standalone = true
   设置比例门槛前要先在仿真中采集代码覆盖率。临时报告选项只影响当次报告。
 - `require_strict` 要求 RTL 仿真启用 `testbench.strict`。必跑项写完整用例名，含种子时如
   `fifo[seed=17]`。`require_plan` 要求功能覆盖计划通过，`allow_waivers=false` 拒绝带豁免的计划。
-  `require_standalone` 要求 Slang 成功独立展开交接设计，缺工具和 `--no-check` 都会阻止完整交接。
+  `require_standalone` 和 `require_strict` 都要求 Slang 成功独立展开交接设计，缺工具和
+  `--no-check` 都会阻止完整交接。
+- `require_strict` 还核对导出设计的时钟。已指定的主时钟必须是单比特输入，且不能与可追踪的
+  边沿输入冲突。无法确认无时钟时会拒绝完整交接。例如计数器由 `posedge phase` 触发，
+  可用 `ecc-fe handoff --clock phase` 明确指定。多时钟设计仍需另行检查跨域和时序约束。
+  对 SystemVerilog 测试平台，严格仿真核对展开后的设计和仿真实例参数，
+  `cases.json` 的 `parameter_check` 可用于定位不一致。外部报告与约束内容的绑定见下节。
 - 默认只采用本轮。需要计入历史时在同一表里写 `merge_runs = ["base"]`，可按从早到晚列出多轮。
   各轮都要满足用例和功能要求。加上 `fail_on_regression = true` 后，独立比较本轮与首轮的
   行与分支、翻转覆盖率。任一指标下降都会阻止完整交接，即使合并比例达标。

@@ -1014,6 +1014,24 @@ def test_external_approval_is_bound_to_current_export(external, project, rtl):
     assert check()["bindings"]["default"] != report["binding"]
 
 
+def test_approval_tracks_constraint_contents_at_the_same_path(external, project, tmp_path, monkeypatch):
+    check, report_path, report, _, _ = external
+    sdc = _sdc(project)
+    args = ("--bundle", "--sdc", str(sdc))
+    report["binding"] = check(*args)["bindings"]["default"]
+    report_path.write_text(json.dumps(report))
+    _approve(tmp_path, monkeypatch, check(*args)["requests"])
+    check(*args, code=0)
+    manifest = project / "handoff/default/handoff.json"
+    original = sdc.read_bytes()
+    sdc.write_bytes(original.replace(b"period 10", b"period 20"))
+    assert "binding" in check(*args)["failures"][0]
+    assert not manifest.exists()
+    sdc.write_bytes(original)
+    check(*args, code=0)
+    assert json.loads(manifest.read_text())["constraints"]["sdc"]["sha256"] == hashlib.sha256(original).hexdigest()
+
+
 @pytest.mark.parametrize("target", ["source", "bundle", "library"])
 def test_approved_file_replaced_during_export_is_blocked(external, project, monkeypatch, capsys, target):
     def replace_source(rtl, design, destination):
