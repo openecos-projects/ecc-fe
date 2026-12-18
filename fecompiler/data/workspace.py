@@ -17,6 +17,7 @@ from fecompiler.allflow.profile import (
     flow_steps,
     normalize_frontend_design_kind,
 )
+from fecompiler.allflow.steps import step_names
 from fecompiler.tools.common.filelist import RTL_SOURCE_SUFFIXES, parse_filelist
 from fecompiler.tools.common.rtl_inputs import write_generated_rtl_filelist
 from fecompiler.utility.atomic_write import atomic_write_json
@@ -117,6 +118,14 @@ _PARAMETER_OVERRIDE_FIELDS = (
 WORKSPACE_SCHEMA_VERSION = 1
 
 
+class WorkspaceDataError(ValueError):
+    """A saved workspace file cannot be interpreted without guessing."""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        self.path = path
+        super().__init__(f"{path}: {reason}")
+
+
 class UnsupportedWorkspaceSchemaError(ValueError):
     """The workspace was written by a newer ecc-fe than this one."""
 
@@ -138,11 +147,8 @@ def workspace_schema_version(directory: str | Path) -> int:
     than this ecc-fe understands, so it is never read or modified by guesswork.
     """
     project_dir = Path(directory).expanduser().resolve()
-    try:
-        home = _read_json(project_dir / "home" / "home.json")
-    except (OSError, ValueError):
-        home = {}
-    found = home.get("schema_version", 1) if isinstance(home, dict) else 1
+    home = read_workspace_object(project_dir / "home" / "home.json", missing_ok=True)
+    found = home.get("schema_version", 1)
     if isinstance(found, bool) or not isinstance(found, int) or found < 1:
         raise UnsupportedWorkspaceSchemaError(project_dir, found)
     if found > WORKSPACE_SCHEMA_VERSION:
@@ -288,7 +294,7 @@ def load_workspace(directory: str) -> dict[str, Any] | None:
     home_path    = project_dir / "home" / "home.json"
     origin_dir   = project_dir / "origin"
 
-    parameters   = _read_json(params_path)
+    parameters   = read_workspace_object(params_path)
     design       = str(parameters.get("Design", project_dir.name))
     top_module   = str(parameters.get("Top module", "top"))
 
@@ -330,8 +336,39 @@ def load_workspace(directory: str) -> dict[str, Any] | None:
     return workspace
 
 
+def flow_step_problem(steps: object) -> str | None:
+    """Check records before profile sync can hide an ambiguous step."""
+    if not isinstance(steps, list) or not steps:
+        return "expected a nonempty flow step list"
+    known = step_names()
+    names: dict[str, None] = {}
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            return f"steps[{index}] must be an object"
+        for field in ("name", "tool"):
+            value = step.get(field)
+            if not isinstance(value, str) or not value or value != value.strip():
+                return f"invalid steps[{index}].{field}"
+        name = step["name"]
+        if name in names:
+            return f"duplicate flow step: {name}"
+        if name not in known and name.lower() in known:
+            return f"invalid step name: {name}"
+        names[name] = None
+        if step.get("state") not in tuple(StateEnum):
+            return f"invalid state for step {name}"
+    # Profiles can gain or drop steps, but the retained ones cannot change order.
+    if [name for name in names if name in known] != [name for name in known if name in names]:
+        return "flow steps out of order"
+    return None
+
+
 def load_flow(flow_path: Path) -> dict[str, Any]:
-    return _read_json(flow_path)
+    flow = read_workspace_object(flow_path)
+    problem = flow_step_problem(flow.get("steps"))
+    if problem:
+        raise WorkspaceDataError(flow_path, problem)
+    return flow
 
 
 def save_flow(flow_path: Path, flow: dict[str, Any]) -> None:
@@ -626,11 +663,27 @@ def _pick_first(origin_dir: Path, suffixes: list[str]) -> str | None:
     return None
 
 
-def _read_json(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    with path.open(encoding="utf-8") as f:
-        return json.load(f)
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON field {key!r}")
+        result[key] = value
+    return result
+
+
+def read_workspace_object(path: Path, *, missing_ok: bool = False) -> dict[str, Any]:
+    """Never treat damaged metadata as legacy defaults or take the last of two states."""
+    try:
+        with path.open(encoding="utf-8") as stream:
+            data = json.load(stream, object_pairs_hook=_unique_fields)
+    except (OSError, ValueError, RecursionError) as error:
+        if missing_ok and isinstance(error, FileNotFoundError) and not path.is_symlink():
+            return {}
+        raise WorkspaceDataError(path, str(error)) from error
+    if not isinstance(data, dict):
+        raise WorkspaceDataError(path, "expected a JSON object")
+    return data
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:

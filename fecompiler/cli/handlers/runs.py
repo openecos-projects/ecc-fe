@@ -32,7 +32,7 @@ from fecompiler.cli.project.layout import (
     stop_run_sessions,
     template_dir,
 )
-from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
+from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object, read_profile_flow
 from fecompiler.utility.program import invoked
 from fecompiler.utility.workspace_lock import (
     WorkspaceBusyError,
@@ -123,13 +123,13 @@ def _run_record(path: Path, context: CommandContext, selected: str) -> dict[str,
     }
     try:
         workspace = load_existing_workspace(str(path))
-        flow = read_json_object(Path(workspace["flow_path"])) if workspace else None
+        flow = read_profile_flow(workspace) if workspace else None
     except (OSError, TypeError, ValueError) as error:
         return {**record, "state": "unreadable", "message": str(error)}
     if flow is None:
         return {**record, "state": "unreadable", "message": "not a frontend workspace"}
     owner = workspace_lock_owner(str(path))
-    steps = [step for step in flow.get("steps", []) if isinstance(step, dict)]
+    steps = flow["steps"]
     states = [normalize_state(step.get("state")) for step in steps]
     if owner is None:
         states = ["interrupted" if state == "ongoing" else state for state in states]

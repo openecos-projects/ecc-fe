@@ -97,6 +97,20 @@ def build_step_provenance(
     return record
 
 
+def matches_step_provenance(recorded: dict[str, Any], expected: dict[str, Any]) -> bool:
+    """Verify the saved inputs themselves, including fields read directly by handoff."""
+    # Only compare values reproducible before execution. Timing and output hashes
+    # are recorded afterwards, and older runs may lack optional coverage sources.
+    keys = expected.keys() - {"coverage_sources"}
+    if "difftest_inputs" in recorded:
+        keys.add("difftest_inputs")
+
+    def fingerprint(record: dict[str, Any]) -> str:
+        return stable_fingerprint({key: record[key] for key in keys if key in record})
+
+    return fingerprint(recorded) == fingerprint(expected)
+
+
 def difftest_inputs(workspace: dict[str, Any]) -> dict[str, Any]:
     """Identify the external reference and the C++ harness actually selected for a CPU run."""
     from fecompiler.tools.verilator.sim_settings import _option_value, _sim_run_args, sim_cpp_sources

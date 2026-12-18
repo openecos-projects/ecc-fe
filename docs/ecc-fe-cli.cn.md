@@ -87,6 +87,11 @@ ecc-fe run --resume
 和目录是否存在来检查。CPU 和 SoC 分别提供清单时，还会跟踪合并搜索路径中找到的
 头文件和库文件。CPU 交接仍单独核对 CPU 的依赖。
 
+运行记录保存在工作区的 `home/flow.json`。除了总签名，ECC-FE 还会核对每一步保存的输入、
+配置、工具、上游结果和各自的指纹。即使步骤标成 `Success`，这些内容彼此矛盾或仍带有失败、
+运行中或过期标记时，也不能复用或通过默认交接。旧工程缺少全部步骤的来源记录时，
+`status` 仍可只读查看，第一次 `run --resume` 会从 `prepare` 开始重新生成记录。
+
 `ecc-fe run` 在开始处理每一步时输出 `started`，随后检查旧结果能否复用。
 复用时结束行显示 `reused`。`--jsonl` 和 `--plain` 将进度作为 `kind=progress` 记录
 逐行写到 stdout。复用的步骤会在 `step_finished` 进度和最终 `kind=step` 记录中
@@ -127,6 +132,15 @@ Linux 上如果主程序被强制终止，可先用 `ecc-fe status --run-id fast
 也不能用上一次的成功结果通过默认交接。如果 `ecc-fe report failure --run-id faster-sim --json`
 显示 `io_error`，先查看错误信息里的文件路径和系统错误码。例如 `Errno 28` 表示没有可用空间。
 排除原因后再执行 `--resume`。若连工作区状态也无法写入，保留终端报错，恢复磁盘空间后再检查运行状态。
+
+如果 `status` 报 `workspace_unreadable`，先看报错中的文件路径和原因。工作区的
+`home/home.json`、`home/parameters.json`、`home/flow.json` 都必须能解析为 JSON 对象。
+同一对象中出现重复字段时，ECC-FE 会拒绝读取，即使两个值相同。旧工程的 `home.json`
+没有 `schema_version` 字段时仍按版本 1 读取。`runs list` 会将损坏的
+运行标为 `unreadable`，其余运行仍可查看。只缺少预期步骤时，`run --resume` 可以按已保存的
+参数补回并执行缺失步骤。若步骤列表为空、重复、乱序或包含无法解析的记录，续跑和重置都会
+保留原文件并报错。请从同一次运行的完整备份恢复，或在工程目录用新的运行名重新执行，例如
+`ecc-fe run --run-id recovery`。新运行采用当前工程配置，需重新指定原运行用过的 `--set` 参数。
 
 已存在的 run 默认不会被覆盖；确认替换时显式使用 `--overwrite`。覆盖前 CLI 会
 验证目标确实是 ECC-FE run，并拒绝项目根目录、`runs/` 容器、内部模板及符号链接

@@ -169,6 +169,28 @@ def test_flow_operation_id_is_forwarded_to_the_application_marker(tmp_path) -> N
     }
 
 
+def test_recovery_preserves_a_workspace_damaged_after_open(tmp_path) -> None:
+    directory = tmp_path / "workspace"
+    create_workspace(CreateWorkspaceData(directory=str(directory), parameters={"Design": "demo"}))
+    server = RuntimeServer()
+    opened = _dispatch(server, "workspace.open", {"directory": str(directory)})
+    params = {"workspaceId": opened["result"]["workspaceId"]}
+    path = directory / "home/flow.json"
+    flow = json.loads(path.read_text())
+    flow["steps"][0]["state"] = "Ongoing"
+    path.write_text(json.dumps(flow))
+    before = path.read_bytes()
+    home = directory / "home/home.json"
+    saved = home.read_bytes()
+    home.write_text('{"schema_version":')
+    result = _dispatch(server, "workspace.recover_interrupted", params)
+    assert str(home) in result["error"]["data"]["message"]
+    assert path.read_bytes() == before
+    home.write_bytes(saved)
+    retry = _dispatch(server, "workspace.recover_interrupted", params)
+    assert retry["result"]["recovered"][0]["step"] == "prepare"
+
+
 def test_recover_interrupted_is_scoped_idempotent_and_legacy_compatible(tmp_path) -> None:
     directory = tmp_path / "workspace"
     create_workspace(

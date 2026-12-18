@@ -23,7 +23,11 @@ from fecompiler.analysis import (
 from fecompiler.data import workspace as workspace_data
 from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import WorkspaceStep
-from fecompiler.engine.provenance import build_step_provenance, output_fingerprint
+from fecompiler.engine.provenance import (
+    build_step_provenance,
+    matches_step_provenance,
+    output_fingerprint,
+)
 from fecompiler.engine.resource_usage import StepUsage
 from fecompiler.tools.common.rtl_inputs import workspace_input_fingerprint
 from fecompiler.tools.fe import builder
@@ -463,8 +467,6 @@ def stale_steps(
     upstream: dict[str, Any] | None = None
     stale_from = ""
     source: dict[str, Any] | None = None
-    tracked_flow = any(isinstance(step.get("provenance"), dict) for step in steps)
-
     for step in steps:
         name = str(step.get("name", ""))
         provenance = step.get("provenance") if isinstance(step.get("provenance"), dict) else None
@@ -476,17 +478,24 @@ def stale_steps(
             upstream = None
             continue
 
+        info = step.get("info", {})
+        if (
+            not isinstance(info, dict) or info.get("stale")
+            or "io_error" in info or "runtime_operation" in info
+        ):
+            stale_from = name
+            found.append((step, "step metadata conflicts with success", stale_from))
+            continue
+        if provenance is None:
+            stale_from = name
+            found.append((step, "step result has no provenance", stale_from))
+            continue
         if source is None:
             source = workspace_input_fingerprint(workspace)
         expected = build_step_provenance(
             workspace, name, str(step.get("tool", "")), upstream, source=source
         )
-        if provenance is None:
-            if tracked_flow:
-                stale_from = name
-                found.append((step, "step result has no provenance", stale_from))
-            continue
-        if str(provenance.get("signature", "")) != expected["signature"]:
+        if not matches_step_provenance(provenance, expected):
             stale_from = name
             found.append((step, _provenance_change_reason(provenance, expected), stale_from))
             continue

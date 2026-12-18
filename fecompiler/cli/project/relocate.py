@@ -22,6 +22,7 @@ from fecompiler.cli.project.layout import (
     _rewrite_origin_paths,
     is_valid_run_id,
 )
+from fecompiler.cli.workspace_access import load_existing_workspace
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.workspace_lock import WorkspaceBusyError, workspace_lock
 
@@ -139,6 +140,8 @@ def _rewrite_workspace(workspace: Path, previous: Path, project: Path) -> bool:
         return False
     try:
         with workspace_lock(workspace):
+            if load_existing_workspace(str(workspace), validate_steps=True) is None:
+                return False
             _rewrite_home_paths(home, previous, project)
             origin = workspace / "origin"
             if origin.is_dir():

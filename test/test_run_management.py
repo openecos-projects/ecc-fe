@@ -156,6 +156,39 @@ def test_runs_list_marks_a_broken_run_instead_of_failing(project, capsys) -> Non
     assert records[1]["state"] == "unreadable"
 
 
+@pytest.mark.parametrize("damage", ["null", "duplicate", "missing", "wrong_tool"])
+def test_damaged_step_list_is_isolated_from_other_runs(project, capsys, damage):
+    _create_run(capsys, project, "good")
+    directory = _create_run(capsys, project, "bad")
+    path = directory / "home/flow.json"
+    flow = json.loads(path.read_text())
+    steps = flow["steps"]
+    for step in steps:
+        step["state"] = "Success"
+    if damage == "null":
+        flow["steps"] = None
+    elif damage == "duplicate":
+        steps.append(steps[-1])
+    elif damage == "missing":
+        steps.pop()
+    else:
+        steps[-1]["tool"] = "other"
+    path.write_text(json.dumps(flow))
+    stored = path.read_bytes()
+    args = ["--project", str(project)]
+    code, records = _call(capsys, "runs", "list", *args)
+    assert code == 0
+    assert {row["run"]: row["state"] for row in records[1:]} == {"bad": "unreadable", "good": "pending"}
+    for command in (["status", "--run-id", "bad"], ["report", "compare", "good", "bad"]):
+        code, records = _call(capsys, *command, *args)
+        assert code == 1 and records[0]["error"] == "workspace_unreadable"
+        assert str(path) in records[0]["message"]
+    _, records = _call(capsys, "report", "qor", "--run-id", "bad", *args)
+    assert records[0]["status"] != "complete"
+    assert records[0]["freshness"] == "unknown"
+    assert path.read_bytes() == stored
+
+
 def test_runs_commands_need_a_project(tmp_path, capsys, monkeypatch) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     exit_code, records = _call(capsys, "runs", "list", "--project", str(tmp_path))

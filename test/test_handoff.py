@@ -424,6 +424,11 @@ def test_incomplete_flow_evidence_cannot_certify_handoff(project, capsys, damage
         return
     assert records[0]["error"] == "handoff_not_ready"
     assert records[0]["blockers"]
+    if damage in {"empty", "malformed", "duplicate", "reordered", "wrong_state"}:
+        assert records[0]["path"] == str(path)
+        assert "remediation_cmd" not in records[0]
+    else:
+        assert "--resume" in records[0]["remediation_cmd"]
     assert _call(capsys, *args, "--allow-incomplete")[0] == 0
     saved = json.loads(manifest.read_text())["flow"]
     assert saved["status"] == "incomplete" and saved["blockers"] == records[0]["blockers"]

@@ -84,6 +84,71 @@ def test_missing_home_json_is_treated_as_version_one(tmp_path) -> None:
     assert load_workspace(str(directory)) is not None
 
 
+@pytest.mark.parametrize(("file", "content"), [
+    ("home.json", '{"schema_version":99,"schema_version":1}'),
+    ("parameters.json", '{"Top module":"a","Top module":"b"}'),
+    ("flow.json", '{"steps":[{"name":"prepare","tool":"fe","state":"Incomplete","state":"Success"}]}'),
+    ("flow.json", '{"steps":[{"name":"prepare","tool":"fe","state":"Ongoing","info":{"id":1,"id":2}}]}'),
+    ("flow.json", '{"steps":'),
+    ("home.json", '{"schema_version":'),
+    ("home.json", '[]'),
+    ("parameters.json", '[]'),
+])
+def test_damaged_workspace_files_are_reported_without_repair(
+    tmp_path, monkeypatch, capsys, file, content
+):
+    _isolate(monkeypatch, tmp_path)
+    directory = _workspace(tmp_path)
+    path = directory / "home" / file
+    path.write_text(content)
+    before = _state(directory)
+    for command in ("status", "run", "handoff"):
+        assert cli_main.run([command, "--workspace", str(directory), "--json"]) == 1
+        record = json.loads(capsys.readouterr().out)["records"][0]
+        assert record["error"] == "workspace_unreadable"
+        assert str(path) in record["message"]
+    for command in ("load", "reset-flow"):
+        result = workspace_application.execute_payload(command, {"directory": str(directory)})
+        assert result.response == "failed"
+        assert result.data == {"error": "workspace_unreadable", "path": str(path)}
+    assert _state(directory) == before
+
+
+def test_moving_a_workspace_cannot_silently_collapse_duplicate_fields(tmp_path, monkeypatch, capsys):
+    _isolate(monkeypatch, tmp_path)
+    directory = _workspace(tmp_path).rename(tmp_path / "moved")
+    path = directory / "home/parameters.json"
+    path.write_text('{"Design":"first","Design":"second"}')
+    before = _state(directory)
+    assert cli_main.run(["status", "--workspace", str(directory), "--json"]) == 1
+    assert "duplicate" in capsys.readouterr().out
+    assert _state(directory) == before
+
+
+@pytest.mark.parametrize("file", ["flow.json", "parameters.json", "home.json"])
+def test_cli_names_the_missing_file_in_a_partial_workspace(tmp_path, monkeypatch, capsys, file):
+    _isolate(monkeypatch, tmp_path)
+    directory = _workspace(tmp_path)
+    path = directory / "home" / file
+    path.unlink()
+    assert cli_main.run(["status", "--workspace", str(directory), "--json"]) == 1
+    record, = json.loads(capsys.readouterr().out)["records"]
+    assert record["error"] == "workspace_unreadable" and str(path) in record["message"]
+    assert not path.exists()
+
+
+def test_parameter_update_checks_flow_before_writing(tmp_path, monkeypatch, capsys):
+    _isolate(monkeypatch, tmp_path)
+    directory = _workspace(tmp_path)
+    (directory / "home/flow.json").write_text('{"steps":null}')
+    before = _state(directory)
+    assert cli_main.run(["param", "set", "design.frequency_mhz", "150",
+                         "--workspace", str(directory), "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["records"][0]["error"] == "workspace_unreadable"
+    assert _state(directory) == before
+    assert not (directory / "ecc-fe.toml").exists()
+
+
 @pytest.mark.parametrize("value", [2, 99, 0, -1, "2", 1.5, True, [1]])
 def test_unknown_schema_versions_are_refused(tmp_path, value) -> None:
     directory = _workspace(tmp_path)
@@ -150,6 +215,53 @@ def test_recovery_leaves_a_newer_workspace_alone(tmp_path) -> None:
         "recovered": []
     }
     assert _state(directory) == before
+
+
+@pytest.mark.parametrize("damage", [
+    "duplicate_success_last", "duplicate_failed_last", "duplicate_other_tool",
+    "out_of_order", "empty", "missing", "null", "number", "entry", "name", "tool", "state",
+    "padded_name", "mixed_case",
+])
+def test_ambiguous_flow_cannot_be_rewritten_or_resumed(tmp_path, monkeypatch, capsys, damage):
+    _isolate(monkeypatch, tmp_path)
+    directory = _workspace(tmp_path)
+    path = directory / "home/flow.json"
+    flow = json.loads(path.read_text())
+    steps = flow["steps"]
+    if damage.startswith("duplicate"):
+        steps[0]["state"] = "Success"
+        failed = dict(steps[0], state="Incomplete")
+        if damage == "duplicate_other_tool":
+            failed["tool"] = "other"
+        steps.insert(0 if damage == "duplicate_success_last" else 1, failed)
+    elif damage == "out_of_order":
+        steps.reverse()
+    elif damage == "empty":
+        steps.clear()
+    elif damage == "missing":
+        del flow["steps"]
+    elif damage in {"null", "number"}:
+        flow["steps"] = None if damage == "null" else 7
+    elif damage == "entry":
+        steps[0] = None
+    elif damage in {"padded_name", "mixed_case"}:
+        steps[0]["name"] = "prepare " if damage == "padded_name" else "Prepare"
+    else:
+        steps[0][damage] = {"name": [], "tool": {}, "state": "success"}[damage]
+    path.write_text(json.dumps(flow))
+    before = _state(directory)
+    for command in (["status"], ["run", "--resume"]):
+        assert cli_main.run([*command, "--workspace", str(directory), "--json"]) == 1
+        record = json.loads(capsys.readouterr().out)["records"][-1]
+        assert record["error"] == "workspace_unreadable"
+        assert str(path) in str(record)
+    for command in ("load", "run-flow", "reset-flow"):
+        result = workspace_application.execute_payload(command, {"directory": str(directory)})
+        assert result.response == "failed"
+        assert result.data["error"] == "workspace_unreadable"
+        assert str(path) in result.message[0]
+    assert _state(directory) == before
+    assert sorted(p.name for p in directory.iterdir()) == ["home", "log", "origin"]
 
 
 @pytest.mark.parametrize("command", [["status"], ["run"], ["log"], ["config"], ["report", "qor"]])

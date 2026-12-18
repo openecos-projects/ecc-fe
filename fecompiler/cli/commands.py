@@ -86,11 +86,14 @@ from fecompiler.tools.verilator.program_build import compiler_name
 from fecompiler.cli.workspace_access import (
     load_existing_workspace,
     read_json_object,
+    read_profile_flow,
     workspace_markers,
 )
 from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import (
     UnsupportedWorkspaceSchemaError,
+    WorkspaceDataError,
+    load_flow,
     workspace_schema_version,
 )
 from fecompiler.engine.flow import stale_steps
@@ -1120,7 +1123,7 @@ def _run_project(command_input: RunInput, context: CommandContext) -> CommandRes
             )
         try:
             workspace_schema_version(run_dir)
-        except UnsupportedWorkspaceSchemaError as error:
+        except (UnsupportedWorkspaceSchemaError, WorkspaceDataError) as error:
             return CommandResult.err(
                 [
                     error_record(
@@ -1613,7 +1616,7 @@ def status(command_input: CommandInput, context: CommandContext) -> CommandResul
     if workspace is None:
         return _workspace_not_found(context)
     try:
-        flow = read_json_object(Path(workspace["flow_path"]))
+        flow = read_profile_flow(workspace)
     except (OSError, TypeError, ValueError) as error:
         return CommandResult.err(
             [failure_record("workspace_unreadable", error, workspace=context.workspace_dir)]
@@ -1633,11 +1636,9 @@ def status(command_input: CommandInput, context: CommandContext) -> CommandResul
     if owner is not None:
         summary["owner_pid"] = owner.get("pid")
     records: list[dict[str, object]] = [summary]
-    steps = flow.get("steps", []) if isinstance(flow, dict) else []
+    steps = flow["steps"]
     stale = _stale_step_reasons(workspace, steps) if owner is None else {}
     for index, step in enumerate(steps):
-        if not isinstance(step, dict):
-            continue
         name = str(step.get("name", ""))
         state = normalize_state(step.get("state"))
         if state == "ongoing" and owner is None:
@@ -2317,14 +2318,10 @@ def _flow_step_names(context: CommandContext) -> tuple[str, ...]:
         if not directory:
             continue
         try:
-            flow = read_json_object(Path(directory) / "home" / "flow.json")
+            flow = load_flow(Path(directory) / "home" / "flow.json")
         except (OSError, TypeError, ValueError):
             continue
-        names = tuple(
-            str(step.get("name"))
-            for step in flow.get("steps", [])
-            if isinstance(step, dict) and step.get("name") in _FLOW_STEPS
-        )
+        names = tuple(step["name"] for step in flow["steps"] if step["name"] in _FLOW_STEPS)
         if names:
             return names
     return tuple(_FLOW_STEPS)
