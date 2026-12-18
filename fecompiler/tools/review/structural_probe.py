@@ -38,6 +38,7 @@ from fecompiler.tools.review.probe_risks import (
     _quality_from_run,
 )
 from fecompiler.tools.review.probe_script import (
+    INTEGER_PARAMETER,
     _as_frontend_limits,
     _build_yosys_script,
     _paths_with_whitespace,
@@ -86,10 +87,15 @@ def run_structural_probe(
         "script": str(script_dir / _STRUCTURAL_SCRIPT),
     }
 
+    # A skipped or failed retry must not expose the previous design's results.
+    for key in ("stat", "netlist", "script", "log"):
+        Path(paths[key]).unlink(missing_ok=True)
+
     mode = _probe_mode(workspace)
     scope = _probe_scope(workspace)
     subject = "design RTL" if scope == "design" else "CPU RTL"
     inputs = _cpu_probe_inputs(workspace)
+    inputs["parameters"] = list(parameters)
     top_module = _cpu_top(workspace, inputs)
     inputs["blackboxed_modules"] = _dpi_blackbox_modules(
         inputs,
@@ -134,16 +140,22 @@ def run_structural_probe(
         })
 
     spaced = _paths_with_whitespace(inputs)
-    if spaced:
-        # A Yosys script cannot express such a path; elab and lint can, so
-        # the structural metrics are skipped rather than failing review.
+    supported = all(INTEGER_PARAMETER.fullmatch(value) for value in parameters)
+    if spaced or not supported:
+        # Never elaborate defaults in place of a setting the script cannot express.
+        if spaced:
+            reason = "Yosys scripts cannot name paths that contain spaces: " + spaced[0]
+            recommendation = "Move the sources to a path without spaces to obtain structural metrics."
+        else:
+            reason = "Yosys precheck requires integer literal design.parameters"
+            recommendation = "Use integer literals for structural metrics. Elab and lint still use the configured values."
         return _write_probe(paths, {
             "status": "skipped",
             "mode": mode,
             "scope": scope,
             "tool": "yosys",
             "title": "Yosys Precheck",
-            "reason": "Yosys scripts cannot name paths that contain spaces: " + spaced[0],
+            "reason": reason,
             "top_module": top_module,
             "inputs": inputs,
             "metrics": {},
@@ -154,8 +166,8 @@ def run_structural_probe(
                 "info",
                 "tooling",
                 "Yosys precheck skipped",
-                "A source or include path contains spaces, which a Yosys script cannot express.",
-                recommendation="Structural metrics are unavailable; move the sources to a path without spaces to get them.",
+                reason,
+                recommendation=recommendation,
             )],
             "artifacts": paths,
         })

@@ -18,6 +18,7 @@ from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, loa
 from fecompiler.engine.flow import EngineFlow
 from fecompiler.engine.provenance import _step_configuration
 from fecompiler.tools.common.tool_config import resolve_liberty
+from fecompiler.tools.review.crossings import run_review_probes
 from fecompiler.tools.review.equivalence import _verdict, run_equivalence
 from fecompiler.tools.review.power import _model_gaps, _watts, run_power
 from fecompiler.tools.review.mapping import summarize
@@ -766,6 +767,34 @@ def _review_script(tmp_path: Path, monkeypatch, name: str, **workspace_fields) -
     engine.run_step("review", rerun=True)
     report = tmp_path / name / "review_fe" / "report" / "rtl_review.json"
     return scripts[0], json.loads(report.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(("suffix", "override"), [(".v", "-chparam W 5"), (".sv", "-G W=5")])
+def test_review_parameters_without_crossing_tools_or_mapping(tmp_path, monkeypatch, suffix, override):
+    rtl = tmp_path / f"top{suffix}"
+    rtl.write_text("module top #(parameter W=8)(input [W-1:0] d); endmodule\n")
+    workspace = {"frontend_design_kind": GENERIC_RTL, "origin_verilog": str(rtl),
+                 "design_parameters": ["W=5"], "top_module": "top"}
+    step = SimpleNamespace(report={"dir": tmp_path / "report"}, script={"dir": tmp_path / "script"})
+    monkeypatch.setattr("fecompiler.tools.review.structural_probe._resolve_yosys", lambda: "yosys")
+    monkeypatch.setattr("fecompiler.tools.review.yosys_env._yosys_supports_slang", lambda yosys: True)
+    monkeypatch.setattr("fecompiler.tools.review.structural_probe.run_tool",
+                        as_run_tool(lambda cmd: subprocess.CompletedProcess(cmd, 0, "", "")))
+
+    probe, *_ = run_review_probes(workspace, step)
+    script = Path(probe["artifacts"]["script"])
+    assert override in script.read_text()
+    assert probe["inputs"]["parameters"] == ["W=5"]
+
+    # An expression must never be sent to the script or silently replaced by W=8.
+    workspace["design_parameters"] = ["W=2+3"]
+    Path(probe["artifacts"]["netlist"]).write_text("{}")
+    skipped, *_ = run_review_probes(workspace, step)
+    assert skipped["status"] == "skipped"
+    assert "integer" in skipped["reason"]
+    assert not script.exists()
+    assert not Path(probe["artifacts"]["netlist"]).exists()
+    assert skipped["reason"] in Path(probe["artifacts"]["log"]).read_text()
 
 
 def test_yosys_precheck_elaborates_the_configured_cpu_top_and_guesses_nothing(tmp_path: Path, monkeypatch):
