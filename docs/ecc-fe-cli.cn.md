@@ -1507,6 +1507,8 @@ Yosys 依次使用 `YOSYS`、`ECOS_YOSYS`、`ECOS_OSS_CAD_BIN` 指定的命令�
 内容相同就能继续复用。替换工具内容即使保留大小和修改时间，仍会让对应步骤及下游
 结果过期。工具只能执行、无法读取时，仍用大小和修改时间判断。对于常见安装布局，还会核对
 `verilator_bin`、Yosys 的 `libexec/yosys`、Slang 插件及映射时使用的 ABC 文件。
+OSS CAD Suite 的 `bin/` 中有些文件是启动脚本。选用这些工具时，还会跟踪
+Verilator、Icarus Verilog、EQY 和 SymbiYosys 对应的 `libexec/` 程序。
 自定义启动脚本间接调用的其他程序和系统动态库不一定在跟踪范围内。
 升级后首次检查旧工程时，旧记录缺少工具摘要，按提示用 `--resume` 重跑。
 

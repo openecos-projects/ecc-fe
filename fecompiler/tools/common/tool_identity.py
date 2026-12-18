@@ -10,6 +10,16 @@ from pathlib import Path
 from typing import Any
 
 
+# OSS CAD Suite can keep the launchers unchanged across tool upgrades.
+_SUITE_PROGRAMS = {
+    "verilator_bin": ("libexec/verilator_bin",),
+    "iverilog": ("libexec/iverilog", "lib/ivl/ivl", "lib/ivl/ivlpp", "libexec/ivl", "libexec/ivlpp"),
+    "vvp": ("libexec/vvp",),
+    "eqy": ("libexec/eqy", "bin/tabbypy3"),
+    "sby": ("libexec/sby", "bin/tabbypy3"),
+}
+
+
 @lru_cache(maxsize=128)
 def _digest(path: Path, revision: tuple[int, ...]) -> str:
     # One flow checks the same tools repeatedly. The stat key includes ctime
@@ -47,8 +57,7 @@ def executable_identity(name: str, selected: str | None, *, mapping: bool = Fals
         return {"path": name, "available": False}
     path = Path(selected).absolute()
     result = file_identity(path)
-    # Packaged tools can upgrade their payload without changing the launcher.
-    companions = []
+    companions: list[Path] = []
     if name == "verilator":
         binary = os.getenv("VERILATOR_BIN") or "verilator_bin"
         sibling = path.resolve().parent / binary
@@ -73,6 +82,15 @@ def executable_identity(name: str, selected: str | None, *, mapping: bool = Fals
             plugin_dirs.append(root / "share/yosys/plugins")
         for directory in plugin_dirs:
             companions.extend(directory / f"slang.{ext}" for ext in ("so", "dylib", "dll"))
+    # Verilator's Perl launcher first selects a second, possibly external,
+    # launcher. Look next to the one it actually selected.
+    for launcher in (path, *companions):
+        if launcher.parent.name == "bin":
+            root = launcher.parent.parent
+            for item in _SUITE_PROGRAMS.get(launcher.name, ()):
+                program = root / item
+                if program.is_file():
+                    companions.append(program)
     if companions:
         result["companions"] = [file_identity(p) for p in dict.fromkeys(companions) if p.is_file()]
     return result

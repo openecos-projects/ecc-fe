@@ -3051,11 +3051,13 @@ def test_sim_rebuilds_legacy_stamp_even_with_matching_input_hashes(tmp_path, mon
     assert compiles() == 0
 
 
-@pytest.mark.parametrize("replace", ["launcher", "payload", "program"])
+@pytest.mark.parametrize("replace", ["launcher", "payload", "libexec", "program"])
 def test_sim_does_not_reuse_a_changed_tool_or_binary(tmp_path, monkeypatch, replace):
-    launcher = tmp_path / "verilator"
-    payload = tmp_path / "verilator_bin"
-    for path in (launcher, payload):
+    launcher = tmp_path / "bin/verilator"
+    payload = tmp_path / "bin/verilator_bin"
+    libexec = tmp_path / "libexec/verilator_bin"
+    for path in (launcher, payload, libexec):
+        path.parent.mkdir(exist_ok=True)
         path.write_text("old")
         path.chmod(0o755)
     monkeypatch.setenv("ECOS_VERILATOR", str(launcher))
@@ -3066,7 +3068,7 @@ def test_sim_does_not_reuse_a_changed_tool_or_binary(tmp_path, monkeypatch, repl
     sim = Path(ws["directory"]) / "sim_verilator"
     leftover = sim / "obj_dir/old.o"
     leftover.write_text("old")
-    target = {"launcher": launcher, "payload": payload, "program": sim / "output/chip_sim"}[replace]
+    target = {"launcher": launcher, "payload": payload, "libexec": libexec, "program": sim / "output/chip_sim"}[replace]
     stat = target.stat()
     target.write_bytes(b"x" * stat.st_size)
     os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
