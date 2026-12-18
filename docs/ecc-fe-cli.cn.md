@@ -810,7 +810,10 @@ ecc-fe run --run-id crossings --to review
 里的 CDC / RDC 和源码位置。`rtl_review.json` 包含合并后的问题和检查状态，
 `clockcross.json` 保存工具原始路径、时钟域和复位域，工具故障可查 `clockcross.log`。
 
-- `completed` 表示工具完成分析。请核对报告中的警告、黑盒模块和被忽略的约束。
+- `completed` 表示工具执行结束。查看 `clockcross.analysis_limits`，其中
+  `blackbox_instances` 列出不透明实例及可用的源码位置，`ignored_constraint_notes`
+  记录工具明确跳过的约束。黑盒内部路径没有分析。遇到黑盒或约束需要复核时，
+  汇总提示关注，也不自动把上轮消失的跨域问题标为已解决。
 - `violations` 表示工具发现错误。用户 RTL 中未豁免的错误会阻止 review 通过。
 - `unavailable` 或 `skipped` 表示缺少工具、Yosys 未成功或顶层参数覆盖超出整数范围。
   这时仍可查看其他检查的结果。安装工具后可执行 `ecc-fe run --run-id crossings --only review --force`。
@@ -889,6 +892,18 @@ ecc-fe run --run-id dual --to review --set review.sdc=clocks.sdc
 路径截断时可能显示 `partial`。漏写异步分组可能让工具识别到的异步路径数为零。
 `violations` 表示有待核查的提示，详见 `rtl_buddy_cdc.json`。这些提示单独列出，
 由设计者复核。启动失败、报告异常或超时会阻止 Review 通过，可查 `rtl_buddy_cdc.log`。
+
+### 跨域静态回归
+
+准备好 Yosys、Clockcross 0.1.0 和 rtl-buddy-cdc 0.8.2 后，在 ECC-FE 仓库根目录执行：
+
+```bash
+uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py --suite crossings
+```
+
+该套件跑 44 个 CDC/RDC 用例，包括跨域违例、复位旁路、黑盒和跳过的时钟约束。
+汇总中的 `review_reports` 指向每个用例的结构化报告。CI 显式运行此套件。
+本地默认的组合、时序和 CPU 验收仍沿用原有的工具要求。
 
 ### 双时钟协议回归
 
@@ -1187,10 +1202,25 @@ uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py
 都会返回非零。故障注入用例只有在确认预期差异和交接阻断后才算验收通过。
 可在同一工具环境复制 `replay_command`，用新目录重跑失败套件。
 
+需要检查跨时钟协议时，使用同一入口显式选择 `--suite cdc`。在默认仿真环境之外，
+还需要 Clockcross、rtl-buddy-cdc、Yosys、SBY、yosys-smtbmc 和 Bitwuzla。
+
+```bash
+uv run --frozen --group test --python 3.11 python -B test/cli_acceptance.py --suite cdc
+```
+
+这组验收运行[双时钟协议回归](#双时钟协议回归)及严格交接回归。汇总列出 7 个协议仿真报告、
+12 项形式任务状态、正常桥和仲裁器的交接清单。重复接收、同时授权两路和验证深度不足
+都必须被交接门禁拦住。默认三类套件的工具要求保持不变。
+
 这里的全量指每个样例声明的全部适用用例。对只有 RTL 的新项目，自动激励可检查是否能运行
 以及输入响应。功能是否符合规格仍需要独立的预期。工艺库相关的面积、时序和功耗估算以及后端实现另行验收。
 
 ### CPU 全套差分与交接
+
+对 CPU RTL，ECC-FE 的功能验证范围为差分测试。仿真运行测试程序，将 CPU 的指令提交结果
+与参考模型比较。异常与中断等专项由独立验证工具负责。Lint、跨时钟域和跨复位域检查
+继续按通用 RTL 流程执行。
 
 在 ECC-FE 源码根目录运行下列命令。先将 Slang、Verilator、RISC-V 交叉编译器、
 主机 C++ 编译器和 Make 加到 `PATH`。脚本使用独立的临时资源配置，选用本仓库的
@@ -1719,6 +1749,8 @@ external_checks = ["structure"]  # 可省略；只要求本次交接的外部报
 本功能不扫描源码内的抑制注释或任意工具参数，也不会重新解释第三方工具的原生报告。
 外部报告的真实性、审批人身份及策略和台账的写权限须由交付环境保证。
 仅在本机自行指定一个文件不能证明已获团队批准。详见[交接格式](specification/handoff-manifest.md#approval-evidence)。
+时序 CLI 验收使用真实的 Yosys 结构检查输出复跑该流程，确认缺少报告、缺少审批和报告变动均阻止交接。
+验收使用测试台账，实际项目应由自己的审批系统签发。
 
 ### RTL 功能覆盖计划
 

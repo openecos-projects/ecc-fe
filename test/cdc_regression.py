@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+from contextlib import nullcontext
 import subprocess
 import tempfile
 from pathlib import Path
@@ -183,6 +185,13 @@ CASES["reset_three"] = (
 )
 
 
+CASES["scope_limits"] = (
+    design("macro u0(.clk(clk_a), .d(d), .q(q));", "input clk_a, d, output wire q")
+    + "(* blackbox *) module macro(input clk, d, output q); endmodule\n",
+    A + "set_clock_uncertainty 0.5 [get_clocks A]\n",
+)
+
+
 def review(base: Path, name: str, rtl: str, sdc: str | None) -> tuple[int, dict]:
     source = base / f"{name}.sv"
     source.write_text(rtl, encoding="utf-8")
@@ -265,7 +274,12 @@ LIMITS = {
 
 def main() -> None:
     failures = []
-    with tempfile.TemporaryDirectory() as directory:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="Keep all reports in this new directory")
+    args = parser.parse_args()
+    if args.output:
+        args.output.mkdir()
+    with (nullcontext(args.output) if args.output else tempfile.TemporaryDirectory()) as directory:
         for name, (rtl, sdc) in CASES.items():
             code, report = review(Path(directory).resolve(), name, rtl, sdc)
             buddy = report["rtl_buddy_cdc"]
@@ -308,6 +322,19 @@ def main() -> None:
                 failures.append(f"{name}: missing divider evidence {coverage}")
             if name in {"generated", "level", "level_exclusive"} and coverage.get("status") != "checked":
                 failures.append(f"{name}: unexpected coverage warning {coverage}")
+            limits = report["clockcross"].get("analysis_limits", {})
+            boxes = limits.get("blackbox_instances")
+            if name == "scope_limits":
+                if not boxes or [(box["instance"], box["module"], box["line"]) for box in boxes] != [
+                    ("u0", "macro", 2),
+                ]:
+                    failures.append(f"{name}: missing opaque instance with source location: {boxes}")
+                if not any("set_clock_uncertainty" in note for note in limits.get("ignored_constraint_notes", [])):
+                    failures.append(f"{name}: missing skipped constraint note: {limits}")
+                if report["summary"]["status"] != "needs_attention":
+                    failures.append(f"{name}: report should flag incomplete coverage for review")
+            elif boxes != []:
+                failures.append(f"{name}: unexpected opaque instances: {boxes}")
             print(name, *actual, LIMITS.get(name, ""), flush=True)
             if actual != target:
                 failures.append(f"{name}: expected {target}, got {actual}")

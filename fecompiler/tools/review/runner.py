@@ -139,6 +139,7 @@ def _format_log(report: dict[str, Any]) -> str:
         f"[rtl-review] clockcross_status={crossing.get('status', 'not run')} reason={crossing.get('reason', '')}"
     )
     lines.extend(f"[rtl-review] {line}" for line in _constraint_lines(crossing))
+    lines.extend(f"[rtl-review] {line}" for line in _analysis_limit_lines(crossing))
     lines.extend(f"[rtl-review] {line}" for line in _advisory_lines(report))
     for issue in report.get("issues", [])[:40]:
         source = str(issue.get("source", ""))
@@ -246,6 +247,20 @@ def _constraint_lines(crossing: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _analysis_limit_lines(crossing: dict[str, Any]) -> list[str]:
+    boxes = crossing.get("analysis_limits", {}).get("blackbox_instances", [])
+    if not boxes:
+        return []
+    lines = [f"Opaque instances with unchecked internal paths: {len(boxes)}"]
+    for item in boxes[:20]:
+        location = _issue_location_label(item)
+        suffix = f" ({location})" if location else ""
+        lines.append(f"{item['instance']} ({item['module']}){suffix}")
+    if len(boxes) > 20:
+        lines.append("See clockcross.analysis_limits in rtl_review.json for the full list.")
+    return lines
+
+
 def _advisory_lines(report: dict[str, Any]) -> list[str]:
     check = report.get("rtl_buddy_cdc", {})
     if check.get("status", "disabled") == "disabled":
@@ -255,6 +270,12 @@ def _advisory_lines(report: dict[str, Any]) -> list[str]:
     summary = check.get("summary", {})
     if summary:
         lines.append(f"Crossings: {summary['crossings']}, asynchronous per SDC: {summary['async_crossings']}")
+    if summary.get("domain_unknown") or summary.get("crossing_depth_cut"):
+        lines.append(
+            f"Unresolved clock endpoints: {summary['domain_unknown']}; "
+            f"truncated paths: {summary['crossing_depth_cut']} "
+            "(see domain_unknown_flops and crossing_depth_cuts in rtl_buddy_cdc.json)"
+        )
     if findings:
         lines.append(f"{len(findings)} advisories (see rtl_buddy_cdc.json for all locations)")
         for item in findings[:20]:
@@ -307,6 +328,7 @@ def _format_summary_markdown(report: dict[str, Any]) -> str:
         f"- Pulse width warnings: {crossing.get('pulse_warnings', 0)}",
         f"- Reset bypass warnings: {crossing.get('reset_bypass_warnings', 0)}",
         *(f"- {line}" for line in _constraint_lines(crossing)),
+        *(f"- {line}" for line in _analysis_limit_lines(crossing)),
         *(f"- {note}" for note in crossing.get("notes", [])),
         *(f"- {line}" for line in _advisory_lines(report)),
         "",

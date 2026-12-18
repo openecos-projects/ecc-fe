@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import shlex
 import subprocess
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from fecompiler.resources import tool_executable
 
 from stimulus_regression import ADDER as PARAMETER_ADDER, FIFO, cli, project
 
@@ -62,9 +67,72 @@ def run(path: str, name: str, *flags: str, failed: bool = False, rtl: bool = Fal
     return sim
 
 
-def export(path: str, name: str, source: Path) -> None:
+def external_structure_check(path: str, name: str, source: Path) -> dict:
+    """Exercise the external report and approval contract with real Yosys output."""
+    root = Path(path)
+    with (root / "ecc-fe.toml").open("a", encoding="utf-8") as config:
+        config.write('\n[handoff]\nrequire_approvals = true\nexternal_checks = ["structure"]\n')
+    command = ["ecc-fe", "handoff", "--project", path, "--run-id", name, "--bundle", "--json"]
+    ledger = root.parent / "approval-fixture.json"
+    manifest = root / "handoff" / name / "handoff.json"
+
+    def handoff(*, approval: bool = False, expected: int = 1) -> dict:
+        env = {**os.environ, "ECOS_FE_APPROVALS": str(ledger) if approval else ""}
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        assert result.returncode == expected, result
+        records = json.loads(result.stdout)["records"]
+        if not expected:
+            assert manifest.is_file()
+            return records[-1]
+        assert records[0]["error"] == "handoff_not_ready", records
+        assert not manifest.exists()
+        return records[0]["evidence"]["approvals"]
+
+    initial = handoff()
+    assert "missing or unsafe external report" in initial["failures"][0], initial
+    yosys = tool_executable("yosys")
+    assert yosys
+    version = subprocess.check_output([yosys, "-V"], text=True).strip()
+    result = subprocess.check_output(
+        [yosys, "-p", f"read_verilog -sv {source.name}; hierarchy -check -top fifo; proc; check -assert"],
+        cwd=source.parent, text=True, stderr=subprocess.STDOUT,
+    )
+    assert "Found and reported 0 problems." in result, result
+    report = root / "evidence" / name / "structure.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({
+        "rule": "structure", "rule_version": "check-assert-v1", "tool": "yosys",
+        "tool_version": version, "status": "pass", "scope": "fifo",
+        "binding": initial["bindings"][name], "result": result.strip(),
+    }), encoding="utf-8")
+
+    pending = handoff()
+    request, = pending["requests"]
+    assert request["report_sha256"] == hashlib.sha256(report.read_bytes()).hexdigest()
+    assert "trusted absolute ledger" in pending["failures"][0], pending
+    ledger.write_text(json.dumps({
+        "schema_version": 1,
+        "grants": [{"reviewer": "fixture-reviewer", "rule": request["rule"], "scope": "fifo"}],
+        "approvals": [{
+            "fingerprint": request["fingerprint"], "owner": "fixture-owner",
+            "reviewer": "fixture-reviewer", "reason": "Acceptance fixture for the report contract",
+            "expires": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+        }],
+    }), encoding="utf-8")
+    handoff(approval=True, expected=0)
+    original = report.read_bytes()
+    report.write_bytes(original + b"\n")
+    changed = handoff(approval=True)
+    assert "missing approval or evidence changed" in changed["failures"][0], changed
+    report.write_bytes(original)
+    print("external structure report: missing and modified evidence blocked, approved report accepted", flush=True)
+    return handoff(approval=True, expected=0)
+
+
+def export(path: str, name: str, source: Path, *, handoff: dict | None = None) -> None:
     options = ("--project", path, "--run-id", name)
-    handoff = cli("handoff", *options, "--bundle")[-1]
+    if handoff is None:
+        handoff = cli("handoff", *options, "--bundle")[-1]
     assert handoff["status"] == "complete" and handoff["standalone_check"] == "pass", handoff
     bundle = Path(handoff["path"]).parent / "rtl"
     assert [p.read_bytes() for p in bundle.rglob("*") if p.is_file()] == [source.read_bytes()]
@@ -114,7 +182,8 @@ def sequential(root: Path) -> None:
     result = run(fifo, "fifo", *options, mode="fifo")
     board = result["stimulus"]["scoreboard"]
     assert board["compared"] > 0 and board["reads"] > 0 and board["mismatches"] == 0, board
-    export(fifo, "fifo", root / "queue.sv")
+    source = root / "queue.sv"
+    export(fifo, "fifo", source, handoff=external_structure_check(fifo, "fifo", source))
     faulty = project(root, "queue_fault", FIFO.replace("mem[rd];", "mem[rd] ^ 8'h01;"))
     select = ("--project", faulty, "--run-id", "fifo_mismatch")
     records = cli("run", *select, "--set", "testbench.stimulus=fifo",
