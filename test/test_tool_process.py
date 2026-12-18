@@ -243,7 +243,10 @@ def test_huge_output_keeps_head_and_tail_in_memory_and_everything_on_disk(
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [(None, 1800.0), ("90", 90.0), ("0", None), ("-5", 1800.0), ("soon", 1800.0)],
+    [
+        (None, 1800.0), ("90", 90.0), ("0", None), ("-5", 1800.0), ("soon", 1800.0),
+        ("nan", 1800.0), ("inf", 1800.0), ("1e9999", 1800.0),
+    ],
 )
 def test_timeout_limit_can_be_overridden_or_disabled(monkeypatch, value, expected) -> None:
     if value is None:
