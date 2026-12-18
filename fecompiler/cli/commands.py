@@ -79,6 +79,7 @@ from fecompiler.tools.common.sv_module import macro_names, module_definitions
 from fecompiler.tools.common.tool_config import config_list, resolve_config_path, resolve_liberty
 from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite, suite_tools
 from fecompiler.tools.slang.discovery import DiscoveryError, discover_rtl
+from fecompiler.tools.verilator.program_build import compiler_name
 from fecompiler.cli.workspace_access import (
     load_existing_workspace,
     read_json_object,
@@ -1392,11 +1393,21 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                 version_error = "tool_version_unavailable"
             elif minimum and found < minimum:
                 version_error = "tool_too_old"
-        usable = path if not version_error else None
+        missing_tools = []
+        if check_id == "riscv" and path and candidates[0]:
+            prefix = candidates[0].removesuffix("gcc")
+            missing_tools = [
+                prefix + name for name in ("ld", "objdump", "objcopy")
+                if not _find_executable((prefix + name,))
+            ]
+        usable = path if not version_error and not missing_tools else None
         remediation_cmd, remediation = _doctor_remediation(check_id, usable)
-        if not usable and (variable := tool_variable(check_id)):
+        variable = tool_variable(check_id)
+        if check_id == "riscv" and os.getenv("RISCV_PREFIX"):
+            variable = "RISCV_PREFIX"
+        if not usable and variable:
             remediation = f"Check {variable}={os.environ[variable]!r} or unset {variable} to use tool discovery."
-            if not path:
+            if not path or missing_tools:
                 remediation_cmd = None
         record: dict[str, object] = {
             "kind": "doctor_check",
@@ -1417,6 +1428,8 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             record["minimum_version"] = ".".join(str(part) for part in minimum)
         if version_error:
             record["error"] = version_error
+        if missing_tools:
+            record.update(error="incomplete_toolchain", missing_tools=missing_tools)
         records.append(record)
 
     try:
@@ -2360,22 +2373,7 @@ def _doctor_requirements(
         ),
         "cxx": ("cxx", "Host C++ compiler", ("c++", "g++", "clang++"), True),
         "make": ("make", "Make", ("make",), True),
-        "riscv": (
-            "riscv",
-            "RISC-V GCC",
-            tuple(
-                filter(
-                    None,
-                    (
-                        f"{os.getenv('RISCV_PREFIX', '')}gcc"
-                        if os.getenv("RISCV_PREFIX")
-                        else "",
-                        "riscv64-unknown-elf-gcc",
-                    ),
-                )
-            ),
-            True,
-        ),
+        "riscv": ("riscv", "RISC-V GCC", (compiler_name(os.environ),), True),
         "yosys": ("yosys", "Yosys", ("yosys",), False),
         "rtl-buddy-cdc": (
             "rtl-buddy-cdc", "rtl-buddy-cdc (advisory)",

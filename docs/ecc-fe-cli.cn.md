@@ -649,6 +649,10 @@ Slang 和 Verilator 的 `--version` 必须成功返回可识别的工具版本�
 `tool_version_unavailable` 表示未能确认版本，`tool_too_old` 表示版本低于要求。
 Verilator 至少需要 5.0。若使用自定义启动脚本，请转发工具的版本输出和退出码。
 
+CPU 工程的 `doctor --step sim` 按 ysyxSoC 构建脚本的顺序选择 RISC-V GCC。
+设置 `RISCV_PREFIX` 后只检查该前缀，包含 `gcc`、`ld`、`objdump` 和 `objcopy`。
+如果只找到编译器，`missing_tools` 会列出缺少的配套工具。通用 RTL 仿真无需 RISC-V 工具链。
+
 ### 提前估算标准单元面积
 
 在项目目录中指定一个 Liberty 标准单元库（`.lib`）。库中定义了门和触发器的功能及面积。

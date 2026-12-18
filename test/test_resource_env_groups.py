@@ -98,6 +98,40 @@ def test_doctor_checks_the_exact_runner_selection(tmp_path, monkeypatch, capsys,
     assert command() == str(tmp_path / "missing")
 
 
+def test_cpu_doctor_uses_the_build_prefix_and_requires_companion_tools(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("RISCV_PREFIX", raising=False)
+
+    def install(prefix, *names):
+        for name in names:
+            tool = tmp_path / f"{prefix}{name}"
+            tool.write_text("#!/bin/sh\necho 'gcc 13.0'\n")
+            tool.chmod(0o755)
+
+    def check():
+        cli_main.run(["doctor", "--step", "sim", "--json"])
+        records = json.loads(capsys.readouterr().out)["records"]
+        return next(item for item in records if item.get("check") == "riscv")
+
+    install("riscv32-unknown-elf-", "gcc", "ld", "objcopy", "objdump")
+    selected = check()
+    assert selected["status"] == "pass"
+    assert selected["path"] == str(tmp_path / "riscv32-unknown-elf-gcc")
+    install("riscv64-unknown-elf-", "gcc", "ld", "objcopy", "objdump")
+    monkeypatch.setenv("RISCV_PREFIX", "custom-")
+    missing = check()
+    assert missing["status"] == "fail" and "RISCV_PREFIX" in missing["remediation"]
+    install("custom-", "gcc", "ld")
+    partial = check()
+    assert partial["status"] == "fail"
+    assert set(partial["missing_tools"]) == {"custom-objdump", "custom-objcopy"}
+    install("custom-", "objdump", "objcopy")
+    complete = check()
+    assert complete["status"] == "pass" and complete["path"] == str(tmp_path / "custom-gcc")
+
+
 # --- nothing chosen: the managed tool, completely ----------------------------
 
 
