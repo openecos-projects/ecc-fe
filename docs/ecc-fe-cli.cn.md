@@ -2054,7 +2054,10 @@ ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可�
   两边指向同一文件、CPU 顶层选成仿真顶层、缺少 CPU 清单或外壳清单缺文件时，
   会报 `handoff_inputs_unavailable`。即使用 `--allow-incomplete --no-check`
   也无法绕过。请按报错路径拆分输入，再重新验证。
-- 默认要求所有步骤都成功、且结果没有过期，否则报 `handoff_not_ready` 并列出原因。
+- 正式交接会按照运行参数核对步骤、顺序和工具。纯 RTL 需要四步，配置仿真的 RTL
+  和 CPU 需要五步。缺少步骤、成功记录缺少输入或输出指纹、无法核实结果是否过期，
+  都会报 `handoff_not_ready`。参与覆盖率合并的运行也要通过核对。
+  旧运行缺少来源记录时，使用诊断中的 `ecc-fe run --rerun` 重建证据。
 - 交接期间会锁定对应工作区。若有其他命令正在运行，返回 `workspace_busy`，请等它结束再交接。重新调用 `handoff` 时，如果步骤失败、尚未完成或结果过期，ECC-FE 会撤销当前输出目录中属于同一工作区的旧 `handoff.json`。其他目录里已复制的包不会自动更新。修复后先 `ecc-fe run --resume`，再执行原交接命令。
 - CPU 工程还要求仿真跑的是整套用例（`sim.cases` 为 `all`）。默认的运行只跑一个
   快速用例，说明不了 CPU 是否正确，所以同样报 `handoff_not_ready`。工程里的运行
@@ -2067,9 +2070,15 @@ ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可�
 
   想让以后新建的运行都跑整套用例，用 `ecc-fe param set sim.cases all`。整套用例
   每个都写波形会占用很多磁盘（一次可达数 GB），可以同时设 `sim.dump_waveform false`。
+  即使没有配置 `[handoff]`，也会核对本次 CPU 程序选择记录与实际通过的用例，
+  拒绝单程序、漏跑、重复用例或缺少全套执行证据的报告。使用预编译映像时，
+  会核对映像路径与用例名。要求每个用例都完成差分时，请设置 `require_difftest = true`。
 - 默认还会用 slang 只凭清单内容把设计单独编译一遍，确认它离开前端环境也成立；
   不成立时报 `handoff_design_incomplete`，日志在 `standalone_check.log`。
 - `--allow-incomplete` 可以强行生成，清单里会标明 `incomplete` 和原因。
+- 写入正式清单前，交接会再次检查运行结果，并核对导出文件与交接开始时的内容。
+  若此时 RTL、头文件、库文件、导出的 `design.f` 或时序约束发生变化，请检查
+  是否有其他程序同时写入。确认输入稳定后，重新运行受影响的步骤并交接。
 - 时序约束：`ecc-fe handoff --sdc ./constraints/top.sdc` 把一份 SDC 随设计一起交接，
   也可以事先用 `ecc-fe param set design.sdc <文件>` 记在工程里（对之后新建的 run
   生效）。前端流程不读取它，只在清单的 `constraints.sdc` 里记下路径和哈希，

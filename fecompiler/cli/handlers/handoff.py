@@ -40,7 +40,7 @@ from fecompiler.cli.handlers.approvals import check_approvals
 from fecompiler.cli.handlers.coverage_history import _passing_cases, check_verification, coverage_history
 from fecompiler.cli.project.config import load_project_config, run_setting_differences
 from fecompiler.cli.project.layout import enclosing_project
-from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
+from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing_workspace, read_json_object
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.filelist import Filelist, include_dirs, library_files, parse_filelist
 from fecompiler.tools.common.sv_module import (
@@ -48,7 +48,7 @@ from fecompiler.tools.common.sv_module import (
     module_port_contract_from_files,
     strip_sv_comments,
 )
-from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path
+from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path, tool_config
 from fecompiler.tools.slang.discovery import DiscoveryError, read_interface
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.program import invoked
@@ -113,33 +113,33 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
 
 
 def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandResult:
+    from fecompiler.cli.commands import _inspect_staleness, _target_cmd
+
+    destination = _destination(command_input, context)
     try:
         workspace = load_existing_workspace(context.workspace_dir)
         if workspace is None:
-            return CommandResult.err(
-                [
-                    error_record(
-                        "workspace_not_found",
-                        workspace=context.workspace_dir,
-                        remediation_cmd=invoked("ecc-fe run"),
-                    )
-                ]
-            )
+            return _reject_handoff(context, destination, error_record(
+                "workspace_not_found", workspace=context.workspace_dir,
+                remediation_cmd=invoked("ecc-fe run"),
+            ))
         flow = read_json_object(Path(workspace["flow_path"]))
         parameters = read_json_object(Path(workspace["parameters_path"]))
     except (OSError, TypeError, ValueError) as error:
-        return CommandResult.err(
-            [failure_record("workspace_unreadable", error, workspace=context.workspace_dir)]
-        )
+        return _reject_handoff(context, destination, failure_record(
+            "workspace_unreadable", error, workspace=context.workspace_dir,
+        ))
 
     parent = enclosing_project(context.workspace_dir) if context.workspace_mode else None
     try:
         config = load_project_config(parent or context.config_dir)
     except (OSError, ValueError, TypeError) as error:
-        return CommandResult.err([failure_record("invalid_project_config", error)])
+        return _reject_handoff(context, destination, failure_record("invalid_project_config", error))
     policy = config.handoff if config else {}
-    destination = _destination(command_input, context)
-    steps = _flow_records(workspace, flow)
+    raw_steps = flow.get("steps")
+    problem = flow_evidence_problem(workspace, raw_steps)
+    stale, checked = _inspect_staleness(workspace, raw_steps) if not problem else ({}, False)
+    steps = _flow_records(workspace, flow, stale)
     blockers = [
         {"step": step["step"], "reason": reason}
         for step in steps
@@ -154,6 +154,8 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
     check_report = rtl and not blockers and (has_testbench(parameters) or simulated)
     if selected:
         blockers.append({"step": "sim", "reason": "diagnostic testbench.case selection, run the full suite"})
+    elif problem or not checked:
+        blockers.append({"step": "flow", "reason": problem or "could not verify step inputs or outputs"})
     elif check_report:
         report = step_directory(context.workspace_dir, "sim") / "report"
         try:
@@ -163,8 +165,6 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         except ValueError as error:
             blockers.append({"step": "sim", "reason": str(error)})
         else:
-            if not simulated:
-                blockers.append({"step": "sim", "reason": "simulation step missing from flow"})
             if generated and not all(_stimulus_complete(case) for case in cases):
                 blockers.append({"step": "sim", "reason": "stimulus samples incomplete"})
             if reference != "off" or parameters.get("testbench_expected"):
@@ -172,11 +172,11 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
                     blockers.append({"step": "sim", "reason": "required reference comparison incomplete"})
             if gate and not all(_gate_passed(case) for case in cases):
                 blockers.append({"step": "sim", "reason": "required RTL-to-gate comparison incomplete"})
-    partial = None if blockers else _partial_suite_blocker(parameters, steps)
+    partial = None if blockers else _partial_suite_blocker(tool_config(workspace), steps)
     if partial is not None:
         blockers.append(partial)
     evidence = {}
-    if policy and not blockers:
+    if (policy or not rtl) and not blockers:
         policy_context = replace(context, workspace_mode=False, project_dir=parent) if parent else context
         evidence = _check_policy(policy, policy_context, workspace, flow.get("steps", []))
         blockers.extend({"step": "sim", "reason": reason} for reason in evidence["failures"])
@@ -207,7 +207,7 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
             if partial is not None
             else {
                 "reason": "every step must have succeeded on the current inputs",
-                "remediation_cmd": invoked("ecc-fe run --resume"),
+                "remediation_cmd": _target_cmd("ecc-fe run --rerun" if problem else "ecc-fe run --resume", context),
             }
         )
         if evidence or skipped_required:
@@ -224,21 +224,16 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
                     "ecc-fe run --from sim" if context.workspace_mode else "ecc-fe run --run-id <new-run>"
                 ),
             }
-        elif check_report:
-            advice["remediation_cmd"] = invoked("ecc-fe run --from sim")
+        elif check_report and checked:
+            advice["remediation_cmd"] = _target_cmd("ecc-fe run --from sim", context)
         return _not_ready(context, destination, blockers, advice)
 
     try:
         design_inputs = _design_inputs(parameters)
     except (OSError, ValueError) as error:
-        if not rtl and parameters.get("soc_filelist"):
-            try:
-                _retire_previous_manifest(destination, context.workspace_dir)
-            except (OSError, TypeError, ValueError) as write_error:
-                return CommandResult.err([failure_record("handoff_write_failed", write_error, path=str(destination))])
-        return CommandResult.err(
-            [failure_record("handoff_inputs_unavailable", error, workspace=context.workspace_dir)]
-        )
+        return _reject_handoff(context, destination, failure_record(
+            "handoff_inputs_unavailable", error, workspace=context.workspace_dir,
+        ))
     top = _top_module(parameters, design_inputs)
     clock = _design_clock(parameters, design_inputs, top, named=command_input.clock)
     if clock.problem is not None:
@@ -254,11 +249,20 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
 
     design = _design(parameters, workspace, design_inputs, top, clock)
     tools = _tools(steps, parameters, flow)
-    approval_inputs = None
-    if config and policy.get("require_approvals") and not blockers:
+    require_approvals = bool(policy.get("require_approvals"))
+    snapshot = None
+    if not blockers:
         try:
-            approval_inputs = _approval_design(design_inputs, design, constraints, tools)
-            audit = check_approvals(config.path.parent, workspace, flow["steps"], policy, approval_inputs)
+            snapshot = _export_snapshot(design_inputs, design, constraints, tools, require_approvals)
+        except (OSError, ValueError) as error:
+            return _reject_handoff(context, destination, failure_record(
+                "handoff_inputs_unavailable", error, workspace=context.workspace_dir,
+            ))
+    if config and require_approvals and snapshot:
+        try:
+            if design_inputs["unresolved_includes"]:
+                raise ValueError("unresolved includes cannot establish approval scope")
+            audit = check_approvals(config.path.parent, workspace, flow["steps"], policy, snapshot)
         except (OSError, ValueError, KeyError, TypeError) as error:
             audit = {"failures": [f"approval inputs: {error}"]}
         evidence["approvals"] = audit
@@ -273,11 +277,10 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         destination.mkdir(parents=True, exist_ok=True)
         # A manifest from an earlier call must not outlive a failed one.
         (destination / MANIFEST_NAME).unlink(missing_ok=True)
-        rtl = (
-            _bundle(design_inputs, destination)
-            if command_input.bundle
-            else _reference(design_inputs)
-        )
+        if command_input.bundle:
+            rtl = _bundle(design_inputs, destination)
+        else:
+            rtl = dict(snapshot["rtl"]) if snapshot else _reference(design_inputs)
         (destination / FILELIST_NAME).write_text(_filelist_text(rtl), encoding="utf-8")
         rtl["filelist"] = FILELIST_NAME
         handed_constraints = {
@@ -322,12 +325,20 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
             )
         if check["status"] == "fail":
             blockers.append({"step": "handoff", "reason": "standalone elaboration failed"})
-        if approval_inputs and not blockers:
-            # Compare against the files actually exported, not just the paths
-            # inspected before copying and standalone elaboration.
-            if not _matches_approval(approval_inputs, destination, rtl, handed_constraints["sdc"]):
+        if snapshot and not blockers:
+            # The workspace lock cannot prevent an editor changing external RTL
+            # or a file in the bundle during copying or standalone elaboration.
+            stale, checked = _inspect_staleness(workspace, raw_steps)
+            try:
+                matches = _matches_snapshot(
+                    snapshot, destination, rtl, handed_constraints["sdc"], require_approvals,
+                )
+            except (OSError, ValueError):
+                matches = False
+            if stale or not checked or not matches:
                 return CommandResult.err([error_record(
-                    "handoff_not_ready", reason="approved inputs changed during export",
+                    "handoff_not_ready", reason="inputs changed during export or could not be verified",
+                    remediation_cmd=_target_cmd("ecc-fe run --resume", context),
                 )])
         manifest = {
             "schema_version": HANDOFF_SCHEMA_VERSION,
@@ -441,7 +452,8 @@ def _check_policy(policy: dict, context: CommandContext, workspace: dict, steps:
             return {"failures": [f"coverage for {summary.get('run', 'project')}: {reason}"]}
         return {**summary, "trend": list(result.records[1:])}
     if (
-        policy.get("required_cases") or policy.get("require_strict") or policy.get("require_difftest")
+        workspace.get("frontend_design_kind") != GENERIC_RTL
+        or policy.get("required_cases") or policy.get("require_strict") or policy.get("require_difftest")
         or policy.get("require_plan") or not policy.get("allow_waivers", True)
     ):
         try:
@@ -451,11 +463,8 @@ def _check_policy(policy: dict, context: CommandContext, workspace: dict, steps:
     return {"failures": []}
 
 
-def _flow_records(workspace: dict[str, Any], flow: dict[str, Any]) -> list[dict[str, Any]]:
-    from fecompiler.cli.commands import _stale_step_reasons
-
+def _flow_records(workspace: dict[str, Any], flow: dict[str, Any], stale: dict) -> list[dict[str, Any]]:
     raw_steps = flow.get("steps", [])
-    stale = _stale_step_reasons(workspace, raw_steps)
     records: list[dict[str, Any]] = []
     for step in raw_steps if isinstance(raw_steps, list) else []:
         if not isinstance(step, dict):
@@ -505,10 +514,10 @@ def _partial_suite_blocker(
     if str(parameters.get("frontend_design_kind", "")).strip() == "generic_rtl":
         return None
     if not any(step["step"] == "sim" for step in steps):
-        return None
+        return {"step": "sim", "reason": "CPU simulation step missing from flow"}
     if has_testbench(parameters):
         return {"step": "sim", "reason": "CPU verification requires the SoC harness without testbench.*"}
-    if parameters.get("sim_build_all_programs") or parameters.get("sim_all_tests"):
+    if parameters.get("sim_build_all_programs") is True or parameters.get("sim_all_tests") is True:
         return None
     return {"step": "sim", "reason": "ran a selection of the CPU test suite, not all of it"}
 
@@ -963,44 +972,46 @@ def _reference(inputs: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _library_digests(rtl: dict, root: Path) -> list:
+def _library_digests(rtl: dict, root: Path, require_approvals: bool) -> list:
     # Preserve search order and file names, but allow a bundle to relocate.
     result = []
     incdirs = [root / directory for directory in rtl["incdirs"]]
     for directory in rtl["libdirs"]:
-        files = library_files(root / directory, rtl["libexts"])
+        path = root / directory
+        files = library_files(path, rtl["libexts"]) if require_approvals or path.is_dir() else []
         headers, unresolved = _include_closure(files, incdirs)
-        if unresolved:
+        if unresolved and require_approvals:
             raise ValueError("unresolved library includes cannot establish approval scope")
         result.append([(path.name, _sha256(path)) for path in [*files, *headers]])
     return result
 
 
-def _approval_design(inputs: dict, design: dict, constraints: Path | None, tools: dict) -> dict:
+def _export_snapshot(
+    inputs: dict, design: dict, constraints: Path | None, tools: dict, require_approvals: bool,
+) -> dict:
     """Bind the actual export, including choices made after the flow ran."""
-    if inputs["unresolved_includes"]:
-        raise ValueError("unresolved includes cannot establish approval scope")
     return {
         **design, "rtl": _reference(inputs), "tools": tools, "ecc_fe": ecc_fe_version(),
-        "libraries": _library_digests(inputs, Path()),
+        "libraries": _library_digests(inputs, Path(), require_approvals),
         "sdc": _sha256(constraints) if constraints else None,
     }
 
 
-def _matches_approval(approved: dict, destination: Path, rtl: dict, sdc: dict | None) -> bool:
-    if (sdc or {}).get("sha256") != approved["sdc"]:
+def _matches_snapshot(
+    snapshot: dict, destination: Path, rtl: dict, sdc: dict | None, require_approvals: bool,
+) -> bool:
+    if (destination / FILELIST_NAME).read_text(encoding="utf-8") != _filelist_text(rtl):
         return False
-    if sdc and _sha256(destination / sdc["path"]) != approved["sdc"]:
+    if (sdc or {}).get("sha256") != snapshot["sdc"]:
+        return False
+    if sdc and _sha256(destination / sdc["path"]) != snapshot["sdc"]:
         return False
     for key in ("files", "headers"):
-        for source, exported in zip(approved["rtl"][key], rtl[key], strict=True):
+        for source, exported in zip(snapshot["rtl"][key], rtl[key], strict=True):
             if (exported["sha256"] != source["sha256"]
                     or _sha256(destination / exported["path"]) != source["sha256"]):
                 return False
-    try:
-        return _library_digests(rtl, destination) == approved["libraries"]
-    except ValueError:
-        return False
+    return _library_digests(rtl, destination, require_approvals) == snapshot["libraries"]
 
 
 def _bundle(inputs: dict[str, Any], destination: Path) -> dict[str, Any]:

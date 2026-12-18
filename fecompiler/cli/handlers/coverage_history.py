@@ -10,13 +10,14 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from fecompiler.allflow.profile import GENERIC_RTL
 from fecompiler.allflow.steps import step_directory
 from fecompiler.cli.core.inputs import ReportCoverageInput
 from fecompiler.cli.core.records import error_record, failure_record, normalize_state
 from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.handlers.coverage_html import write_annotation
 from fecompiler.cli.project.layout import is_valid_run_id, resolve_run_dir
-from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
+from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing_workspace, read_json_object
 from fecompiler.data.step import StateEnum
 from fecompiler.engine.flow import stale_steps, step_output_fingerprint
 from fecompiler.engine.provenance import difftest_inputs
@@ -47,6 +48,12 @@ def _read_run(
     if workspace is None:
         raise ValueError("run not found")
     flow = read_json_object(Path(workspace["flow_path"]))
+    if policy is not None:
+        problem = flow_evidence_problem(workspace, flow.get("steps"))
+        if problem:
+            raise ValueError(problem)
+        if any(step.get("state") != StateEnum.Success.value for step in flow["steps"]):
+            raise ValueError("handoff requires a complete successful flow")
     if not any(
         isinstance(step, dict) and step.get("name") == "sim" and normalize_state(step.get("state")) == "success"
         for step in flow["steps"]
@@ -90,12 +97,8 @@ def _difftest_evidence(cases: dict, workspace: dict, provenance: dict) -> dict:
         raise ValueError("require_difftest requires the CPU test suite")
     totals = {"cases": 0, "commits": 0, "compared": 0}
     skipped_totals = Counter()
-    seen = set()
     for case in cases["cases"]:
         name = case["name"]
-        if not isinstance(name, str) or not name.strip() or name in seen:
-            raise ValueError(f"invalid or duplicate CPU case: {name}")
-        seen.add(name)
         metrics = case.get("metrics")
         diff = metrics.get("difftest") if isinstance(metrics, dict) else None
         if not isinstance(diff, dict) or diff.get("enabled") is not True:
@@ -135,18 +138,48 @@ def _difftest_evidence(cases: dict, workspace: dict, provenance: dict) -> dict:
     return {**totals, "skipped": dict(skipped_totals), "reference": reference, **inputs}
 
 
-def _check_cases(cases: dict, policy: dict, workspace: dict, provenance: dict) -> dict:
-    if cases.get("kind") != "testbench" and not (
-        workspace.get("sim_build_all_programs") or workspace.get("sim_all_tests")
-    ):
+def _check_cpu_suite(cases: dict, workspace: dict, provenance: dict) -> None:
+    """Verify the full program set independently of whether comparison is required."""
+    if cases.get("kind") == "testbench" or cases.get("suite") != "cpu_tests":
         raise ValueError("project requires the full CPU test suite")
+    names = [case.get("name") for case in cases["cases"]]
+    if not names or not all(isinstance(n, str) and n.strip() for n in names) or len(names) != len(set(names)):
+        raise ValueError("invalid or duplicate CPU case")
+    configuration = provenance.get("configuration", {})
+    selection = configuration.get("program_selection") if isinstance(configuration, dict) else None
+    if workspace.get("sim_build_all_programs") is True:
+        if not isinstance(selection, dict) or selection.get("mode") != "all":
+            raise ValueError("missing full CPU program selection")
+        selected = selection.get("selected")
+        if (
+            cases.get("program_selection") != selection or not isinstance(selected, list)
+            or not all(isinstance(item, str) for item in selected)
+            or len(selected) != len(names) or set(selected) != set(names)
+        ):
+            raise ValueError("CPU program selection differs from executed cases")
+        return
+    # The runner uses prebuilt images only when no source programs were selected.
+    if workspace.get("sim_all_tests") is not True or selection or cases.get("program_selection"):
+        raise ValueError("project requires the full CPU test suite")
+    from fecompiler.tools.verilator.cases import _sim_cases_from_images
+    from fecompiler.tools.verilator.programs import _sim_images
+
+    expected = _sim_cases_from_images(_sim_images(workspace), [])
+    if not expected or [(case["name"], case.get("image")) for case in cases["cases"]] != [
+        (case["name"], case["image"]) for case in expected
+    ]:
+        raise ValueError("prebuilt CPU image selection differs from executed cases")
+
+
+def _check_cases(cases: dict, policy: dict, workspace: dict, provenance: dict) -> dict:
     names = {case["name"] for case in cases["cases"]}
     missing = sorted(set(policy.get("required_cases", [])) - names)
     if missing:
         raise ValueError("required cases missing: " + ", ".join(missing))
-    selection = provenance.get("configuration", {}).get("program_selection")
-    if selection and (cases.get("program_selection") != selection or set(selection["selected"]) != names):
-        raise ValueError("CPU program selection differs from executed cases")
+    if workspace.get("frontend_design_kind") != GENERIC_RTL:
+        _check_cpu_suite(cases, workspace, provenance)
+    elif cases.get("kind") != "testbench":
+        raise ValueError("expected RTL testbench results")
     if policy.get("require_strict") and cases.get("verification", {}).get("strict") is not True:
         raise ValueError("project requires testbench.strict")
     functional = cases.get("functional")

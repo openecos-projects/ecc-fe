@@ -36,7 +36,7 @@ def _isolated(monkeypatch, tmp_path) -> None:
     monkeypatch.delenv("ECOS_FE_SOC_ROOT", raising=False)
     monkeypatch.delenv("ECOS_SLANG", raising=False)
     # No tool is run in these tests; staleness is controlled explicitly.
-    monkeypatch.setattr(cli_commands, "_stale_step_reasons", lambda workspace, steps: {})
+    monkeypatch.setattr(cli_commands, "_inspect_staleness", lambda workspace, steps: ({}, True))
     monkeypatch.setattr(cli_commands, "_tool_version", lambda path, name: "tool 1.0")
     monkeypatch.setattr(handoff_handler.shutil, "which", lambda name: None)
 
@@ -81,7 +81,9 @@ def _finish(run_dir: Path, **overrides: StateEnum) -> None:
     flow = json.loads(path.read_text(encoding="utf-8"))
     for step in flow["steps"]:
         step["state"] = overrides.get(step["name"], StateEnum.Success).value
-        step["provenance"] = {"signature": f"sig-{step['name']}", "input_fingerprint": "in"}
+        step["provenance"] = {
+            "signature": f"sig-{step['name']}", "input_fingerprint": "in", "output_fingerprint": "out",
+        }
     path.write_text(json.dumps(flow), encoding="utf-8")
 
 
@@ -356,12 +358,61 @@ def test_failed_rerun_does_not_retire_linked_or_foreign_manifest(project, tmp_pa
     assert json.loads(foreign.read_text()) == previous
 
 
+@pytest.mark.parametrize("damage", [
+    "missing_lint", "empty", "malformed", "duplicate", "wrong_tool", "reordered",
+    "wrong_state", "legacy", "no_input_hash", "unreadable",
+])
+def test_incomplete_flow_evidence_cannot_certify_handoff(project, capsys, damage):
+    args = ["handoff", "--project", str(project)]
+    assert _call(capsys, *args)[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    path = project / "runs/default/home/flow.json"
+    flow = json.loads(path.read_text())
+    steps = flow["steps"]
+    if damage == "missing_lint":
+        steps.pop()
+    elif damage == "empty":
+        steps.clear()
+    elif damage == "malformed":
+        flow["steps"] = None
+    elif damage == "duplicate":
+        steps.append(steps[-1])
+    elif damage == "wrong_tool":
+        steps[-1]["tool"] = "unknown"
+    elif damage == "reordered":
+        steps.reverse()
+    elif damage == "wrong_state":
+        steps[-1]["state"] = "success"
+    elif damage == "legacy":
+        for step in steps:
+            del step["provenance"]
+    elif damage == "no_input_hash":
+        del steps[-1]["provenance"]["input_fingerprint"]
+    path.write_text("{" if damage == "unreadable" else json.dumps(flow))
+    code, records = _call(capsys, *args)
+    assert code == 1 and not manifest.exists()
+    if damage == "unreadable":
+        assert records[0]["error"] == "workspace_unreadable"
+        return
+    assert records[0]["error"] == "handoff_not_ready"
+    assert records[0]["blockers"]
+    assert _call(capsys, *args, "--allow-incomplete")[0] == 0
+    saved = json.loads(manifest.read_text())["flow"]
+    assert saved["status"] == "incomplete" and saved["blockers"] == records[0]["blockers"]
+
+
+def test_failed_freshness_inspection_blocks_handoff(project, monkeypatch, capsys):
+    monkeypatch.setattr(cli_commands, "_inspect_staleness", lambda *args: ({}, False))
+    code, records = _call(capsys, "handoff", "--project", str(project))
+    assert code == 1 and "could not verify" in records[0]["blockers"][0]["reason"]
+
+
 def test_stale_run_is_refused(project, monkeypatch, capsys) -> None:
     assert _call(capsys, "handoff", "--project", str(project))[0] == 0
     manifest = project / "handoff/default/handoff.json"
     assert manifest.is_file()
     monkeypatch.setattr(
-        cli_commands, "_stale_step_reasons", lambda workspace, steps: {"lint": "step inputs changed"}
+        cli_commands, "_inspect_staleness", lambda workspace, steps: ({"lint": "step inputs changed"}, True)
     )
 
     exit_code, records = _call(capsys, "handoff", "--project", str(project))
@@ -612,11 +663,13 @@ def test_a_cpu_is_handed_off_only_on_its_whole_test_suite() -> None:
         "reason": "ran a selection of the CPU test suite, not all of it",
     }
     assert blocker({**cpu, "sim_build_all_programs": True}, steps) is None
+    for key in ("sim_build_all_programs", "sim_all_tests"):
+        assert blocker({**cpu, key: "false"}, steps) is not None
     invalid = {**cpu, "sim_build_all_programs": True, "testbench_stimulus": "auto"}
     assert "SoC harness" in blocker(invalid, steps)["reason"]
-    # A design with its own testbench, or without simulation, has no suite.
+    # Only RTL designs may omit simulation.
     assert blocker({"frontend_design_kind": "generic_rtl"}, steps) is None
-    assert blocker(cpu, [{"step": "lint"}]) is None
+    assert blocker(cpu, [{"step": "lint"}])["step"] == "sim"
 
 
 def test_cpu_workspace_without_a_cpu_filelist_cannot_be_handed_off(tmp_path) -> None:
@@ -1030,6 +1083,36 @@ def test_approval_tracks_constraint_contents_at_the_same_path(external, project,
     sdc.write_bytes(original)
     check(*args, code=0)
     assert json.loads(manifest.read_text())["constraints"]["sdc"]["sha256"] == hashlib.sha256(original).hexdigest()
+
+
+@pytest.mark.parametrize("target", ["source", "bundle", "header", "library", "sdc", "filelist"])
+def test_export_checks_actual_contents_without_approval_policy(project, monkeypatch, capsys, target):
+    def replace_after_check(rtl, design, destination):
+        path = {
+            "source": rtl["files"][0]["path"],
+            "bundle": rtl["files"][0]["path"],
+            "header": rtl["headers"][0]["path"],
+            "library": Path(rtl["libdirs"][0]) / "helper.v",
+            "sdc": "constraints/" + sdc.name,
+            "filelist": "design.f",
+        }[target]
+        (destination / path).write_text("changed after standalone check")
+        return {"status": "pass"}
+
+    sdc = _sdc(project)
+    monkeypatch.setattr(handoff_handler, "_standalone_check", replace_after_check)
+    args = ["--bundle"] if target != "source" else []
+    code, records = _call(capsys, "handoff", "--project", str(project), "--sdc", str(sdc), *args)
+    assert code == 1 and "changed during export" in records[0]["reason"]
+    assert not (project / "handoff/default/handoff.json").exists()
+
+
+def test_handoff_rechecks_original_run_after_copy(project, monkeypatch, capsys):
+    inspections = iter([({}, True), ({"prepare": "step inputs changed"}, True)])
+    monkeypatch.setattr(cli_commands, "_inspect_staleness", lambda *args: next(inspections))
+    code, records = _call(capsys, "handoff", "--project", str(project), "--bundle")
+    assert code == 1 and "changed during export" in records[0]["reason"]
+    assert not (project / "handoff/default/handoff.json").exists()
 
 
 @pytest.mark.parametrize("target", ["source", "bundle", "library"])

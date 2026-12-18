@@ -45,8 +45,18 @@ so that a consumer needs no knowledge of them:
 
 ## Readiness
 
-By default a manifest is written only when every step of the run succeeded
-and none is stale, and when the design elaborates on its own:
+The recorded steps and tools must match the ordered flow for the run's
+design and simulation settings. A complete handoff requires a successful
+result and verifiable input and output fingerprints for each step. This
+also applies to runs merged for coverage. Use `run --rerun` to regenerate
+missing provenance in legacy runs. An unsuccessful freshness inspection
+blocks a complete handoff.
+
+Before publishing a complete manifest, ECC-FE checks freshness again and
+compares the exported RTL, headers, library files, filelist and SDC with the
+inputs captured for export. This also applies without an approval policy and
+with `--no-check`. Later changes to files outside the workspace lock are
+still possible. Consumers should verify the recorded digests at import.
 
 | Error | Meaning |
 | --- | --- |
@@ -93,7 +103,13 @@ manifest for this workspace at the selected destination. With
 `--allow-incomplete` the export records the blockers instead. Check the
 command result and `flow.status` before consuming the manifest.
 
-With `require_difftest`, every case must have a unique name, enabled comparison,
+Every CPU handoff requires a passing `cpu_tests` report with unique case names.
+For programs built from source, the recorded selection must be in `all` mode
+and match both the simulation report and the executed cases. For prebuilt
+images, the full image selection must be nonempty and match the reported
+case names and paths. These checks apply even without a project policy.
+
+With `require_difftest`, every case must also have enabled comparison,
 passed status, no first mismatch and integer counts satisfying
 `0 < compared <= commits`. The difference must equal the sum of the positive
 integer counts in `metrics.difftest.skipped`. Only boot code (`boot`) and

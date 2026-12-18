@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from fecompiler.allflow.profile import flow_steps
 from fecompiler.cli import main as cli_main
 from fecompiler.cli.handlers.coverage_history import _check_cases
 from fecompiler.cli.handlers.history import _new_coverage, _source_lines
@@ -772,7 +773,8 @@ def history(tmp_path, capsys):
             filelist = root / "origin/input.f"
             filelist.write_text(f"{source}\n")
             parameters.update(
-                frontend_design_kind="generic_rtl", testbench_coverage=True, input_filelist=str(filelist),
+                frontend_design_kind="generic_rtl", testbench_top="tb", testbench_coverage=True,
+                input_filelist=str(filelist),
             )
         (root / "home/parameters.json").write_text(json.dumps(parameters))
         sim = root / "sim_verilator"
@@ -814,12 +816,14 @@ def history(tmp_path, capsys):
         }))
         if source:
             workspace = load_existing_workspace(str(root))
-            step = build_step(workspace=workspace, step_name="sim", tool="verilator")
-            provenance = build_step_provenance(workspace, "sim", "verilator", None)
-            provenance["output_fingerprint"] = step_output_fingerprint(step)
-            flow.write_text(json.dumps({"steps": [{
-                "name": "sim", "tool": "verilator", "state": "Success", "provenance": provenance,
-            }]}))
+            steps = []
+            provenance = None
+            for name, tool in flow_steps(parameters):
+                step = build_step(workspace=workspace, step_name=name, tool=tool)
+                provenance = build_step_provenance(workspace, name, tool, provenance)
+                provenance["output_fingerprint"] = step_output_fingerprint(step)
+                steps.append({"name": name, "tool": tool, "state": "Success", "provenance": provenance})
+            flow.write_text(json.dumps({"steps": steps}))
         return sim
 
     def check(*args, code=0):
@@ -944,6 +948,25 @@ def test_annotation_requires_source_evidence_and_design_owner(history, tmp_path)
     assert check(*args, "--ownership", "soc", code=2)[0]["error"] == "invalid_annotation_owner"
 
 
+@pytest.mark.parametrize("reason", ["prepare step missing", "complete successful flow"])
+def test_handoff_rejects_incomplete_merged_run(annotated, tmp_path, capsys, reason):
+    source, save, _ = annotated
+    save("base", {0, 1, 2, 3}, source=source)
+    project = tmp_path / "dut"
+    with (project / "ecc-fe.toml").open("a") as stream:
+        stream.write('\n[handoff]\nmerge_runs=["base"]\n')
+    path = project / "runs/base/home/flow.json"
+    flow = json.loads(path.read_text())
+    if reason == "prepare step missing":
+        flow["steps"] = flow["steps"][-1:]
+    else:
+        flow["steps"][0]["state"] = "Incomplete"
+    path.write_text(json.dumps(flow))
+    assert cli_main.run(["handoff", "--project", str(project), "--run-id", "now", "--json"]) == 1
+    blocker = json.loads(capsys.readouterr().out)["records"][0]["blockers"][0]
+    assert "base" in blocker["reason"] and reason in blocker["reason"]
+
+
 def test_project_coverage_gates_current_and_explicit_history(annotated, tmp_path, capsys):
     source, save, _ = annotated
     save("base", {0, 1, 2, 3}, source=source)
@@ -1007,7 +1030,11 @@ def cpu_evidence(tmp_path):
             register_round_trip=True,
         )}} for name in policy["required_cases"]
     ]}
-    return report, policy, workspace, {"difftest_inputs": difftest_inputs(workspace)}
+    selection = {"mode": "all", "selected": list(policy["required_cases"])}
+    report["program_selection"] = selection
+    return report, policy, workspace, {
+        "difftest_inputs": difftest_inputs(workspace), "configuration": {"program_selection": selection},
+    }
 
 
 @pytest.mark.parametrize("bad", [
@@ -1024,7 +1051,41 @@ def test_each_cpu_case_needs_real_comparisons(cpu_evidence, bad):
     report["cases"][1]["metrics"]["difftest"].update(bad)
     with pytest.raises(ValueError, match="bit.soc: difftest"):
         _check_cases(report, policy, workspace, provenance)
-    assert _check_cases(report, {"require_difftest": False}, workspace, {}) == {}
+    assert _check_cases(report, {"require_difftest": False}, workspace, provenance) == {}
+
+
+@pytest.mark.parametrize("damage", ["selected", "wrong_suite", "no_plan", "missing_case", "duplicate"])
+def test_cpu_suite_is_verified_even_without_difftest_policy(cpu_evidence, damage):
+    report, _, workspace, provenance = cpu_evidence
+    assert _check_cases(report, {}, workspace, provenance) == {}
+    if damage == "selected":
+        report["program_selection"]["mode"] = "selected"
+        workspace.update(sim_all_tests=True, sim_build_all_programs=False)
+    elif damage == "wrong_suite":
+        report["suite"] = "coremark"
+    elif damage == "no_plan":
+        del provenance["configuration"]["program_selection"]
+        del report["program_selection"]
+    elif damage == "missing_case":
+        report["cases"].pop()
+    else:
+        report["cases"].append(report["cases"][0])
+    with pytest.raises(ValueError, match="CPU"):
+        _check_cases(report, {}, workspace, provenance)
+
+
+def test_cpu_prebuilt_suite_requires_actual_images(tmp_path):
+    workspace = {"sim_all_tests": True, "sim_tests_dir": str(tmp_path)}
+    report = {"suite": "cpu_tests", "cases": [{"name": "default", "image": "", "ok": True}]}
+    with pytest.raises(ValueError, match="CPU"):
+        _check_cases(report, {}, workspace, {})
+    image = tmp_path / "sum.soc.bin"
+    image.write_bytes(b"data")
+    report["cases"] = [{"name": "sum.soc", "image": str(image), "ok": True}]
+    assert _check_cases(report, {}, workspace, {}) == {}
+    (tmp_path / "copy.soc.bin").write_bytes(b"data")
+    with pytest.raises(ValueError, match="CPU"):
+        _check_cases(report, {}, workspace, {})
 
 
 def test_cpu_handoff_explains_unavailable_adapter(cpu_evidence):
@@ -1041,7 +1102,7 @@ def test_cpu_handoff_records_counts_and_rejects_missing_evidence(cpu_evidence):
         "reference": report["reference"], **provenance["difftest_inputs"],
     }
     with pytest.raises(ValueError, match="lacks hashes"):
-        _check_cases(report, policy, workspace, {})
+        _check_cases(report, policy, workspace, {"configuration": provenance["configuration"]})
     report["cases"].append(report["cases"][0])
     with pytest.raises(ValueError, match="duplicate CPU case"):
         _check_cases(*cpu_evidence)
