@@ -133,6 +133,7 @@ always @(posedge gated_clk) q <= ~q;"""), AB),
     "level_exclusive": (design(SYNC), AB.replace("-asynchronous", "-logically_exclusive")),
     "missing_sdc": (design(DIRECT), None),
     "wrong_clock": (design(DIRECT), AB.replace("clk_b", "typo")),
+    "clock_alias": (design(DIRECT), A.replace(" A ", " clk_b ")),
     "no_groups": (design(DIRECT), A + B),
     "untyped_input": (design("always @(posedge clk_a) q <= d;", SINGLE), A.split("set_input_delay")[0]),
 }
@@ -263,6 +264,7 @@ ADVISORY = {
     "reset_logic": {"RDC-005"},
     "gated": {"CDC-010"},
     "wrong_clock": {"CDC-001", "CDC-021"},
+    "clock_alias": {"CDC-021"},
     "level_partial": {"CDC-021"},
     "untyped_input": {"CDC-011"},
     "two_bypasses": {"RDC-008"},
@@ -306,7 +308,7 @@ def main() -> None:
             expected = "violations" if name in ADVISORY else "completed"
             if sdc is None:
                 expected = "skipped"
-            elif name in {"wrong_clock", "level_partial"}:
+            elif name in {"wrong_clock", "level_partial", "clock_alias"}:
                 expected = "partial"
             actual = (code, report["clockcross"]["status"], primary, buddy["status"], advisory)
             target = (
@@ -325,6 +327,10 @@ def main() -> None:
                     if issue["severity"] != "warning" or not issue["line"] or Path(issue["source"]).stem != name:
                         failures.append(f"{name}: missing source warning {issue}")
             coverage = report["clockcross"].get("constraints", {})
+            if name == "clock_alias":
+                target = (1, "failed", set(), expected, ADVISORY[name])
+                if coverage.get("status") != "incomplete" or "collides" not in report["clockcross"].get("reason", ""):
+                    failures.append(f"{name}: expected an ambiguous clock error, got {coverage}")
             pairs = CONSERVATIVE_PAIRS.get(name, [])
             if coverage.get("conservative_only_pairs") != pairs:
                 failures.append(f"{name}: expected extra clock pairs {pairs}, got {coverage}")

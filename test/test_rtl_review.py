@@ -1740,6 +1740,25 @@ def test_input_clock_commands_do_not_admit_dynamic_or_commented_out_groups(tmp_p
     assert not clocks.inputs and not clocks.complete
 
 
+def test_clock_name_conflicts_require_distinct_active_unbound_ports():
+    from fecompiler.tools.review.clock_constraints import clock_name_conflicts
+
+    module = {
+        "ports": {name: {"direction": "input", "bits": [bit]} for name, bit in (("a", 2), ("b", 3))},
+        "cells": {"src": {"type": "$dff", "connections": {"CLK": [2]}},
+                  "dst": {"type": "$adff", "connections": {"CLK": [3]}}},
+    }
+    domains = {"b": {"derived_clocks": ["a"]}}
+    warning, = clock_name_conflicts(module, domains)
+    assert "'a'" in warning and "'b'" in warning and "review.sdc" in warning
+    assert not clock_name_conflicts(module, {**domains, "dst": {"derived_clocks": ["b"]}})
+    module["ports"]["b"]["bits"] = [2]
+    assert not clock_name_conflicts(module, domains)
+    module["ports"]["b"]["bits"] = [3]
+    del module["cells"]["dst"]
+    assert not clock_name_conflicts(module, domains)
+
+
 def test_group_divider_only_with_unambiguous_evidence(tmp_path):
     from fecompiler.tools.review.clock_constraints import constraint_coverage, group_dividers, read_clocks
 

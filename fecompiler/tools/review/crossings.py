@@ -11,7 +11,12 @@ from typing import Any
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path
-from fecompiler.tools.review.clock_constraints import constraint_coverage, group_dividers, read_clocks
+from fecompiler.tools.review.clock_constraints import (
+    clock_name_conflicts,
+    constraint_coverage,
+    group_dividers,
+    read_clocks,
+)
 from fecompiler.tools.review.crossing_patterns import pulse_issues, reset_bypass_issues
 from fecompiler.tools.review.netlist_graph import (
     _bit_names,
@@ -122,6 +127,10 @@ def _check_clockcross(
 
     coverage = constraint_coverage(report, conservative, clocks)
     coverage["verified_dividers"] = dividers
+    if clocks and (conflicts := clock_name_conflicts(module, report["domains"])):
+        coverage["clock_warnings"].extend(conflicts)
+        if check["status"] not in {"failed", "timeout"}:
+            check.update(status="failed", reason=conflicts[0])
     if check["status"] in {"failed", "timeout"}:
         coverage["status"] = "incomplete"
     check["constraints"] = coverage

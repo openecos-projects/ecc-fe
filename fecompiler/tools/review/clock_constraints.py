@@ -97,6 +97,36 @@ def read_clocks(sdc: Path) -> ClockDeclarations:
     return clocks
 
 
+def clock_name_conflicts(module: dict, domains: dict) -> list[str]:
+    """Detect an SDC alias that masks a different, directly clocked input."""
+    # Clockcross names an unconstrained clock after its net. If an SDC
+    # clock already has that name, the report can fold both domains into one.
+    driven = {
+        bit for cell in module.get("cells", {}).values()
+        if cell.get("type") in {
+            "$dff", "$dffe", "$adff", "$adffe", "$aldff", "$aldffe",
+            "$sdff", "$sdffe", "$sdffce", "$dffsr", "$dffsre",
+        }
+        for bit in cell["connections"]["CLK"] if isinstance(bit, int)
+    }
+    ports = {
+        name: port["bits"][0] for name, port in module.get("ports", {}).items()
+        if port["direction"] == "input" and len(port["bits"]) == 1 and port["bits"][0] in driven
+    }
+    # An input explicitly represented in a different domain has its own
+    # binding and does not use its port name as an inferred domain.
+    bound = {net for info in domains.values() for net in info.get("derived_clocks", [])}
+    conflicts = []
+    for name in sorted((ports.keys() & domains.keys()) - bound):
+        for target in domains[name].get("derived_clocks", []):
+            if target in ports and ports[target] != ports[name]:
+                conflicts.append(
+                    f"Clock name '{name}' on '{target}' collides with the inferred clock on input '{name}'. "
+                    "Declare both input clocks with distinct names in review.sdc."
+                )
+    return conflicts
+
+
 def _divider_sources(module: dict) -> dict[int, int]:
     """Map Q to CLK only for one-bit, unconditional Q <= ~Q registers."""
     inverted = {}
