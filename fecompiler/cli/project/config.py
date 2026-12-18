@@ -464,6 +464,10 @@ def _toml_value(value: object) -> str:
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, list):
         return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(
+            f"{_toml_value(key)} = {_toml_value(item)}" for key, item in value.items()
+        ) + " }"
     raise ProjectConfigError(f"Unsupported TOML value: {type(value).__name__}")
 
 

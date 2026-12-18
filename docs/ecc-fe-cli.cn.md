@@ -858,6 +858,19 @@ ecc-fe run --run-id crossings --to review
   如果存在存储位却没有任何域记录，Review 会拒绝该报告。如果工具明确报告
   `<none>` 域，检查结果标为 `needs_review`，请核对时钟引脚与常量驱动。
 
+确认某个问题在当前设计中可以接受后，使用 `rtl_review.json` 中该项的 `fingerprint`
+和具体理由。下面的 `fp` 应设为核对过的 64 位十六进制指纹。
+
+```sh
+ecc-fe run --run-id reviewed --set review.sdc=clocks.sdc \
+  --set "review.waivers=[{\"fingerprint\":\"$fp\",\"reason\":\"已核对该路径的外部同步逻辑\"}]"
+```
+
+`review.waivers` 默认为空列表。只接受 `fingerprint` 和非空字符串 `reason`，指纹不能重复。
+检查 `waivers.applied` 和具体问题的 `waived`，未匹配的配置不会生效。豁免不会跳过工具失败。
+Clockcross 发送域、接收域或严重程度变化后要重新核对。旧版跨域指纹需要更新。
+本地豁免不提供有效期。需要限期授权时启用 `handoff.require_approvals`，由外部台账提供 `expires`。
+
 例如，寄存器直接采样另一个异步时钟域的信号时，查 `CDC-UNSYNC`。
 两个寄存器共用时钟但发送端能够独立异步复位时，查 `RDC-CROSS`。
 ECC-FE 还会用 `RDC-RESET-LOGIC` 提醒检查直接驱动异步复位引脚的常见组合门，

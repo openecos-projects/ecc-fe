@@ -89,6 +89,24 @@ def test_init_creates_project_config_and_rejects_existing_workspace(
     assert payload["records"][0]["error"] == "workspace_already_exists"
 
 
+def test_review_waivers_round_trip_and_reject_invalid_scope(tmp_path, capsys):
+    project = tmp_path / "project"
+    rtl = tmp_path / "top.sv"
+    rtl.write_text("module top; endmodule\n")
+    assert _json_call(capsys, "init", str(project), "--kind", "rtl", "--top", "top", "--rtl", str(rtl))[0] == 0
+    row = {"fingerprint": "a" * 64, "reason": '审核过 "clk" 的连接'}
+    args = ("--project", str(project))
+    assert _json_call(capsys, "param", "set", "review.waivers", json.dumps([row]), *args)[0] == 0
+    config = project / "ecc-fe.toml"
+    saved = config.read_text()
+    assert tomllib.loads(saved)["params"]["review.waivers"] == [row]
+    for invalid in ([row, row], [{**row, "reason": None}], [{**row, "expires": "2020-01-01"}]):
+        assert _json_call(capsys, "param", "set", "review.waivers", json.dumps(invalid), *args)[0] != 0
+        assert config.read_text() == saved
+    assert _json_call(capsys, "run", "--to", "prepare", *args)[0] == 0
+    assert _read_json(project / "runs/default/home/parameters.json")["review_waivers"] == [row]
+
+
 def test_param_set_diff_and_unset_sync_workspace_and_reset_flow(
     monkeypatch, tmp_path, capsys
 ) -> None:
@@ -193,7 +211,9 @@ def test_param_list_types_validation_and_dash_prefixed_value(
         capsys, "param", "list", "--all", "--workspace", str(workspace)
     )
     assert exit_code == 0
-    assert len(payload["records"]) == 38
+    assert len(payload["records"]) == 39
+    waivers = next(item for item in payload["records"] if item["param"] == "review.waivers")
+    assert waivers["advanced"] and waivers["default"] == [] and waivers["value"] == []
     for key in ("sim.cpu_fetch_ranges", "sim.cpu_data_ranges"):
         ranges = next(item for item in payload["records"] if item["param"] == key)
         assert ranges["advanced"] and ranges["default"] == []
