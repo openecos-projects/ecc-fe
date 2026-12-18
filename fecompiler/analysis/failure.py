@@ -49,7 +49,7 @@ def diagnose(detail: Mapping[str, Any]) -> dict[str, Any]:
     finder = _STEP_CAUSES.get(step)
     if finder is not None:
         finder(detail, causes, advice)
-    causes.extend(_failed_gates(detail))
+    causes.extend(_failed_gates(detail, causes))
     if not any(cause["category"] != "gate" for cause in causes):
         causes.extend(_log_causes(detail))
     reason = _reason(step, causes)
@@ -199,27 +199,37 @@ def _review_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[
         log = "clockcross_domains.log" if crossing.get("domain_check") else "clockcross.log"
         advice.append(f"check {log}, review.sdc and review.sync_groups")
     precheck = _mapping(review.get("yosys_precheck") or review.get("structural_probe"))
-    if str(precheck.get("status") or "").lower() == "failed" and precheck.get("reason"):
-        # What the tool said, before the issues derived from it.
+    blocking = [
+        item for item in _items(review.get("issues"))
+        if item.get("severity") == "error" and item.get("waived") is not True
+    ]
+    # Older reports and launch failures have no corresponding compiler issue.
+    if (
+        str(precheck.get("status") or "").lower() == "failed" and precheck.get("reason")
+        and not any(_yosys_diagnostic(item) for item in blocking)
+    ):
         causes.append(_cause("tool", str(precheck["reason"]), tool="yosys"))
-    for issue in _items(review.get("issues")):
-        if issue.get("severity") != "error" or issue.get("waived") is True:
-            continue
+    for issue in blocking:
         causes.append(
             _cause(
                 "review_issue",
                 str(issue.get("title") or issue.get("detail") or "review issue"),
+                tool="yosys" if _yosys_diagnostic(issue) else "",
                 rule=str(_mapping(issue.get("evidence")).get("rule") or issue.get("category") or ""),
                 advice=_clip(issue.get("recommendation") or issue.get("detail")),
                 ownership=str(issue.get("ownership") or ""),
                 **_located(issue),
             )
         )
-    if any(cause["category"] == "review_issue" for cause in causes):
+    if any(not _yosys_diagnostic(item) for item in blocking):
         advice.append(
             "fix the issues in your sources; one that is intended can be waived "
             "(review.waivers)"
         )
+
+
+def _yosys_diagnostic(issue: Mapping[str, Any]) -> bool:
+    return issue.get("origin") == "yosys_structural" and _mapping(issue.get("evidence")).get("diagnostic") is True
 
 
 def _elab_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[str]) -> None:
@@ -227,10 +237,13 @@ def _elab_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[st
     for diagnostic in _items(elab.get("diagnostics")):
         if diagnostic.get("severity") == "error":
             causes.append(
-                _cause("elab_error", str(diagnostic.get("message") or ""), **_located(diagnostic))
+                _cause("elab_error", str(diagnostic.get("message") or ""),
+                       module=diagnostic.get("unresolved_module"), **_located(diagnostic))
             )
     unresolved = elab.get("unresolved_modules")
     for module in unresolved if isinstance(unresolved, list) else []:
+        if any(cause.get("module") == module for cause in causes):
+            continue
         causes.append(
             _cause("unresolved_module", f"module {module} is instantiated but not defined", module=str(module))
         )
@@ -239,7 +252,7 @@ def _elab_causes(detail: Mapping[str, Any], causes: list[Cause], advice: list[st
         causes.append(
             _cause("elab_error", f"top module {summary.get('top_module')} was not found in the sources")
         )
-    if any(cause["category"] == "unresolved_module" for cause in causes):
+    if any(cause.get("module") for cause in causes):
         advice.append("add the files that define the missing modules to the design's sources")
 
 
@@ -359,13 +372,42 @@ _STEP_CAUSES = {
 # --- shared ----------------------------------------------------------------
 
 
-def _failed_gates(detail: Mapping[str, Any]) -> list[Cause]:
+def _explained_gates(step: object, causes: list[Cause]) -> dict[str, int]:
+    """Only fold a failed check when the reported causes account for its measurement."""
+    if step == "review":
+        issues = [cause for cause in causes if cause["category"] == "review_issue"]
+        if any(issue.get("tool") == "yosys" for issue in issues):
+            return {"yosys_precheck": 0, "no_actionable_errors": len(issues)}
+    if step == "elab":
+        errors = [cause for cause in causes if cause["category"] == "elab_error"]
+        modules = {str(cause["module"]) for cause in errors if cause.get("module")}
+        if errors:
+            return {"no_elaboration_errors": len(errors), "all_modules_resolved": len(modules)}
+    if step == "lint":
+        return {
+            f"no_{owner}_lint_errors": sum(
+                cause["category"] == "lint_error" and cause.get("ownership") == owner for cause in causes
+            )
+            for owner in ("cpu", "design")
+        }
+    return {}
+
+
+def _failed_gates(detail: Mapping[str, Any], primary: list[Cause]) -> list[Cause]:
     summary = _mapping(_mapping(detail.get("qor")).get("summary"))
+    explained = _explained_gates(detail.get("step"), primary)
     causes: list[Cause] = []
     for gate in _items(summary.get("gates")):
         if gate.get("state") != "failed":
             continue
         metric = next(iter(_items(gate.get("metrics"))), {})
+        name = str(gate.get("id") or "")
+        if (
+            name in explained and metric.get("actual") == explained[name]
+            and metric.get("operator") == "==" and metric.get("expected") == int(name == "yosys_precheck")
+            and len(_items(gate.get("metrics"))) == 1
+        ):
+            continue
         measured = (
             f" (is {metric.get('actual')}, must be {metric.get('operator')} {metric.get('expected')})"
             if metric

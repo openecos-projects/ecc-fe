@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fecompiler.tools.common.filelist import read_complete_filelist
+from fecompiler.tools.common.filelist import RTL_SOURCE_SUFFIXES, library_files, read_complete_filelist
 from fecompiler.tools.common.sv_module import strip_sv_comments
 from fecompiler.tools.common.tool_config import config_text
 from fecompiler.tools.review.inputs import prepared_review_inputs
@@ -94,6 +94,29 @@ def build_rtl_review(workspace: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _library_issues(inputs: dict[str, Any]) -> list[dict[str, Any]]:
+    """Additional suffixes do not override a tool's default search order."""
+    issues = []
+    extensions = inputs.get("libexts", [])
+    listed = set(inputs.get("rtl_files", []))
+    for directory in inputs.get("libdirs", []):
+        if not Path(directory).is_dir():
+            continue
+        candidates: dict[str, list[str]] = {}
+        for path in library_files(Path(directory), extensions):
+            if path.suffix in (*RTL_SOURCE_SUFFIXES, *extensions):
+                candidates.setdefault(path.stem, []).append(str(path))
+        for name, files in candidates.items():
+            if len(files) > 1 and not listed.intersection(files):
+                issues.append(_issue(
+                    "warning", "hierarchy", f"Multiple library candidates for {name}",
+                    "Tools can search suffixes in different orders: " + ", ".join(files),
+                    path=Path(files[0]), evidence={"candidates": files},
+                    recommendation="List the intended source explicitly in the filelist instead of relying on -y.",
+                ))
+    return issues
+
+
 def merge_structural_probe(report: dict[str, Any], probe: dict[str, Any]) -> dict[str, Any]:
     """Return *report* with structural probe data folded into summary/issues."""
     if not probe:
@@ -104,6 +127,7 @@ def merge_structural_probe(report: dict[str, Any], probe: dict[str, Any]) -> dic
     merged["yosys_precheck"] = probe
 
     issues = list(merged.get("issues", []))
+    issues.extend(_library_issues(probe.get("inputs", {})))
     issues.extend(_normalize_probe_issue(issue) for issue in probe.get("issues", []) if isinstance(issue, dict))
     merged["issues"] = sorted(issues, key=_issue_sort_key)
 

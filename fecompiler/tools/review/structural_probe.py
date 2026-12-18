@@ -9,6 +9,7 @@ mapping, ABC, PDK-aware implementation, STA, or netlist handoff.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,7 @@ from fecompiler.tools.review.probe_risks import (
     _quality_from_run,
 )
 from fecompiler.tools.review.probe_script import (
+    INTEGER_PARAMETER,
     _as_frontend_limits,
     _build_yosys_script,
     _paths_with_whitespace,
@@ -86,10 +88,15 @@ def run_structural_probe(
         "script": str(script_dir / _STRUCTURAL_SCRIPT),
     }
 
+    # A skipped or failed retry must not expose the previous design's results.
+    for key in ("stat", "netlist", "script", "log"):
+        Path(paths[key]).unlink(missing_ok=True)
+
     mode = _probe_mode(workspace)
     scope = _probe_scope(workspace)
     subject = "design RTL" if scope == "design" else "CPU RTL"
     inputs = _cpu_probe_inputs(workspace)
+    inputs["parameters"] = list(parameters)
     top_module = _cpu_top(workspace, inputs)
     inputs["blackboxed_modules"] = _dpi_blackbox_modules(
         inputs,
@@ -134,16 +141,33 @@ def run_structural_probe(
         })
 
     spaced = _paths_with_whitespace(inputs)
-    if spaced:
-        # A Yosys script cannot express such a path; elab and lint can, so
-        # the structural metrics are skipped rather than failing review.
+    supported = all(INTEGER_PARAMETER.fullmatch(value) for value in parameters)
+    frontend = _select_yosys_frontend(yosys, inputs)
+    unsafe_suffix = any(not re.fullmatch(r"[.\w-]+", ext) for ext in inputs.get("libexts", []))
+    custom_library = inputs.get("libdirs") and any(
+        ext not in {".v", ".sv"} for ext in inputs.get("libexts", [])
+    )
+    if spaced or not supported or unsafe_suffix or (frontend == "read_verilog" and custom_library):
+        # Never elaborate defaults in place of a setting the script cannot express.
+        if spaced:
+            reason = "Yosys scripts cannot name paths that contain spaces: " + spaced[0]
+            recommendation = "Move the sources to a path without spaces to obtain structural metrics."
+        elif not supported:
+            reason = "Yosys precheck requires integer literal design.parameters"
+            recommendation = "Use integer literals for structural metrics. Elab and lint still use the configured values."
+        elif unsafe_suffix:
+            reason = "Yosys script cannot represent the configured +libext+ suffixes"
+            recommendation = "Use only letters, digits, dots, underscores and hyphens in library suffixes."
+        else:
+            reason = "Yosys read_verilog cannot apply custom +libext+ suffixes"
+            recommendation = "Install the Yosys slang plugin to use the same library search as elaboration."
         return _write_probe(paths, {
             "status": "skipped",
             "mode": mode,
             "scope": scope,
             "tool": "yosys",
             "title": "Yosys Precheck",
-            "reason": "Yosys scripts cannot name paths that contain spaces: " + spaced[0],
+            "reason": reason,
             "top_module": top_module,
             "inputs": inputs,
             "metrics": {},
@@ -154,8 +178,8 @@ def run_structural_probe(
                 "info",
                 "tooling",
                 "Yosys precheck skipped",
-                "A source or include path contains spaces, which a Yosys script cannot express.",
-                recommendation="Structural metrics are unavailable; move the sources to a path without spaces to get them.",
+                reason,
+                recommendation=recommendation,
             )],
             "artifacts": paths,
         })
@@ -164,7 +188,6 @@ def run_structural_probe(
     log_path = Path(paths["log"])
     stat_path = Path(paths["stat"])
     netlist_path = Path(paths["netlist"])
-    frontend = _select_yosys_frontend(yosys, inputs)
     script_path.write_text(
         _build_yosys_script(
             inputs, workspace, stat_path, netlist_path, frontend=frontend,
@@ -230,7 +253,7 @@ def run_structural_probe(
             "metrics": {},
             "module_risks": [],
             "quality": _quality("timeout"),
-            "diagnostics": _diagnostics_from_log(output),
+            "diagnostics": _diagnostics_from_log(output, cwd=script_dir),
             "issues": [_issue(
                 "warning",
                 "tooling",
@@ -245,7 +268,7 @@ def run_structural_probe(
         })
 
     stat = _read_json(stat_path)
-    diagnostics = _diagnostics_from_log(output)
+    diagnostics = _diagnostics_from_log(output, cwd=script_dir)
     if (
         result.returncode != 0
         and frontend == "read_verilog"

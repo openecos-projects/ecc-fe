@@ -203,7 +203,8 @@ def _map(workspace: dict, step: Any, probe: dict, work: Path, setting: str, prov
         if run.timed_out:
             result.update(status="timeout", reason="Yosys technology mapping timed out")
         elif run.returncode:
-            result["reason"] = _yosys_failure_reason(_diagnostics_from_log(run.output), run.output, run.returncode)
+            diagnostics = _diagnostics_from_log(run.output, cwd=work)
+            result["reason"] = _yosys_failure_reason(diagnostics, run.output, run.returncode)
         else:
             stats = json.loads((work / "stats.json").read_text(encoding="utf-8"))
             boxes, models, sequential = (

@@ -238,6 +238,22 @@ def test_unreadable_baseline_fails_the_gate(tmp_path, content) -> None:
     assert "cannot read lint baseline" in result["error"]
 
 
+def test_lint_nonzero_exit_with_only_a_warning_names_the_tool_failure(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "top.v"
+    source.write_text("module top; endmodule\n")
+    result = build_lint_summary(
+        {}, {"returncode": 9, "rtl_files": [str(source)]},
+        "%Warning-WIDTH: top.v:1:7: bad width\n",
+        summary_path=tmp_path / "lint_summary.json",
+    )
+    warning, error = result["diagnostics"]
+    assert warning["source"] == str(source)
+    assert error["ownership"] == "tool" and error["code"] == "TOOL"
+    assert "code 9" in error["message"]
+    assert result["status"] == "fail"
+
+
 def test_lint_summary_fails_when_the_gate_fails(tmp_path) -> None:
     workspace = _baseline(tmp_path, [])
     workspace["frontend_design_kind"] = "generic_rtl"

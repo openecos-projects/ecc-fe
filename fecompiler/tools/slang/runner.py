@@ -42,7 +42,7 @@ _INSTANCE_RE = re.compile(
     re.DOTALL | re.MULTILINE,
 )
 _DIAGNOSTIC_RE = re.compile(
-    r"(?P<source>(?:/|\.{1,2}/)?[^:\n]+?\.(?:sv|svh|v|vh)):"
+    r"(?P<source>[^:\n]+):"
     r"(?P<line>\d+)(?::(?P<column>\d+))?:\s*"
     r"(?P<severity>error|warning|note|info):\s*(?P<message>.*)",
     re.IGNORECASE,
@@ -290,6 +290,9 @@ def build_elab_summary(
     diagnostics = parse_slang_diagnostics(log_content)
     ownership_by_path = rtl_ownership_map(workspace)
     for diagnostic in diagnostics:
+        source = diagnostic.get("source")
+        if source and not Path(source).is_absolute() and Path(source).is_file():
+            diagnostic["source"] = str(Path(source).resolve())
         diagnostic["ownership"] = rtl_source_ownership(
             workspace,
             str(diagnostic.get("source", "")),
@@ -305,7 +308,7 @@ def build_elab_summary(
     warnings = _diagnostic_count(log_content, diagnostics, "warning")
     status = "pass" if int(run_info.get("returncode", 1)) == 0 and errors == 0 else "fail"
     top_module = str(run_info.get("top_module") or workspace.get("top_module") or "top")
-    unresolved_modules = compiler_unresolved_modules(diagnostics)
+    unresolved_modules = compiler_unresolved_modules(diagnostics, annotate=True)
     source_top_found = top_module in {str(item.get("module")) for item in structure["modules"]}
     top_found = status == "pass" or source_top_found
 
@@ -361,7 +364,7 @@ def build_elab_summary(
     }
 
 
-def compiler_unresolved_modules(diagnostics: list[dict[str, Any]]) -> list[str]:
+def compiler_unresolved_modules(diagnostics: list[dict[str, Any]], *, annotate: bool = False) -> list[str]:
     """Extract only module names explicitly reported unresolved by Slang."""
     unresolved: set[str] = set()
     for diagnostic in diagnostics:
@@ -372,6 +375,8 @@ def compiler_unresolved_modules(diagnostics: list[dict[str, Any]]) -> list[str]:
             match = pattern.search(message)
             if match is not None:
                 unresolved.add(match.group("module"))
+                if annotate:
+                    diagnostic["unresolved_module"] = match.group("module")
                 break
     return sorted(unresolved)
 
@@ -455,7 +460,7 @@ def parse_slang_diagnostics(content: str) -> list[dict[str, Any]]:
 
 
 def _parse_slang_diagnostic_line(line: str) -> dict[str, Any] | None:
-    match = _DIAGNOSTIC_RE.search(line)
+    match = _DIAGNOSTIC_RE.match(line)
     if match:
         severity = _normalize_diagnostic_severity(match.group("severity"))
         return {
@@ -466,7 +471,7 @@ def _parse_slang_diagnostic_line(line: str) -> dict[str, Any] | None:
             "column": int(match.group("column") or 1),
         }
 
-    fallback = _DIAGNOSTIC_FALLBACK_RE.search(line)
+    fallback = _DIAGNOSTIC_FALLBACK_RE.match(line)
     if not fallback:
         return None
     severity = _normalize_diagnostic_severity(fallback.group("severity"))

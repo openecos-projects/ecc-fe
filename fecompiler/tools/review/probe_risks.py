@@ -195,52 +195,48 @@ def _issues_from_probe(
 ) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
 
-    if returncode != 0:
-        blocking_error = any(_diagnostic_blocks_review(item) for item in diagnostics)
-        tool_limited = _only_tool_limit_errors(diagnostics)
-        first_location = _first_diagnostic_location(diagnostics)
+    # Report the compiler error itself once. A nonzero exit and the category
+    # of that error are evidence for the same finding.
+    for diagnostic in diagnostics:
+        if not _diagnostic_blocks_review(diagnostic):
+            continue
+        category = diagnostic.get("category")
+        if category == "hierarchy":
+            recommendation = "Check the top module, filelist, library paths and active defines, then rerun Review."
+        elif category == "syntax":
+            recommendation = "Fix the syntax at the reported source location, then rerun Review."
+        else:
+            category = "structural"
+            recommendation = "Check the diagnostic and its surrounding lines in yosys_precheck.log, then rerun Review."
         issues.append(_issue(
-            "error" if blocking_error else "warning",
-            "tooling" if tool_limited else "structural",
+            "error", category, diagnostic["message"], "Yosys reported an RTL precheck error.",
+            path=diagnostic.get("source", ""),
+            line=diagnostic.get("line", 0),
+            column=diagnostic.get("column", 0),
+            evidence={"returncode": returncode, "diagnostic": True},
+            recommendation=recommendation,
+        ))
+
+    if returncode != 0 and not issues:
+        tool_limited = _only_tool_limit_errors(diagnostics)
+        first_error = next((item for item in diagnostics if item["severity"] == "error"), {})
+        issues.append(_issue(
+            "warning", "tooling" if tool_limited else "structural",
             "Yosys precheck hit a tool frontend limitation" if tool_limited else "Yosys precheck failed before completion",
             (
                 "Yosys could not complete the optional structural probe because the selected frontend does not support one RTL construct."
                 if tool_limited
                 else "Yosys could not complete the CPU RTL precheck."
             ),
-            path=first_location.get("source", ""),
-            line=first_location.get("line", 0),
-            column=first_location.get("column", 0),
+            path=first_error.get("source", ""),
+            line=first_error.get("line", 0),
+            column=first_error.get("column", 0),
             evidence={"returncode": returncode},
             recommendation=(
                 "Use Elab/Lint as the source-level gate and treat Yosys structural metrics as unavailable for this run."
                 if tool_limited
                 else "Check the Yosys precheck log, then run Elab/Lint for source-level diagnostics."
             ),
-        ))
-
-    diagnostic_categories = {str(item.get("category", "")) for item in diagnostics}
-    if "syntax" in diagnostic_categories:
-        first_location = _first_diagnostic_location(diagnostics, category="syntax")
-        issues.append(_issue(
-            "error",
-            "syntax",
-            "Yosys reported RTL syntax/front-end errors",
-            "The CPU RTL cannot pass the Yosys Verilog frontend in its current form.",
-            path=first_location.get("source", ""),
-            line=first_location.get("line", 0),
-            column=first_location.get("column", 0),
-            evidence={"diagnostic_errors": sum(1 for item in diagnostics if item.get("severity") == "error")},
-            recommendation="Open the Yosys precheck log, fix the first syntax or unsupported construct error, then rerun Review.",
-        ))
-
-    if "hierarchy" in diagnostic_categories:
-        issues.append(_issue(
-            "error",
-            "hierarchy",
-            "Yosys could not resolve the CPU top hierarchy",
-            "A missing or mismatched top module prevents downstream quality checks from being reliable.",
-            recommendation="Confirm the selected CPU wrapper/top exists in the CPU filelist.",
         ))
 
     issues.extend(_check_issues(log, netlist or {}))
@@ -418,21 +414,6 @@ def _records(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
-def _first_diagnostic_location(
-    diagnostics: list[dict[str, Any]],
-    *,
-    category: str = "",
-) -> dict[str, Any]:
-    for diagnostic in diagnostics:
-        if category and diagnostic.get("category") != category:
-            continue
-        if diagnostic.get("source"):
-            return {
-                "source": diagnostic.get("source", ""),
-                "line": diagnostic.get("line", 0),
-                "column": diagnostic.get("column", 0),
-            }
-    return {"source": "", "line": 0, "column": 0}
 
 
 def _issue(

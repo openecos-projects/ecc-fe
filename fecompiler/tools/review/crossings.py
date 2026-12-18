@@ -44,8 +44,7 @@ def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict,
     buddy = tool_executable("rtl-buddy-cdc") if requested and sdc else None
     enabled = supported and bool(executable or buddy)
     probe = run_structural_probe(
-        workspace, step, flat_netlist=flat if enabled else None,
-        parameters=overrides if supported and (enabled or config_text(workspace, "review_liberty")) else (),
+        workspace, step, flat_netlist=flat if enabled else None, parameters=overrides,
     )
     skip_reason = ""
     if not supported:

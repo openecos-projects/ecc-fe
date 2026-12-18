@@ -16,7 +16,8 @@ from fecompiler.tools.review.analyzer import (
     finalize_review_report,
 )
 from fecompiler.tools.review.inputs import prepared_review_inputs
-from fecompiler.tools.review.probe_risks import _diagnostic_blocks_review, _quality_from_run
+from fecompiler.tools.review.probe_diagnostics import _diagnostics_from_log, _yosys_failure_reason
+from fecompiler.tools.review.probe_risks import _diagnostic_blocks_review, _issues_from_probe, _quality_from_run
 from fecompiler.tools.review.probe_script import _as_frontend_limits, _paths_with_whitespace
 from fecompiler.tools.common.rtl_inputs import workspace_input_fingerprint
 
@@ -358,6 +359,32 @@ def test_review_falls_back_without_a_prepare_result(tmp_path) -> None:
 
 
 # --- Yosys precheck -------------------------------------------------------------
+
+
+def test_yosys_locates_distinct_errors_even_after_many_warnings(tmp_path):
+    script = tmp_path / "review" / "script"
+    source = tmp_path / "src" / "top.sv"
+    log = "".join(f"Warning: ../../src/other.v:{i}: warning\n" for i in range(1, 81))
+    log += "../../src/top.sv:2:18: error: expected expression\n" * 2
+    log += "../../src/top.sv:3:5: error: unknown module 'unsupported_core'\n"
+    log += "ERROR: Design elaboration failed; see full log for details\n"
+    diagnostics = _diagnostics_from_log(log, cwd=script)
+    assert len(diagnostics) == 80
+    assert _quality_from_run(1, diagnostics, {})["gate"] == "failed"
+    assert _yosys_failure_reason(diagnostics, log, 1) == f"{source}:2:18: error: expected expression"
+    issues = _issues_from_probe(log, diagnostics, {}, 1)
+    assert [(i["category"], i["source"], i["line"], i["column"]) for i in issues] == [
+        ("syntax", str(source), 2, 18), ("hierarchy", str(source), 3, 5),
+    ]
+
+
+def test_yosys_warnings_do_not_become_syntax_or_hierarchy_errors(tmp_path):
+    log = "Warning: top.v:8: missing module documentation\nwarning: syntax error in comment\n"
+    diagnostics = _diagnostics_from_log(log, cwd=tmp_path)
+    assert _quality_from_run(0, diagnostics, {})["gate"] == "warnings"
+    assert not _issues_from_probe(log, diagnostics, {}, 0)
+    summary = "ERROR: Design elaboration failed; see full log for details"
+    assert _diagnostics_from_log(summary, cwd=tmp_path)[0]["severity"] == "error"
 
 
 def test_errors_of_the_limited_frontend_do_not_block_review() -> None:

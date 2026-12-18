@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from fecompiler.tools.review.probe_common import (
@@ -11,59 +12,62 @@ from fecompiler.tools.review.probe_common import (
 )
 
 
-def _diagnostics_from_log(log: str) -> list[dict[str, Any]]:
+_LOCATION = re.compile(r"(?P<source>[^\s:]+\.[\w-]+):(?P<line>\d+)(?::(?P<column>\d+))?")
+_SEVERITY = re.compile(r"(?:^|:\s*)(?:fatal )?(error|warning)(?=[:\s]|$)", re.I)
+_ELAB_SUMMARY = "ERROR: Design elaboration failed; see full log for details"
+
+
+def _diagnostics_from_log(log: str, *, cwd: Path) -> list[dict[str, Any]]:
     diagnostics: list[dict[str, Any]] = []
     for raw in log.splitlines():
         line = raw.strip()
-        if not line:
-            continue
-        lower = line.lower()
-        severity = ""
-        if "error:" in lower or lower.startswith("error") or "syntax error" in lower:
+        marker = _SEVERITY.search(line)
+        if marker:
+            severity = marker[1].lower()
+        elif "syntax error" in line.lower():
             severity = "error"
-        elif "warning:" in lower or lower.startswith("warning"):
-            severity = "warning"
-        if not severity:
+        else:
             continue
-        location = _diagnostic_location(line)
-        diagnostics.append({
+        if line == _ELAB_SUMMARY and any(item["severity"] == "error" for item in diagnostics):
+            continue
+        source = ""
+        number = column = 0
+        match = _LOCATION.search(line)
+        if match and not match["source"].endswith(".cc"):
+            source = str((cwd / match["source"]).resolve())
+            number = int(match["line"])
+            column = int(match["column"] or 1)
+            prefix = re.sub(r"Parser error in line\s*$", "", line[:match.start()], flags=re.I)
+            line = (prefix + line[match.end():].lstrip(": ")).strip() or line
+        item = {
             "severity": severity,
             "message": line,
             "category": _diagnostic_category(line),
-            "source": location.get("source", ""),
-            "line": location.get("line", 0),
-            "column": location.get("column", 0),
-        })
-        if len(diagnostics) >= 80:
-            break
-    return diagnostics
-
-
-def _diagnostic_location(message: str) -> dict[str, Any]:
-    patterns = (
-        r"(?P<source>/[^:\s]+?\.(?:sv|svh|v|vh)):(?P<line>\d+):(?P<column>\d+)",
-        r"(?P<source>/[^:\s]+?\.(?:sv|svh|v|vh)):(?P<line>\d+)",
-        r"(?P<source>[^:\s]+?\.(?:sv|svh|v|vh)):(?P<line>\d+):(?P<column>\d+)",
-        r"(?P<source>[^:\s]+?\.(?:sv|svh|v|vh)):(?P<line>\d+)",
-    )
-    for pattern in patterns:
-        match = re.search(pattern, message)
-        if not match:
-            continue
-        source = str(match.group("source"))
-        return {
             "source": source,
-            "line": _int_or_zero(match.group("line")),
-            "column": _int_or_zero(match.groupdict().get("column")) or 1,
+            "line": number,
+            "column": column,
         }
-    return {"source": "", "line": 0, "column": 0}
+        # Keep the report bounded without letting early warnings hide a failure.
+        if item in diagnostics:
+            continue
+        if len(diagnostics) >= 80:
+            if severity == "warning":
+                continue
+            warning = next((i for i, d in enumerate(diagnostics) if d["severity"] == "warning"), None)
+            if warning is None:
+                break
+            diagnostics.pop(warning)
+        diagnostics.append(item)
+    return diagnostics
 
 
 def _diagnostic_category(message: str) -> str:
     text = message.lower()
+    if "unknown module" in text or "not part of the design" in text:
+        return "hierarchy"
     if _is_yosys_tool_limit_message(text):
         return "tool-limit"
-    if "syntax" in text or "parse" in text:
+    if "syntax" in text or "parse" in text or "expected expression" in text:
         return "syntax"
     if "module" in text and ("not found" in text or "missing" in text):
         return "hierarchy"
@@ -98,7 +102,8 @@ def _yosys_failure_reason(diagnostics: list[dict[str, Any]], log: str, returncod
     if diagnostic:
         source = str(diagnostic.get("source") or "")
         line = _int_or_zero(diagnostic.get("line"))
-        prefix = f"{source}:{line}: " if source and line else ""
+        column = _int_or_zero(diagnostic.get("column")) or 1
+        prefix = f"{source}:{line}:{column}: " if source and line else ""
         return prefix + str(diagnostic.get("message") or "Yosys reported a diagnostic").strip()
 
     for raw in log.splitlines():

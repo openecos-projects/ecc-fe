@@ -185,7 +185,9 @@ def _yosys_resolution_report() -> list[dict[str, Any]]:
 def _select_yosys_frontend(yosys: str, inputs: dict[str, Any]) -> str:
     if not _yosys_supports_slang(yosys):
         return "read_verilog"
-    return "read_slang" if _has_systemverilog_sources(inputs) else "read_verilog"
+    # Library modules can be SystemVerilog even when the top is a .v file.
+    # Only read_slang accepts the same -y/-Y options as elaboration.
+    return "read_slang" if inputs.get("libdirs") or _has_systemverilog_sources(inputs) else "read_verilog"
 
 
 def _has_systemverilog_sources(inputs: dict[str, Any]) -> bool:
