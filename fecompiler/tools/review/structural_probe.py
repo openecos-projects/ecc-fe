@@ -253,7 +253,7 @@ def run_structural_probe(
             "metrics": {},
             "module_risks": [],
             "quality": _quality("timeout"),
-            "diagnostics": _diagnostics_from_log(output),
+            "diagnostics": _diagnostics_from_log(output, cwd=script_dir),
             "issues": [_issue(
                 "warning",
                 "tooling",
@@ -268,7 +268,7 @@ def run_structural_probe(
         })
 
     stat = _read_json(stat_path)
-    diagnostics = _diagnostics_from_log(output)
+    diagnostics = _diagnostics_from_log(output, cwd=script_dir)
     if (
         result.returncode != 0
         and frontend == "read_verilog"

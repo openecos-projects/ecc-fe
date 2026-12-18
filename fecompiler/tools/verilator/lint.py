@@ -215,11 +215,15 @@ def build_lint_summary(
     """Build a structured Verilator lint report for GUI consumption."""
     files = [str(path) for path in run_info.get("rtl_files", [])]
     diagnostics = parse_verilator_diagnostics(log_content)
-    if int(run_info.get("returncode", 0)) != 0 and not diagnostics:
+    if int(run_info.get("returncode", 0)) != 0 and not any(d["severity"] == "error" for d in diagnostics):
+        message = (
+            f"Verilator exited with code {run_info['returncode']} without an error diagnostic. Check the lint log."
+            if diagnostics else _first_nonempty_log_line(log_content) or "Verilator exited with a non-zero return code."
+        )
         diagnostics.append({
             "severity": "error",
             "code": "TOOL",
-            "message": _first_nonempty_log_line(log_content) or "Verilator exited with a non-zero return code.",
+            "message": message,
             "source": "",
             "line": 0,
             "column": 0,
@@ -228,6 +232,9 @@ def build_lint_summary(
         })
     ownership_by_path = rtl_ownership_map(workspace)
     for diagnostic in diagnostics:
+        source = diagnostic.get("source")
+        if source and not Path(source).is_absolute() and Path(source).is_file():
+            diagnostic["source"] = str(Path(source).resolve())
         ownership = (
             "tool"
             if diagnostic.get("category") == "tool"

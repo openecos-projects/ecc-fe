@@ -3552,6 +3552,21 @@ endmodule
     assert structure["unresolved_modules"] == ["missing"]
 
 
+def test_elab_summary_locates_library_source_and_ignores_echoed_text(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "lib dir" / "child.rtl"
+    source.parent.mkdir()
+    source.write_text("module child; endmodule\n")
+    summary = build_elab_summary(
+        {"top_module": "child"}, {"returncode": 1, "rtl_files": [str(source)]},
+        "lib dir/child.rtl:2:4: error: expected expression\n"
+        '  $display("error: failed");\nBuild failed: 1 error, 0 warnings',
+        summary_path=tmp_path / "elab_summary.json",
+    )
+    diagnostic, = summary["diagnostics"]
+    assert (diagnostic["source"], diagnostic["line"], diagnostic["column"]) == (str(source), 2, 4)
+
+
 def test_elab_summary_does_not_promote_source_scan_candidates(tmp_path):
     source = tmp_path / "top.sv"
     source.write_text(
