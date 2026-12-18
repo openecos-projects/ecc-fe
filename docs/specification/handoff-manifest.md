@@ -149,6 +149,11 @@ policy and approval evidence again after standalone elaboration. An expired
 decision, changed ledger digest, modified external report or changed binding
 blocks export. Retry handoff against the current evidence.
 
+An unmatched Review waiver requires complete structural and crossing analysis
+in approval mode. If coverage is incomplete, restore the checks or review and
+remove obsolete waivers. Projects without unmatched waivers retain the normal
+optional tool behavior.
+
 `flow.handoff_policy.evidence.approvals` (or `evidence.approvals` on a blocked
 request) contains:
 

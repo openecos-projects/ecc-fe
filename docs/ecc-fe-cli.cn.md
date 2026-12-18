@@ -870,6 +870,8 @@ ecc-fe run --run-id reviewed --set review.sdc=clocks.sdc \
 检查 `waivers.applied` 和具体问题的 `waived`，未匹配的配置不会生效。豁免不会跳过工具失败。
 Clockcross 发送域、接收域或严重程度变化后要重新核对。旧版跨域指纹需要更新。
 本地豁免不提供有效期。需要限期授权时启用 `handoff.require_approvals`，由外部台账提供 `expires`。
+在此审批模式下，如果存在未匹配的 Review 豁免，且 Yosys 或 Clockcross 检查不完整，
+交接会停止。指纹本身无法区分问题已修复和对应检查未运行。请补齐检查或核实后移除过时的豁免。
 
 例如，寄存器直接采样另一个异步时钟域的信号时，查 `CDC-UNSYNC`。
 两个寄存器共用时钟但发送端能够独立异步复位时，查 `RDC-CROSS`。
