@@ -17,7 +17,7 @@ ecc-fe handoff --run-id fast --allow-incomplete
 | File | Content |
 | --- | --- |
 | `handoff.json` | The manifest described below. |
-| `design.f` | The same design as a filelist: `+incdir+`, `+define+`, `-y`, `+libext+`, then the sources. |
+| `design.f` | Filelist for Slang and Verilator with `+incdir+`, `+define+`, `-y`, `+libext+`, `-GNAME=value` from `design.parameters`, then the sources. |
 | `standalone_check.log` | Output of the standalone elaboration, when it ran. |
 | `rtl/` | Only with `--bundle`: a copy of the sources and headers. |
 

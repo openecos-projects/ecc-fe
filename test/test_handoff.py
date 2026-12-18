@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import shutil
 from pathlib import Path
 
@@ -167,6 +168,22 @@ def test_generated_filelist_carries_incdirs_and_defines(project, rtl, capsys) ->
     assert f"-y {rtl.parent / 'lib'}" in lines
     assert "+libext+.v" in lines
     assert lines[-3:] == [str(rtl / "top.sv"), str(rtl / "a" / "util.sv"), str(rtl / "b" / "util.sv")]
+
+
+@pytest.mark.parametrize("options", [(), ("--bundle",)])
+def test_filelist_keeps_run_parameters_as_single_arguments(project, capsys, options):
+    path = project / "runs/default/home/parameters.json"
+    values = json.loads(path.read_text())
+    overrides = ["WIDTH=3", "MASK=8'hFF", 'LABEL="a b"']
+    values["design_parameters"] = overrides
+    path.write_text(json.dumps(values))
+
+    code, records = _call(capsys, "handoff", "--project", str(project), *options)
+    assert code == 0, records
+    assert _manifest(project, "handoff/default")["design"]["parameters"] == overrides
+    lines = Path(records[-1]["filelist"]).read_text().splitlines()
+    arguments = [shlex.split(line) for line in lines if line.startswith(("-G", '"-G'))]
+    assert arguments == [[f"-G{value}"] for value in overrides]
 
 
 # --- bundle -----------------------------------------------------------------

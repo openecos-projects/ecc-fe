@@ -2041,8 +2041,9 @@ ecc-fe handoff                         # 写到 handoff/<run-id>/，RTL 按路�
 ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可以拷走
 ```
 
-目录里有 `handoff.json`（清单）和 `design.f`（同一份设计的 filelist，带 `+incdir+`
-和 `+define+`）。
+目录里有 `handoff.json`（清单）和供 Slang、Verilator 使用的 `design.f`（文件列表）。
+后者包含 `+incdir+`、`+define+` 和本次运行的顶层参数覆盖（如 `-GWIDTH=3`）。
+ECC 导入时从 JSON 重建文件列表，无需再次传入这些参数。
 
 - CPU 工程在仿真时使用 ysyxSoC，交接时从原始 `cpu_filelist` 读取设计，
   保留 CPU 顶层、源码、头文件和宏。CPU 清单中显式列出的适配器和差分监视器也会保留。

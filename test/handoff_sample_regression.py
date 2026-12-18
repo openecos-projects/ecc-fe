@@ -137,7 +137,11 @@ def sample(root, name, rtl, bench, fault, parameters, *, bad=False):
     content = (manifest.parent / entry["path"]).read_bytes()
     assert content == source.read_bytes()
     assert entry["sha256"] == hashlib.sha256(content).hexdigest()
-    assert testbench.name not in (manifest.parent / data["rtl"]["filelist"]).read_text()
+    filelist = (manifest.parent / data["rtl"]["filelist"]).read_text()
+    assert testbench.name not in filelist
+    assert [line for line in filelist.splitlines() if line.startswith("-G")] == [
+        f"-G{value}" for value in design["parameters"]
+    ]
     assert "--no-check" in str(cli(*handoff_args, "--no-check", fail="strict")[0]["blockers"])
     assert not manifest.exists()
     cli(*handoff_args)
