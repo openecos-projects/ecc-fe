@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 from pathlib import Path
 
 import pytest
 
 from fecompiler.cli import main as cli_main
+from fecompiler.cli.handlers.coverage_history import _check_cases
+from fecompiler.cli.handlers.history import _new_coverage, _source_lines
 from fecompiler.cli.workspace_access import load_existing_workspace
 from fecompiler.engine.flow import step_output_fingerprint
-from fecompiler.engine.provenance import build_step_provenance
+from fecompiler.engine.provenance import build_step_provenance, difftest_inputs
 from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.fe.builder import build_step, build_step_space
-from fecompiler.tools.verilator import coverage, functional, testbench
+from fecompiler.tools.verilator import coverage, feedback, functional, stimulus, testbench
+from fecompiler.tools.verilator.riscv import REFERENCE_ABI
 from fecompiler.tools.verilator.sim import SimStep
 
 
@@ -259,6 +263,81 @@ def _run_sim(workspace: dict):
     SimStep().run(step, workspace)
     report_dir = Path(step.report["dir"])
     return step, json.loads((report_dir / "cases.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("limit, mode", [(0, "auto"), (33, "fifo"), (2, "off")])
+def test_feedback_requires_bounded_generated_stimulus(limit, mode):
+    with pytest.raises(ValueError, match="testbench.rounds"):
+        feedback.round_limit({"testbench_rounds": limit}, mode)
+
+
+def _feedback(tmp_path):
+    design = tmp_path / "design.sv"
+    vectors = tmp_path / "vectors.hex"
+    info = {
+        "source": str(tmp_path / "tb.sv"), "trace": "samples.tsv",
+        **stimulus.write_vectors(vectors, [0, 1]),
+        "strategy": "exhaustive", "budget": 2, "input_bits": 1, "expected_samples": 2,
+        "samples": 2, "sampling": "complete", "activity": "varied", "seed": 2147483647,
+        "edge": None, "reset": None, "fifo_depth": 0,
+    }
+    workspace = {"directory": str(tmp_path), "origin_verilog": str(design)}
+    progress = feedback.Feedback(workspace, info, 5, {"coverage": True, "plusargs": []})
+    return progress, {"stimulus": info, "ok": True, "log": "test.log"}, str(design)
+
+
+def test_project_replay_preserves_absent_options_and_quoted_values(tmp_path):
+    from fecompiler.cli.project.params import parse_cli_overrides
+
+    (tmp_path / "ecc-fe.toml").touch()
+    workspace = {"directory": str(tmp_path / "runs" / "original")}
+    config = {"testbench.reset": "", "testbench.expected": "", "testbench.fail_pattern": "",
+              "testbench.plusargs": '["+label=two words"]'}
+    args = shlex.split(feedback.replay_command(workspace, config, tmp_path))
+    values, errors = parse_cli_overrides(tuple(args[i + 1] for i, arg in enumerate(args) if arg == "--set"))
+    assert not errors
+    assert values == {**config, "testbench.plusargs": ["+label=two words"]}
+    for invalid in ("testbench.edge=", "testbench.fail_pattern= ", "testbench.strict=", "testbench.pass_pattern="):
+        assert parse_cli_overrides((invalid,))[1]
+
+
+def test_feedback_deduplicates_hits_excludes_bench_and_stops(tmp_path):
+    progress, case, rtl = _feedback(tmp_path)
+    a = _key(rtl, "toggle", "a:1->0")
+    b = _key(rtl, "branch", "if")
+    bench = _key(case["stimulus"]["source"], "line", "test")
+    for count in (1, 100, 999):
+        data = _data(tmp_path / "test.dat", {a: count, b: 0, bench: 1})
+        progress.record(case, data)
+    rows = progress.summary["rounds"]
+    assert [r["new_points"] for r in rows] == [1, 0, 0]
+    assert rows[0]["total"] == 2
+    assert rows[-1]["remaining"] == {"branch": 1}
+    assert progress.summary["stop"] == "no_progress"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_feedback_invalid_coverage_is_not_saturation(tmp_path, changed):
+    progress, case, rtl = _feedback(tmp_path)
+    path = tmp_path / "test.dat"
+    if changed:
+        progress.record(case, _data(path, {_key(rtl, "line", "a"): 0}))
+        _data(path, {_key(rtl, "line", "b"): 1})
+    progress.record(case, path)
+    assert not case["ok"]
+    assert progress.summary["stop"] == ("point_set_changed" if changed else "no_design_points")
+    assert progress.summary["rounds"][-1]["new_points"] is None
+    assert progress.summary["first_failure"]["kind"] == "coverage"
+
+
+def test_feedback_wraps_seed_and_drives_only_target_field(tmp_path):
+    progress, _, _ = _feedback(tmp_path)
+    target = {"width": 4, "offset": 2, "value": 9}
+    info = feedback.next_round({**progress.base, "input_bits": 8}, 1, progress.gaps, [target])
+    assert info["seed"] == 0
+    words = [int(line, 16) for line in Path(info["vectors"]).read_text().splitlines()]
+    assert len(words) == 2 and (words[0] >> 2) & 15 == 9
+    assert info["strategy"] == "branch_inputs"
 
 
 def test_suite_merges_coverage_across_seeds(tmp_path, monkeypatch):
@@ -651,6 +730,27 @@ def test_report_coverage_text_is_one_line_per_file(workspace, capsys) -> None:
 # --- coverage across project runs ------------------------------------------
 
 
+def test_changed_line_points_exclude_shifted_code_and_ignore_stale_sources(tmp_path):
+    path = tmp_path / "m.sv"
+    source = str(path)
+
+    def snapshot(data, points):
+        path.write_bytes(data)
+        return _source_lines({source: "design"}, points, {source: hashlib.sha256(data).hexdigest()})
+
+    before = snapshot(b"module m;\ninitial f();\nendmodule\n", {_key(source, "line", "old", 2): 1})
+    after = snapshot(b"module m;\ninitial if (c) g();\ninitial f();\nendmodule\n", {
+        _key(source, "branch", "then", 2): 1, _key(source, "branch", "else", 2): 0,
+        _key(source, "toggle", "c", 2): 1, _key(source, "line", "old", 3): 1,
+    })
+    assert _new_coverage(before, after) == {"covered": 1, "total": 2, "percent": 50.0}
+    assert _new_coverage(after, after) == {"covered": 0, "total": 0, "percent": None}
+    assert _new_coverage(before, {"other": after[source]}) is None
+    assert _source_lines({source: "design"}, {}, {source: "different"}) is None
+    path.unlink()
+    assert _source_lines({source: "design"}, {}, {source: "missing"}) is None
+
+
 @pytest.fixture
 def history(tmp_path, capsys):
     project = tmp_path / "dut"
@@ -877,11 +977,123 @@ def test_project_coverage_gates_current_and_explicit_history(annotated, tmp_path
     for requirement, reason in [
         ('required_cases=["forgotten"]', "forgotten"),
         ("require_strict=true", "testbench.strict"),
+        ("require_difftest=true", "CPU test suite"),
+        ("require_difftest=true\nmin_line=10", "CPU test suite"),
+        ('require_difftest=true\nmerge_runs=["base"]', "CPU test suite"),
         ("require_plan=true", "testbench.coverage_plan"),
     ]:
         assert reason in handoff(requirement, 1)["blockers"][0]["reason"]
     save("base", {0, 1, 2, 3}, source=source, partial=True)
     assert "full passing" in handoff(history, 1)["blockers"][0]["reason"]
+
+
+@pytest.fixture
+def cpu_evidence(tmp_path):
+    model = tmp_path / "reference.so"
+    driver = tmp_path / "dpi_mem.cpp"
+    model.write_bytes(b"reference")
+    reference = {"sha256": hashlib.sha256(model.read_bytes()).hexdigest(), "abi": REFERENCE_ABI,
+                 "isa": "rv32im_zicsr"}
+    Path(f"{model}.json").write_text(json.dumps(reference))
+    driver.write_bytes(b"harness")
+    workspace = {
+        "sim_build_all_programs": True, "sim_cpp_sources": [str(driver)],
+        "sim_run_args": ["--diff", "--ref", str(model)],
+    }
+    policy = {"require_difftest": True, "required_cases": ["add.soc", "bit.soc"]}
+    report = {"suite": "cpu_tests", "reference": {**reference, "march": "rv32im_zicsr", "mabi": "ilp32"}, "cases": [
+        {"name": name, "ok": True, "metrics": {"difftest": dict(
+            enabled=True, status="passed", commits=20, compared=18, skipped={"boot": 2}, first_mismatch=None,
+            register_round_trip=True,
+        )}} for name in policy["required_cases"]
+    ]}
+    return report, policy, workspace, {"difftest_inputs": difftest_inputs(workspace)}
+
+
+@pytest.mark.parametrize("bad", [
+    {"enabled": False}, {"status": "disabled"}, {"status": "mismatch"},
+    {"register_round_trip": False}, {"register_round_trip": 1},
+    {"first_mismatch": {"pc": "0x80000004"}}, {"compared": 0}, {"compared": True},
+    {"compared": 21}, {"commits": "20"}, {"commits": None}, {"compared": -1},
+    {"skipped": {}}, {"skipped": {"adapter": 2}}, {"skipped": {"boot": 1}},
+    {"skipped": {"boot": True, "uart": 1}}, {"skipped": {"boot": -1, "uart": 3}},
+    {"skipped": {"unknown": 2}}, {"skipped": None},
+])
+def test_each_cpu_case_needs_real_comparisons(cpu_evidence, bad):
+    report, policy, workspace, provenance = cpu_evidence
+    report["cases"][1]["metrics"]["difftest"].update(bad)
+    with pytest.raises(ValueError, match="bit.soc: difftest"):
+        _check_cases(report, policy, workspace, provenance)
+    assert _check_cases(report, {"require_difftest": False}, workspace, {}) == {}
+
+
+def test_cpu_handoff_explains_unavailable_adapter(cpu_evidence):
+    report, policy, workspace, provenance = cpu_evidence
+    report["cases"][0]["metrics"]["difftest"].update(enabled=False, reason="CPU adapter unavailable")
+    with pytest.raises(ValueError, match="add.soc: difftest disabled or missing .*CPU adapter unavailable"):
+        _check_cases(report, policy, workspace, provenance)
+
+
+def test_cpu_handoff_records_counts_and_rejects_missing_evidence(cpu_evidence):
+    report, policy, workspace, provenance = cpu_evidence
+    assert _check_cases(*cpu_evidence)["difftest"] == {
+        "cases": 2, "commits": 40, "compared": 36, "skipped": {"boot": 4},
+        "reference": report["reference"], **provenance["difftest_inputs"],
+    }
+    with pytest.raises(ValueError, match="lacks hashes"):
+        _check_cases(report, policy, workspace, {})
+    report["cases"].append(report["cases"][0])
+    with pytest.raises(ValueError, match="duplicate CPU case"):
+        _check_cases(*cpu_evidence)
+    report["cases"].pop(1)
+    with pytest.raises(ValueError, match="required cases missing: bit.soc"):
+        _check_cases(*cpu_evidence)
+
+
+@pytest.mark.parametrize("file", ["reference.so", "dpi_mem.cpp"])
+def test_cpu_handoff_rechecks_inputs(cpu_evidence, tmp_path, file):
+    path = tmp_path / file
+    path.write_bytes(b"different")
+    with pytest.raises(ValueError, match="changed"):
+        _check_cases(*cpu_evidence)
+    path.unlink()
+    with pytest.raises(ValueError, match="readable"):
+        _check_cases(*cpu_evidence)
+
+
+def test_cpu_handoff_rejects_unverified_reference(cpu_evidence, tmp_path):
+    report, policy, workspace, provenance = cpu_evidence
+    report.pop("reference")
+    with pytest.raises(ValueError, match="reference contract"):
+        _check_cases(*cpu_evidence)
+    (tmp_path / "reference.so.json").write_text("{}")
+    with pytest.raises(ValueError, match="changed"):
+        _check_cases(*cpu_evidence)
+
+
+def test_cpu_handoff_never_counts_excluded_or_missing_programs(cpu_evidence):
+    report, policy, workspace, provenance = cpu_evidence
+    selection = {"mode": "all", "selected": ["add.soc", "bit.soc"],
+                 "not_applicable": {"hardware.soc": "lacks m"}}
+    provenance["configuration"] = {"program_selection": selection}
+    report["program_selection"] = selection
+    assert _check_cases(*cpu_evidence)["difftest"]["cases"] == 2
+    policy["required_cases"] = ["hardware.soc"]
+    with pytest.raises(ValueError, match="required cases missing: hardware.soc"):
+        _check_cases(*cpu_evidence)
+    policy["required_cases"] = []
+    report["cases"].pop()
+    with pytest.raises(ValueError, match="differs from executed"):
+        _check_cases(*cpu_evidence)
+
+
+def test_cpu_handoff_rejects_disabled_and_ambiguous_inputs(cpu_evidence):
+    _, _, workspace, _ = cpu_evidence
+    workspace["cpu_supports_difftest"] = False
+    assert not difftest_inputs(workspace)
+    workspace["cpu_supports_difftest"] = True
+    workspace["sim_run_args"].append("--ref=/different.so")
+    assert not difftest_inputs(workspace)
 
 
 def test_waiver_policy_applies_even_without_a_code_threshold(annotated, tmp_path, capsys):

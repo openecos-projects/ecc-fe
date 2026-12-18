@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fecompiler.allflow.profile import has_testbench
+from fecompiler.allflow.profile import uses_rtl_testbench
 from fecompiler.data.workspace import WorkspaceStep
 from fecompiler.tools.common.tool_config import tool_config
 from fecompiler.tools.fe.base import BaseStep
@@ -19,7 +19,7 @@ from fecompiler.utility.json import json_read
 
 class SimStep(BaseStep):
     def run(self, step: WorkspaceStep, workspace: dict[str, Any]) -> None:
-        _handler(has_testbench(tool_config(workspace))).run(step, workspace)
+        _handler(uses_rtl_testbench(tool_config(workspace))).run(step, workspace)
 
     def check_result(self, step: WorkspaceStep) -> bool:
         report = json_read(str(Path(step.report["dir"]) / "cases.json"))

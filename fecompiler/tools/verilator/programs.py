@@ -7,6 +7,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
+from fecompiler.catalog.registry import workspace_core
 from fecompiler.tools.common.build_policy import clean_build_requested
 from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.verilator import program_build
@@ -22,21 +23,16 @@ from fecompiler.tools.verilator.lint import (  # noqa: F401
 from fecompiler.tools.verilator.parallel import (
     _map_in_order,
 )
+from fecompiler.tools.verilator.riscv import extensions
 from fecompiler.tools.verilator.sim_settings import (
     _invocation_root,
     _resolve_path,
     _setting_int,
     _sim_difftest_enabled,
-    _workspace_cpu_id,
     _workspace_soc_root,
 )
 
 _BENCHMARK_PROGRAM_NAMES = {"coremark"}
-
-
-_CPU_PROGRAM_ENTRY_OFFSETS = {
-    "ibex": "0x80",
-}
 
 
 def _soc_tests_out_dir(workspace: dict[str, Any]) -> Path:
@@ -136,15 +132,15 @@ def _apply_coremark_build_env(workspace: dict[str, Any], env: dict[str, str], lo
 
 
 def _apply_cpu_program_build_env(workspace: dict[str, Any], env: dict[str, str], log_lines: list[str]) -> None:
-    cpu_id = _workspace_cpu_id(workspace)
-    entry_offset = _CPU_PROGRAM_ENTRY_OFFSETS.get(cpu_id, "")
-    if not entry_offset:
+    core = workspace_core(workspace)
+    if core is None or not core.program_entry_offset:
         return
+    entry_offset = core.program_entry_offset
     if env.get("SOC_USE_BOOTLOADER") == "1":
-        log_lines.append(f"[build_program] {cpu_id} entry offset skipped for bootloader image")
+        log_lines.append(f"[build_program] {core.id} entry offset skipped for bootloader image")
         return
     env["SOC_PROGRAM_ENTRY_OFFSET"] = entry_offset
-    log_lines.append(f"[build_program] {cpu_id} program entry offset={entry_offset}")
+    log_lines.append(f"[build_program] {core.id} program entry offset={entry_offset}")
 
 
 def _build_test_script(workspace: dict[str, Any]) -> Path:
@@ -157,7 +153,26 @@ def _build_test_script(workspace: dict[str, Any]) -> Path:
     return _invocation_root() / "scripts" / "build_test.sh"
 
 
-def _program_sources_to_build(workspace: dict[str, Any]) -> list[Path]:
+def cpu_programs(directory: Path, march: str) -> tuple[dict[str, Path], dict[str, str]]:
+    """Discover common programs and optional tests in isa/<minimum ISA>/."""
+    available = {path.stem: path for path in sorted(directory.glob("*.c"))
+                 if path.stem not in _BENCHMARK_PROGRAM_NAMES}
+    excluded = {}
+    for path in sorted((directory / "isa").glob("*/*.c")):
+        name, minimum = path.stem, path.parent.name
+        if name in available or name in excluded or name in _BENCHMARK_PROGRAM_NAMES:
+            raise ValueError(f"duplicate CPU test name: {name}")
+        if not path.resolve().is_relative_to(directory.resolve()):
+            raise ValueError(f"CPU test outside programs directory: {path}")
+        missing = extensions(minimum) - extensions(march)
+        if missing:
+            excluded[name] = f"requires {minimum}, {march} lacks {', '.join(sorted(missing))}"
+        else:
+            available[name] = path
+    return available, excluded
+
+
+def program_plan(workspace: dict[str, Any]) -> tuple[list[Path], dict[str, Any]]:
     out: list[Path] = []
     seen: set[str] = set()
 
@@ -175,20 +190,43 @@ def _program_sources_to_build(workspace: dict[str, Any]) -> list[Path]:
         if text:
             add_source(_resolve_path(text))
 
-    if workspace.get("sim_build_all_programs"):
-        for source in sorted(programs_dir.glob("*.c")):
-            if source.stem in _BENCHMARK_PROGRAM_NAMES:
-                continue
-            add_source(source)
-
     names = [str(x).strip() for x in workspace.get("sim_program_names", []) or [] if str(x).strip()]
+    all_programs = workspace.get("sim_build_all_programs")
+    if not all_programs and not names and not out:
+        return [], {}
+    settings = _program_compile_settings(workspace)
+    march = settings["march"]
+    if (programs_dir / "isa").is_dir() and any(
+        flag.startswith(("-march", "-mabi")) for flag in settings["extra_cflags"]
+    ):
+        raise ValueError("use sim.compile_march and sim.compile_mabi instead of extra target flags")
+    available, excluded = cpu_programs(programs_dir, march)
+    if all_programs:
+        if not available:
+            raise ValueError(f"no applicable CPU programs for {march} in {programs_dir}: {excluded}")
+        for source in available.values():
+            add_source(source)
     for name in names:
         p = Path(name)
         if p.suffix != ".c":
             p = p.with_suffix(".c")
-        add_source(_resolve_path(str(p), base=programs_dir))
+        add_source(available[p.stem] if p.name == str(p) and p.stem in available
+                   else _resolve_path(str(p), base=programs_dir))
+    for source in out:
+        if source.stem in excluded:
+            raise ValueError(f"{source.stem}: {excluded[source.stem]}")
+    selected = [_safe_case_name(f"{p.stem}.soc") for p in out]
+    if len(set(selected)) != len(selected):
+        raise ValueError("duplicate CPU program output names")
+    return out, {
+        "march": march, "mode": "all" if all_programs else "selected",
+        "selected": selected,
+        "not_applicable": {f"{name}.soc": reason for name, reason in excluded.items()} if all_programs else {},
+    }
 
-    return out
+
+def _program_sources_to_build(workspace: dict[str, Any]) -> list[Path]:
+    return program_plan(workspace)[0]
 
 
 def _programs_dir(workspace: dict[str, Any]) -> Path:
@@ -202,7 +240,7 @@ def _programs_dir(workspace: dict[str, Any]) -> Path:
     return _invocation_root() / "tests" / "programs"
 
 
-def _sim_case_program(workspace: dict[str, Any], image: str) -> dict[str, str]:
+def _sim_case_program(workspace: dict[str, Any], image: str, sources: list[Path]) -> dict[str, str]:
     """Describe the build artifacts associated with a simulation image."""
     image_text = str(image).strip()
     if not image_text:
@@ -221,10 +259,9 @@ def _sim_case_program(workspace: dict[str, Any], image: str) -> dict[str, str]:
         if image_name.endswith(".soc.bin")
         else image_path.stem
     )
-    output_prefix = image_path.parent / program_name
 
     source_path: Path | None = None
-    for candidate in _program_sources_to_build(workspace):
+    for candidate in sources:
         if candidate.stem == program_name and candidate.is_file():
             source_path = candidate.resolve()
             break
@@ -238,18 +275,20 @@ def _sim_case_program(workspace: dict[str, Any], image: str) -> dict[str, str]:
 
     return {
         "source": str(source_path) if source_path is not None else "",
-        "elf": existing(output_prefix.with_suffix(".elf")),
-        "binary": existing(output_prefix.with_suffix(".bin")),
+        "elf": existing(image_path.parent / f"{program_name}.elf"),
+        "binary": existing(image_path.parent / f"{program_name}.bin"),
         "image": str(image_path),
-        "disassembly": existing(output_prefix.with_suffix(".txt")),
+        "disassembly": existing(image_path.parent / f"{program_name}.txt"),
     }
 
 
 def _prepare_sim_images(workspace: dict[str, Any], *,
+                        sources: list[Path] | None = None,
                         build_log_path: Path | None = None,
                         case_output_root: Path | None = None) -> tuple[list[str], bool]:
     fallback_images = _sim_images(workspace)
-    sources = _program_sources_to_build(workspace)
+    if sources is None:
+        sources = _program_sources_to_build(workspace)
     if not sources:
         return fallback_images, True
 

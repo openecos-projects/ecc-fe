@@ -188,6 +188,12 @@ stronger tools or require more runtime context.
 - `sim` is the executable behavior gate.  Passing earlier steps does not
   guarantee software-visible behavior is correct.
 
+For CPU projects, `prepare` combines the CPU and ysyxSoC inputs for simulation.
+`ecc-fe handoff --bundle` reads the original CPU filelist and uses the CPU top.
+Keep simulation harness sources separate. The export rejects overlapping files,
+including resolved headers and library entries. Adapters and defines explicitly
+listed as CPU inputs remain part of that design.
+
 ## Frontend Catalog Adapter Contract
 
 Open-source CPU and SoC integrations are catalog driven.  A CPU or SoC should

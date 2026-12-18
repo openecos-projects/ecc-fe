@@ -19,6 +19,7 @@ from fecompiler.cli.project.layout import is_valid_run_id, resolve_run_dir
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
 from fecompiler.data.step import StateEnum
 from fecompiler.engine.flow import stale_steps, step_output_fingerprint
+from fecompiler.engine.provenance import difftest_inputs
 from fecompiler.tools.fe.builder import build_step
 from fecompiler.tools.verilator import coverage
 
@@ -41,7 +42,7 @@ def _verified_simulation(workspace: dict, steps: list[dict]) -> dict:
 
 def _read_run(
     directory: str, owners: tuple[str, ...], *, verify: bool, policy: dict | None,
-) -> tuple[tuple, dict, dict, dict]:
+) -> tuple[tuple, dict, dict, dict, dict]:
     workspace = load_existing_workspace(directory)
     if workspace is None:
         raise ValueError("run not found")
@@ -55,12 +56,13 @@ def _read_run(
     report = sim / "report"
     cases = _passing_cases(report)
     digests = {}
+    provenance = {}
     if verify:
-        digests = _verified_simulation(workspace, flow["steps"]).get("coverage_sources")
+        provenance = _verified_simulation(workspace, flow["steps"])
+        digests = provenance.get("coverage_sources")
         if not isinstance(digests, dict) or not digests or not all(digests.values()):
             raise ValueError("missing coverage source hashes, rerun simulation")
-    if policy is not None:
-        _check_cases(cases, policy, workspace)
+    evidence = _check_cases(cases, policy, workspace, provenance) if policy is not None else {}
     identity = _design_identity(sim, Path(workspace["parameters_path"]))
     saved = read_json_object(report / coverage.REPORT_NAME)
     simulations = sum(case.get("kind") not in {"formal", "four_state"} for case in cases["cases"])
@@ -80,10 +82,60 @@ def _read_run(
     sources, points = _read_points(sim, saved, owners)
     if verify and any(source not in digests for source in sources):
         raise ValueError("coverage source outside the recorded RTL inputs")
-    return identity, sources, points, digests
+    return identity, sources, points, digests, evidence
 
 
-def _check_cases(cases: dict, policy: dict, workspace: dict) -> None:
+def _difftest_evidence(cases: dict, workspace: dict, provenance: dict) -> dict:
+    if cases.get("kind") == "testbench" or cases.get("suite") != "cpu_tests" or not cases["cases"]:
+        raise ValueError("require_difftest requires the CPU test suite")
+    totals = {"cases": 0, "commits": 0, "compared": 0}
+    skipped_totals = Counter()
+    seen = set()
+    for case in cases["cases"]:
+        name = case["name"]
+        if not isinstance(name, str) or not name.strip() or name in seen:
+            raise ValueError(f"invalid or duplicate CPU case: {name}")
+        seen.add(name)
+        metrics = case.get("metrics")
+        diff = metrics.get("difftest") if isinstance(metrics, dict) else None
+        if not isinstance(diff, dict) or diff.get("enabled") is not True:
+            reason = diff.get("reason") if isinstance(diff, dict) else None
+            detail = f" ({reason})" if reason else ""
+            raise ValueError(f"{name}: difftest disabled or missing{detail}")
+        commits, compared = diff.get("commits"), diff.get("compared")
+        if (
+            diff.get("status") != "passed" or diff.get("first_mismatch") is not None
+            or diff.get("register_round_trip") is not True
+            or type(commits) is not int or type(compared) is not int or not 0 < compared <= commits
+        ):
+            raise ValueError(f"{name}: difftest incomplete or inconsistent")
+        skipped = diff.get("skipped", {})
+        if (
+            not isinstance(skipped, dict) or set(skipped) - {"boot", "uart"}
+            or any(type(count) is not int or count <= 0 for count in skipped.values())
+            or sum(skipped.values()) != commits - compared
+        ):
+            raise ValueError(f"{name}: difftest skips unexplained or unapproved: {skipped}")
+        skipped_totals.update(skipped)
+        totals["cases"] += 1
+        totals["commits"] += commits
+        totals["compared"] += compared
+    inputs = difftest_inputs(workspace)
+    harness = inputs.get("harness_sha256")
+    if not inputs.get("reference_sha256") or not harness or not all(harness.values()):
+        raise ValueError("difftest needs an explicit absolute --ref and readable harness sources")
+    if provenance.get("difftest_inputs") != inputs:
+        raise ValueError("difftest reference or harness changed or lacks hashes, rerun simulation")
+    from fecompiler.tools.verilator.riscv import reference_contract
+    from fecompiler.tools.verilator.sim_settings import _sim_run_args
+
+    reference = reference_contract(workspace, _sim_run_args(workspace))
+    if cases.get("reference") != reference:
+        raise ValueError("difftest reference contract changed or missing, rerun simulation")
+    return {**totals, "skipped": dict(skipped_totals), "reference": reference, **inputs}
+
+
+def _check_cases(cases: dict, policy: dict, workspace: dict, provenance: dict) -> dict:
     if cases.get("kind") != "testbench" and not (
         workspace.get("sim_build_all_programs") or workspace.get("sim_all_tests")
     ):
@@ -92,6 +144,9 @@ def _check_cases(cases: dict, policy: dict, workspace: dict) -> None:
     missing = sorted(set(policy.get("required_cases", [])) - names)
     if missing:
         raise ValueError("required cases missing: " + ", ".join(missing))
+    selection = provenance.get("configuration", {}).get("program_selection")
+    if selection and (cases.get("program_selection") != selection or set(selection["selected"]) != names):
+        raise ValueError("CPU program selection differs from executed cases")
     if policy.get("require_strict") and cases.get("verification", {}).get("strict") is not True:
         raise ValueError("project requires testbench.strict")
     functional = cases.get("functional")
@@ -102,20 +157,25 @@ def _check_cases(cases: dict, policy: dict, workspace: dict) -> None:
             raise ValueError("functional coverage plan incomplete")
         if not policy.get("allow_waivers", True) and functional["waived"]:
             raise ValueError("project disallows functional coverage waivers")
+    if policy.get("require_difftest"):
+        return {"difftest": _difftest_evidence(cases, workspace, provenance)}
+    return {}
 
 
-def check_verification(workspace: dict, steps: list[dict], policy: dict) -> None:
+def check_verification(workspace: dict, steps: list[dict], policy: dict) -> dict:
     """Check project verification requirements even without code coverage."""
-    _verified_simulation(workspace, steps)
+    provenance = _verified_simulation(workspace, steps)
     cases = _passing_cases(step_directory(workspace["directory"], "sim") / "report")
-    _check_cases(cases, policy, workspace)
+    return _check_cases(cases, policy, workspace, provenance)
 
 
-def _passing_cases(report: Path) -> dict:
+def _passing_cases(report: Path, *, require_testbench: bool = False) -> dict:
     data = (report / "cases.json").read_bytes()
     cases = json.loads(data)
     if not isinstance(cases, dict) or not isinstance(cases.get("cases"), list):
         raise ValueError("invalid simulation report")
+    if require_testbench and cases.get("kind") != "testbench":
+        raise ValueError("expected RTL testbench results")
     if not cases["cases"] or not all(
         isinstance(case, dict) and case.get("ok") is True for case in cases["cases"]
     ):
@@ -227,7 +287,7 @@ def coverage_history(
             directory = context.workspace_dir
             if name != current:
                 directory, _ = resolve_run_dir(context.project_dir, name)
-            identity, sources, points, digests = _read_run(
+            identity, sources, points, digests, evidence = _read_run(
                 directory, owners, verify=annotate or policy is not None, policy=policy,
             )
             if not trend:
@@ -241,7 +301,7 @@ def coverage_history(
                 if trend and numbers["total"]:
                     change = numbers["covered"] - trend[-1][kind]["covered"]
                     delta[kind] = round(100 * change / numbers["total"], 2)
-            trend.append({"kind": "coverage_run", "run": name, "delta_pp": delta, **metrics})
+            trend.append({"kind": "coverage_run", "run": name, "delta_pp": delta, **metrics, **evidence})
             merged.update(points)
 
         combined = _metrics(merged, sources, owners)

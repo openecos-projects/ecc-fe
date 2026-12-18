@@ -8,7 +8,8 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from fecompiler.tools.common.filelist import parse_filelist
+from fecompiler.tools.common.filelist import include_dirs, library_files, parse_filelist
+from fecompiler.tools.common.sv_includes import included_files
 from fecompiler.utility.json import json_read
 
 
@@ -16,7 +17,7 @@ _SLANG_ELAB_DEFAULT_DEFINES = ("SYNTHESIS",)
 _VERILATOR_LINT_DEFAULT_DEFINES = ("SYNTHESIS",)
 _ECOS_DIFFTEST_DEFINE = "ECOS_DIFFTEST"
 _DIFFTEST_IMPORT_RE = re.compile(
-    r'import\s+"DPI-C"\s+function\s+int\s+difftest_step\b'
+    r'import\s+"DPI-C"\s+function\s+int\s+difftest_(?:rvfi_)?step\b'
 )
 _FINGERPRINT_SOURCE_PATH_FIELDS = (
     "cpu_filelist",
@@ -55,13 +56,18 @@ def _input_content_sha256(field: str, path_text: str) -> str:
     path = Path(path_text)
     if field in {"cpu_filelist", "soc_filelist", "input_filelist", "filelist"}:
         return _filelist_tree_sha256(path)
-    return _files_sha256([path])
+    return _files_sha256([path, *included_files([path])])
 
 
 def _filelist_tree_sha256(root: Path) -> str:
-    """Hash a filelist, every filelist it nests, and every RTL file they list."""
+    """Track explicit files and implicit library and include dependencies."""
     parsed = parse_filelist(root)
-    return _files_sha256([*parsed.filelists, *parsed.files, *parsed.missing])
+    sources = list(parsed.files)
+    for directory in parsed.libdirs:
+        if directory.is_dir():
+            sources.extend(library_files(directory, parsed.libexts))
+    headers = included_files(sources, include_dirs(parsed))
+    return _files_sha256([*parsed.filelists, *sources, *parsed.missing, *headers])
 
 
 def rtl_sources_provide_difftest_adapter(sources: list[str | Path]) -> bool:

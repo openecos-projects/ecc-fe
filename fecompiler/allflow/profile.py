@@ -82,13 +82,27 @@ def flow_steps_for(value: object) -> list[tuple[str, str]]:
 
 
 def has_testbench(parameters: Mapping[str, object]) -> bool:
-    """Whether the parameters of an RTL design name a testbench to simulate."""
+    """Whether an RTL design requests a user-supplied or generated testbench."""
+    if (str(parameters.get("testbench_stimulus") or "off") != "off"
+            or str(parameters.get("testbench_reference") or "off") != "off"
+            or str(parameters.get("testbench_gate") or "").lower() in {"true", "1", "yes", "on"}
+            or parameters.get("testbench_expected")
+            or str(parameters.get("testbench_rounds", 1)) != "1"):
+        return True
     if str(parameters.get("testbench_strict", "")).lower() in {"true", "1"}:
         return True
     return bool(parameters.get("testbench_required")) or any(
         str(parameters.get(key) or "").strip()
         for key in ("testbench_top", "testbench_suite", "testbench_case", "testbench_coverage_plan")
     )
+
+
+def uses_rtl_testbench(parameters: Mapping[str, object]) -> bool:
+    """Refuse legacy mixed settings before they can replace a CPU simulation."""
+    requested = has_testbench(parameters)
+    if requested and normalize_frontend_design_kind(parameters.get("frontend_design_kind")) != GENERIC_RTL:
+        raise ValueError("CPU simulation requires the SoC harness. Remove testbench.* settings.")
+    return requested
 
 
 def user_top_module(parameters: Mapping[str, object]) -> str:

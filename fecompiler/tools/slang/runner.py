@@ -13,6 +13,7 @@ from fecompiler.data.workspace import WorkspaceStep
 from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.common.tool_config import config_list, design_parameter_overrides
 from fecompiler.tools.common.rtl_inputs import (
+    defines,
     incdirs,
     rtl_files,
     slang_define_args,
@@ -123,8 +124,12 @@ def _slang_cmd() -> str:
     return shutil.which("slang") or "slang"
 
 
-def slang_command(workspace: dict[str, Any], top: str) -> list[str]:
+def slang_command(workspace: dict[str, Any], top: str, *, simulation: bool = False) -> list[str]:
     """Use the same compilation settings for interface discovery and elaboration."""
+    macros = slang_define_args(workspace)
+    if simulation:
+        # The Verilator simulation does not add lint's SYNTHESIS define.
+        macros = [arg for name in ["VERILATOR", *defines(workspace)] for arg in ("-D", name)]
     return [
         _slang_cmd(),
         "--allow-use-before-declare",
@@ -135,7 +140,7 @@ def slang_command(workspace: dict[str, Any], top: str) -> list[str]:
         "--diag-source",
         *slang_incdir_args(workspace),
         *slang_library_args(workspace),
-        *slang_define_args(workspace),
+        *macros,
     ]
 
 

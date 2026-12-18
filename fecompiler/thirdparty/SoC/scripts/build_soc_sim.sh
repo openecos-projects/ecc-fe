@@ -103,13 +103,13 @@ fi
 if [[ "${CPU_SUPPORTS_DIFFTEST}" -eq 1 ]]; then
   CPU_HAS_DIFFTEST_IMPORT=0
   for cpu_rtl in "${CPU_RTL_INPUTS[@]}"; do
-    if grep -Eq 'import[[:space:]]+"DPI-C"[[:space:]]+function[[:space:]]+int[[:space:]]+difftest_step' "${cpu_rtl}"; then
+    if grep -Eq 'import[[:space:]]+"DPI-C"[[:space:]]+function[[:space:]]+int[[:space:]]+difftest_(rvfi_)?step[[:space:]]*\(' "${cpu_rtl}"; then
       CPU_HAS_DIFFTEST_IMPORT=1
       break
     fi
   done
   if [[ "${CPU_HAS_DIFFTEST_IMPORT}" -ne 1 ]]; then
-    echo "[build_soc_sim] ECOS_DIFFTEST is declared, but no difftest_step DPI adapter was found." >&2
+    echo "[build_soc_sim] ECOS_DIFFTEST requires a difftest_step or difftest_rvfi_step DPI adapter." >&2
     exit 1
   fi
 fi

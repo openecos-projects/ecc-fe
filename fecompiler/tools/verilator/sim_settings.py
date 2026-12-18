@@ -10,6 +10,10 @@ import shlex
 from pathlib import Path
 from typing import Any
 
+from fecompiler.catalog.capabilities import (
+    adapt_sim_cpp_sources,
+    supports_difftest as _sim_difftest_supported,
+)
 from fecompiler.tools.common.tool_config import tool_config
 from fecompiler.tools.verilator.lint import (  # noqa: F401
     VerilatorLintStep,
@@ -22,28 +26,6 @@ _WORKSPACE_REL_SOC_ROOT = Path("fecompiler/thirdparty/SoC")
 
 
 _SIM_CYCLE_RE = re.compile(r"\b(?:after|timeout after)\s+([0-9]+)\s+cycles\b")
-
-
-_DIFFTEST_SOURCE_NAME = "difftest.cpp"
-
-
-_DIFFTEST_STUB_SOURCE_NAME = "difftest_stub.cpp"
-
-
-_DIFFTEST_UNSUPPORTED_CPU_IDS = {
-    "picorv32",
-    "scr1",
-    "ibex",
-    "cv32e40p",
-    "cva6",
-    "serv",
-    "femtorv32",
-    "vexriscv",
-    "darkriscv",
-}
-
-
-_DIFFTEST_CUSTOM_CPU_IDS = {"custom-filelist", "standard-cpu-filelist"}
 
 
 _DIFFTEST_ARG_VALUE_OPTIONS = {"--ref", "--diff-image-offset", "--diff-reset-vector"}
@@ -64,7 +46,7 @@ def sim_cpp_sources(workspace: dict[str, Any]) -> list[str]:
         if s and s not in seen:
             seen.add(s)
             ordered.append(s)
-    return _adapt_sim_cpp_sources_for_difftest(workspace, ordered)
+    return adapt_sim_cpp_sources(workspace, ordered)
 
 
 def effective_sim_cflags(workspace: dict[str, Any]) -> list[str]:
@@ -91,24 +73,6 @@ def effective_sim_ldflags(workspace: dict[str, Any]) -> list[str]:
 
 # Kept for callers that imported the former private helper.
 _sim_cpp_sources = sim_cpp_sources
-
-
-def _adapt_sim_cpp_sources_for_difftest(workspace: dict[str, Any], sources: list[str]) -> list[str]:
-    if _sim_difftest_supported(workspace):
-        return _replace_sim_cpp_source(sources, _DIFFTEST_STUB_SOURCE_NAME, _DIFFTEST_SOURCE_NAME)
-    return _replace_sim_cpp_source(sources, _DIFFTEST_SOURCE_NAME, _DIFFTEST_STUB_SOURCE_NAME)
-
-
-def _replace_sim_cpp_source(sources: list[str], old_name: str, new_name: str) -> list[str]:
-    out: list[str] = []
-    seen: set[str] = set()
-    for source in sources:
-        path = Path(source)
-        candidate = str(path.with_name(new_name)) if path.name == old_name else source
-        if candidate and candidate not in seen:
-            seen.add(candidate)
-            out.append(candidate)
-    return out
 
 
 def _sim_cflags_args(workspace: dict[str, Any]) -> list[str]:
@@ -139,21 +103,22 @@ def _sim_ldflags_args(workspace: dict[str, Any]) -> list[str]:
 def _sim_run_args(workspace: dict[str, Any]) -> list[str]:
     args = [str(arg) for arg in workspace.get("sim_run_args", []) or []]
     if not _sim_difftest_supported(workspace):
-        return _strip_difftest_args(args)
-    return args
-
-
-def _sim_difftest_supported(workspace: dict[str, Any]) -> bool:
-    cpu_id = _workspace_cpu_id(workspace)
-    raw_cpu_support = workspace.get("cpu_supports_difftest")
-    if cpu_id in _DIFFTEST_UNSUPPORTED_CPU_IDS:
-        return False
-    if cpu_id in _DIFFTEST_CUSTOM_CPU_IDS and raw_cpu_support is None:
-        return False
-    return (
-        _bool_workspace_value(raw_cpu_support, True)
-        and _bool_workspace_value(workspace.get("soc_supports_difftest"), True)
-    )
+        args = _strip_difftest_args(args)
+    result = []
+    for arg in args:
+        if arg == "-i":
+            result.append("--image")
+        elif arg.startswith("-i"):
+            result.append("--image=" + arg[2:])
+        elif arg == "-d":
+            result.append("--diff")
+        elif arg == "-r":
+            result.append("--ref")
+        elif arg.startswith("-r"):
+            result.append("--ref=" + arg[2:])
+        else:
+            result.append(arg)
+    return result
 
 
 def _strip_difftest_args(args: list[str]) -> list[str]:
@@ -163,17 +128,19 @@ def _strip_difftest_args(args: list[str]) -> list[str]:
         if skip_next:
             skip_next = False
             continue
-        if arg == "--diff":
+        if arg in {"--diff", "-d"}:
             continue
-        if arg in _DIFFTEST_ARG_VALUE_OPTIONS:
+        if arg in _DIFFTEST_ARG_VALUE_OPTIONS or arg == "-r":
             skip_next = True
+            continue
+        if arg.startswith("-r") or arg.partition("=")[0] in _DIFFTEST_ARG_VALUE_OPTIONS:
             continue
         stripped.append(arg)
     return stripped
 
 
 def _sim_difftest_enabled(workspace: dict[str, Any]) -> bool:
-    return _sim_difftest_supported(workspace) and "--diff" in _sim_run_args(workspace)
+    return "--diff" in _sim_run_args(workspace)
 
 
 def _arg_present(args: list[str], option: str) -> bool:
@@ -299,15 +266,6 @@ def _normalize_string_list(value: Any) -> list[str]:
             seen.add(text)
             out.append(text)
     return out
-
-
-def _workspace_cpu_id(workspace: dict[str, Any]) -> str:
-    return str(
-        workspace.get("cpu_wrapper_id")
-        or workspace.get("frontend_core_id")
-        or workspace.get("core_id")
-        or ""
-    ).strip()
 
 
 def _option_value(args: list[str], option: str) -> str:

@@ -21,9 +21,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fecompiler.allflow.profile import GENERIC_RTL, user_top_module
+from fecompiler.allflow.profile import GENERIC_RTL, has_testbench, user_top_module
 from fecompiler.allflow.steps import step_definitions, step_directory
 from fecompiler.cli.core.inputs import CommandInput, HandoffInput, ReportCoverageInput
+from fecompiler.cli.core.locking import with_workspace_lock
 from fecompiler.cli.core.records import (
     FAILED_STATES,
     disclosure_cmd,
@@ -34,12 +35,13 @@ from fecompiler.cli.core.records import (
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.core.version_info import ecc_fe_version
-from fecompiler.cli.handlers.coverage_history import check_verification, coverage_history
+from fecompiler.cli.handlers.approvals import check_approvals
+from fecompiler.cli.handlers.coverage_history import _passing_cases, check_verification, coverage_history
 from fecompiler.cli.project.config import load_project_config, run_setting_differences
 from fecompiler.cli.project.layout import enclosing_project
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
 from fecompiler.resources import tool_executable
-from fecompiler.tools.common.filelist import Filelist, parse_filelist
+from fecompiler.tools.common.filelist import Filelist, include_dirs, library_files, parse_filelist
 from fecompiler.tools.common.sv_module import (
     macro_names,
     module_port_contract_from_files,
@@ -66,8 +68,49 @@ _CLOCK_PORT = re.compile(r"^(?:clk|clock)(?:_i|_in)?$|^(?:i_|in_)?(?:clk|clock)$
 _CLOCK_LIKE = re.compile(r"clk|clock", re.IGNORECASE)
 
 
+def _reference_passed(case: object, model: str) -> bool:
+    if not isinstance(case, dict) or case.get("ok") is not True:
+        return False
+    info = case.get("stimulus")
+    if not isinstance(info, dict) or info.get("reference") != model or info.get("reference_check") != "passed":
+        return False
+    result = info.get("scoreboard")
+    return (isinstance(result, dict) and type(result.get("compared")) is int
+            and result["compared"] > 0 and type(result.get("mismatches")) is int
+            and result["mismatches"] == 0)
+
+
+def _stimulus_complete(case: dict[str, Any]) -> bool:
+    info = case.get("stimulus")
+    return (isinstance(info, dict) and type(info.get("samples")) is int
+            and info.get("sampling") == "complete"
+            and info.get("input_check") == ("clock_only" if info.get("strategy") == "clock_only"
+                                             and not info.get("reset") else "passed")
+            and isinstance(info.get("vectors_sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", info["vectors_sha256"]) is not None
+            and type(info.get("expected_samples")) is int
+            and info["samples"] == info["expected_samples"] > 0)
+
+
+def _gate_passed(case: object) -> bool:
+    if not isinstance(case, dict) or case.get("ok") is not True or not _stimulus_complete(case):
+        return False
+    evidence = case.get("gate_equivalence")
+    return (isinstance(evidence, dict) and evidence.get("status") == "passed"
+            and evidence.get("vectors_sha256") == case["stimulus"]["vectors_sha256"]
+            and type(evidence.get("samples_rtl")) is int
+            and evidence["samples_rtl"] == case["stimulus"]["samples"]
+            and all(type(evidence.get(key)) is int and evidence[key] == evidence["samples_rtl"]
+                    for key in ("samples_gate", "compared", "expected_samples"))
+            and "first_difference" in evidence and evidence["first_difference"] is None)
+
+
 def handoff(command_input: CommandInput, context: CommandContext) -> CommandResult:
     assert isinstance(command_input, HandoffInput)
+    return with_workspace_lock(context.workspace_dir, lambda: _handoff(command_input, context))
+
+
+def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandResult:
     try:
         workspace = load_existing_workspace(context.workspace_dir)
         if workspace is None:
@@ -102,20 +145,31 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
     ]
     rtl = parameters.get("frontend_design_kind") == GENERIC_RTL
     selected = rtl and str(parameters.get("testbench_case") or "").strip()
-    strict = str(parameters.get("testbench_strict")).lower() in {"true", "1"}
-    check_report = rtl and not blockers and (
-        strict or parameters.get("testbench_required") or parameters.get("testbench_coverage_plan")
-    )
+    generated = (parameters.get("testbench_stimulus") or "off") != "off"
+    reference = parameters.get("testbench_reference") or "off"
+    gate = str(parameters.get("testbench_gate") or "").lower() in {"true", "1", "yes", "on"}
+    simulated = any(step["step"] == "sim" for step in steps)
+    check_report = rtl and not blockers and (has_testbench(parameters) or simulated)
     if selected:
         blockers.append({"step": "sim", "reason": "diagnostic testbench.case selection, run the full suite"})
     elif check_report:
         report = step_directory(context.workspace_dir, "sim") / "report"
         try:
-            verdict = read_json_object(report / "sim.rpt")
-            if verdict.get("sim") != "pass" or verdict.get("cases_sha256") != _sha256(report / "cases.json"):
-                blockers.append({"step": "sim", "reason": "verification results changed or incomplete"})
-        except (OSError, ValueError, TypeError):
-            blockers.append({"step": "sim", "reason": "verification results unavailable"})
+            cases = _passing_cases(report, require_testbench=True)["cases"]
+        except (OSError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            blockers.append({"step": "sim", "reason": f"verification results unavailable: {error}"})
+        except ValueError as error:
+            blockers.append({"step": "sim", "reason": str(error)})
+        else:
+            if not simulated:
+                blockers.append({"step": "sim", "reason": "simulation step missing from flow"})
+            if generated and not all(_stimulus_complete(case) for case in cases):
+                blockers.append({"step": "sim", "reason": "stimulus samples incomplete"})
+            if reference != "off" or parameters.get("testbench_expected"):
+                if reference == "off" or not all(_reference_passed(case, reference) for case in cases):
+                    blockers.append({"step": "sim", "reason": "required reference comparison incomplete"})
+            if gate and not all(_gate_passed(case) for case in cases):
+                blockers.append({"step": "sim", "reason": "required RTL-to-gate comparison incomplete"})
     partial = None if blockers else _partial_suite_blocker(parameters, steps)
     if partial is not None:
         blockers.append(partial)
@@ -128,11 +182,6 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
     if skipped_required:
         blockers.append({"step": "handoff", "reason": "standalone elaboration required: --no-check"})
     if blockers and not command_input.allow_incomplete:
-        if policy:
-            try:
-                _retire_previous_manifest(destination, context.workspace_dir)
-            except (OSError, TypeError, ValueError) as error:
-                return CommandResult.err([failure_record("handoff_write_failed", error, path=str(destination))])
         advice = (
             {
                 "reason": "the CPU passed a selection of its test suite, not all of it",
@@ -173,21 +222,16 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             }
         elif check_report:
             advice["remediation_cmd"] = invoked("ecc-fe run --from sim")
-        return CommandResult.err(
-            [
-                error_record(
-                    "handoff_not_ready",
-                    workspace=context.workspace_dir,
-                    blockers=blockers,
-                    override="--allow-incomplete",
-                    **advice,
-                )
-            ]
-        )
+        return _not_ready(context, destination, blockers, advice)
 
     try:
         design_inputs = _design_inputs(parameters)
-    except ValueError as error:
+    except (OSError, ValueError) as error:
+        if not rtl and parameters.get("soc_filelist"):
+            try:
+                _retire_previous_manifest(destination, context.workspace_dir)
+            except (OSError, TypeError, ValueError) as write_error:
+                return CommandResult.err([failure_record("handoff_write_failed", write_error, path=str(destination))])
         return CommandResult.err(
             [failure_record("handoff_inputs_unavailable", error, workspace=context.workspace_dir)]
         )
@@ -210,6 +254,23 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             ]
         )
 
+    design = _design(parameters, workspace, design_inputs, top, clock)
+    tools = _tools(steps, parameters, flow)
+    approval_inputs = None
+    if config and policy.get("require_approvals") and not blockers:
+        try:
+            approval_inputs = _approval_design(design_inputs, design, constraints, tools)
+            audit = check_approvals(config.path.parent, workspace, flow["steps"], policy, approval_inputs)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            audit = {"failures": [f"approval inputs: {error}"]}
+        evidence["approvals"] = audit
+        evidence["failures"].extend(audit["failures"])
+        blockers.extend({"step": "handoff", "reason": reason} for reason in audit["failures"])
+        if blockers and not command_input.allow_incomplete:
+            return _not_ready(context, destination, blockers, {
+                "reason": "project approvals required", "policy": policy, "evidence": evidence,
+            })
+
     try:
         destination.mkdir(parents=True, exist_ok=True)
         # A manifest from an earlier call must not outlive a failed one.
@@ -221,7 +282,6 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
         )
         (destination / FILELIST_NAME).write_text(_filelist_text(rtl), encoding="utf-8")
         rtl["filelist"] = FILELIST_NAME
-        design = _design(parameters, workspace, design_inputs, top, clock)
         handed_constraints = {
             "sdc": _handed_off_constraints(
                 constraints, destination, bundle=command_input.bundle
@@ -253,6 +313,13 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
             )
         if check["status"] == "fail":
             blockers.append({"step": "handoff", "reason": "standalone elaboration failed"})
+        if approval_inputs and not blockers:
+            # Compare against the files actually exported, not just the paths
+            # inspected before copying and standalone elaboration.
+            if not _matches_approval(approval_inputs, destination, rtl, handed_constraints["sdc"]):
+                return CommandResult.err([error_record(
+                    "handoff_not_ready", reason="approved inputs changed during export",
+                )])
         manifest = {
             "schema_version": HANDOFF_SCHEMA_VERSION,
             "kind": HANDOFF_KIND,
@@ -278,7 +345,7 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
                 "steps": steps,
                 "lint": _lint_conclusion(Path(context.workspace_dir)),
             },
-            "tools": _tools(steps, parameters, flow),
+            "tools": tools,
             "conventions": {
                 "frontend_defines": list(FRONTEND_DEFINES),
                 "default_timescale": FRONTEND_TIMESCALE,
@@ -319,8 +386,21 @@ def handoff(command_input: CommandInput, context: CommandContext) -> CommandResu
 # ── readiness ─────────────────────────────────────────────────────────────────
 
 
+def _not_ready(
+    context: CommandContext, destination: Path, blockers: list, advice: dict,
+) -> CommandResult:
+    try:
+        _retire_previous_manifest(destination, context.workspace_dir)
+    except (OSError, TypeError, ValueError) as error:
+        return CommandResult.err([failure_record("handoff_write_failed", error, path=str(destination))])
+    return CommandResult.err([error_record(
+        "handoff_not_ready", workspace=context.workspace_dir, blockers=blockers,
+        override="--allow-incomplete", **advice,
+    )])
+
+
 def _retire_previous_manifest(destination: Path, workspace: str) -> None:
-    """A stricter project policy can invalidate an earlier export of this run."""
+    """Invalidate only this workspace's previous manifest when its checks fail."""
     path = destination / MANIFEST_NAME
     if not path.is_file() or path.is_symlink():
         return
@@ -348,11 +428,11 @@ def _check_policy(policy: dict, context: CommandContext, workspace: dict, steps:
             return {"failures": [f"coverage for {summary.get('run', 'project')}: {reason}"]}
         return {**summary, "trend": list(result.records[1:])}
     if (
-        policy.get("required_cases") or policy.get("require_strict")
+        policy.get("required_cases") or policy.get("require_strict") or policy.get("require_difftest")
         or policy.get("require_plan") or not policy.get("allow_waivers", True)
     ):
         try:
-            check_verification(workspace, steps, policy)
+            return {"failures": [], **check_verification(workspace, steps, policy)}
         except (OSError, KeyError, TypeError, ValueError) as error:
             return {"failures": [f"verification: {error}"]}
     return {"failures": []}
@@ -413,6 +493,8 @@ def _partial_suite_blocker(
         return None
     if not any(step["step"] == "sim" for step in steps):
         return None
+    if has_testbench(parameters):
+        return {"step": "sim", "reason": "CPU verification requires the SoC harness without testbench.*"}
     if parameters.get("sim_build_all_programs") or parameters.get("sim_all_tests"):
         return None
     return {"step": "sim", "reason": "ran a selection of the CPU test suite, not all of it"}
@@ -476,21 +558,55 @@ def _tools(steps: list[dict[str, Any]], parameters: dict[str, Any], flow: dict) 
 # ── what is handed off ────────────────────────────────────────────────────────
 
 
+def _scope_files(parsed: Filelist, headers: list[Path], incdirs: list[Path]) -> set[Path]:
+    files = set(parsed.files).union(headers)
+    for directory in parsed.libdirs:
+        if directory.is_dir():
+            library = library_files(directory, parsed.libexts)
+            included, _ = _include_closure(library, incdirs)
+            files.update(path.resolve() for path in library)
+            files.update(included)
+    return files
+
+
+def _check_cpu_scope(
+    parameters: dict[str, Any], cpu: Filelist, soc: Filelist,
+    headers: list[Path], incdirs: list[Path],
+) -> None:
+    """Do not let the simulation harness become a CPU input, even via -y or includes."""
+    harness_top = str(parameters.get("soc_wrapper_top") or "").strip() or "ecos_sim_top"
+    if user_top_module(parameters) == harness_top:
+        raise ValueError(f"CPU top must not be the SoC simulation top: {harness_top}")
+    missing = (*soc.missing, *soc.missing_incdirs)
+    if missing or not soc.sources:
+        raise ValueError(f"cannot verify SoC filelist: {missing[0] if missing else soc.path}")
+
+    # Filelist entries and include targets are already resolved. A library
+    # search, however, can also pick up a symlink to an environment file.
+    soc_dirs = include_dirs(soc)
+    soc_headers, _ = _include_closure(list(soc.files), soc_dirs)
+    harness = _scope_files(soc, soc_headers, soc_dirs)
+    overlap = sorted(_scope_files(cpu, headers, incdirs) & harness)
+    if overlap:
+        raise ValueError("CPU inputs also used by the SoC simulation harness: "
+                         + ", ".join(map(str, overlap)))
+
+
 def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
     """Collect the user's design from the filelist it was created with.
 
     A CPU project hands off the CPU filelist; the SoC harness around it is a
-    simulation environment and is only counted. An RTL project hands off its
+    simulation environment and must stay separate. An RTL project hands off its
     one filelist.
     """
     is_cpu = str(parameters.get("frontend_design_kind", "")).strip() != "generic_rtl"
     cpu_filelist = str(parameters.get("cpu_filelist", "") or "").strip()
+    soc_filelist = str(parameters.get("soc_filelist", "") or "").strip()
+    source = str(parameters.get("input_filelist", "") or "").strip()
     if is_cpu and cpu_filelist:
-        source, field = cpu_filelist, "cpu_filelist"
-    else:
-        source, field = str(parameters.get("input_filelist", "") or "").strip(), "input_filelist"
+        source = cpu_filelist
     origin = str(parameters.get("origin_verilog", "") or "").strip()
-    if source and field == "input_filelist" and is_cpu:
+    if is_cpu and not cpu_filelist and (source or soc_filelist):
         # A CPU workspace points input_filelist at the merged CPU+SoC list.
         raise ValueError("this workspace has no CPU filelist to hand off")
     if source:
@@ -512,25 +628,23 @@ def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
     if not parsed.sources:
         raise ValueError("the filelist lists no .v or .sv source file")
 
-    # The frontend also searches the directory of every source and listed
-    # header. That is written out here, so a consumer needs no such rule.
-    incdirs = list(
-        dict.fromkeys(
-            [
-                *parsed.incdirs,
-                *(path.parent for path in parsed.headers),
-                *(path.parent for path in parsed.sources),
-            ]
-        )
-    )
+    incdirs = include_dirs(parsed)
     headers, unresolved = _include_closure([*parsed.sources, *parsed.headers], incdirs)
+    # Library modules stay searchable by name, but their includes must travel
+    # with the design even when the headers live outside the library directory.
+    for directory in parsed.libdirs:
+        if directory.is_dir():
+            included, missing = _include_closure(library_files(directory, parsed.libexts), incdirs)
+            headers.extend(included)
+            unresolved.extend(missing)
     headers = list(dict.fromkeys([*parsed.headers, *headers]))
-    soc_filelist = str(parameters.get("soc_filelist", "") or "").strip()
     excluded: dict[str, Any] = {}
     if is_cpu and soc_filelist:
+        soc = parse_filelist(soc_filelist)
+        _check_cpu_scope(parameters, parsed, soc, headers, incdirs)
         excluded["soc_harness"] = {
             "filelist": soc_filelist,
-            "rtl_files": len(parse_filelist(soc_filelist).sources),
+            "rtl_files": len(soc.sources),
             "reason": "simulation environment of a CPU project, not part of the design",
         }
     return {
@@ -836,6 +950,46 @@ def _reference(inputs: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _library_digests(rtl: dict, root: Path) -> list:
+    # Preserve search order and file names, but allow a bundle to relocate.
+    result = []
+    incdirs = [root / directory for directory in rtl["incdirs"]]
+    for directory in rtl["libdirs"]:
+        files = library_files(root / directory, rtl["libexts"])
+        headers, unresolved = _include_closure(files, incdirs)
+        if unresolved:
+            raise ValueError("unresolved library includes cannot establish approval scope")
+        result.append([(path.name, _sha256(path)) for path in [*files, *headers]])
+    return result
+
+
+def _approval_design(inputs: dict, design: dict, constraints: Path | None, tools: dict) -> dict:
+    """Bind the actual export, including choices made after the flow ran."""
+    if inputs["unresolved_includes"]:
+        raise ValueError("unresolved includes cannot establish approval scope")
+    return {
+        **design, "rtl": _reference(inputs), "tools": tools, "ecc_fe": ecc_fe_version(),
+        "libraries": _library_digests(inputs, Path()),
+        "sdc": _sha256(constraints) if constraints else None,
+    }
+
+
+def _matches_approval(approved: dict, destination: Path, rtl: dict, sdc: dict | None) -> bool:
+    if (sdc or {}).get("sha256") != approved["sdc"]:
+        return False
+    if sdc and _sha256(destination / sdc["path"]) != approved["sdc"]:
+        return False
+    for key in ("files", "headers"):
+        for source, exported in zip(approved["rtl"][key], rtl[key], strict=True):
+            if (exported["sha256"] != source["sha256"]
+                    or _sha256(destination / exported["path"]) != source["sha256"]):
+                return False
+    try:
+        return _library_digests(rtl, destination) == approved["libraries"]
+    except ValueError:
+        return False
+
+
 def _bundle(inputs: dict[str, Any], destination: Path) -> dict[str, Any]:
     """Copy the design below ``rtl/`` and describe it by relative paths.
 
@@ -865,8 +1019,8 @@ def _bundle(inputs: dict[str, Any], destination: Path) -> dict[str, Any]:
     headers = [copy(path) for path in inputs["headers"]]
     for directory in inputs["libdirs"]:
         # A library directory is searched by module name: take its RTL along.
-        for candidate in sorted(directory.iterdir()) if directory.is_dir() else []:
-            if candidate.is_file() and candidate.suffix.lower() in {".v", ".sv", ".vh", ".svh"}:
+        if directory.is_dir():
+            for candidate in library_files(directory, inputs["libexts"]):
                 copy(candidate)
     for directory in (*inputs["incdirs"], *inputs["libdirs"]):
         (destination / placed(directory)).mkdir(parents=True, exist_ok=True)

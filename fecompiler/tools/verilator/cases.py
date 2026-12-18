@@ -38,6 +38,11 @@ _DIFFTEST_MISMATCH_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+_DIFFTEST_ERROR_RE = re.compile(
+    r"\[difftest\]\s+(?:incomplete:|fatal:|missing symbol|reference threw|invalid DPI array)",
+    re.IGNORECASE,
+)
+
 
 _DIFFTEST_PROGRESS_RE = re.compile(
     r"\[soc-sim\]\[difftest\]\s+progress:.*?\blast_pc=(?P<last_pc>0x[0-9a-fA-F]+)"
@@ -49,6 +54,15 @@ _DIFFTEST_PROGRESS_RE = re.compile(
 _DIFFTEST_PASSED_RE = re.compile(
     r"\[soc-sim\]\[difftest\]\s+passed:\s+commits=(?P<commits>[0-9]+)\s+compared=(?P<compared>[0-9]+)",
     re.IGNORECASE,
+)
+
+_DIFFTEST_SOURCE_RE = re.compile(
+    r"\[soc-sim\]\[difftest\] compare starts at pc=0x[0-9a-fA-F]+ source=(rvfi|difftest_step)\b"
+)
+_DIFFTEST_SKIP_RE = re.compile(r"\[soc-sim\]\[difftest\] skipped: reason=(\w+) count=(\d+)")
+_COMMIT_MISMATCH_RE = re.compile(
+    r"(?P<field>\w+) mismatch at pc=0x[0-9a-f]+ seq=(?P<seq>\d+) insn=(?P<insn>0x[0-9a-f]+) "
+    r"rd=(?P<rd>\d+) expected=(?P<expected>0x[0-9a-f]+) actual=(?P<actual>0x[0-9a-f]+)"
 )
 
 
@@ -102,6 +116,31 @@ def _effective_sim_cases(images: list[str], run_args: list[str]) -> list[dict[st
     return [{"name": case_name, "image": image, "args": run_args}]
 
 
+def _large_case_output(path: Path) -> str:
+    """Keep verdicts and metrics from the entire raw log, bounding memory per case."""
+    lines = []
+    limit = remaining = 1024 * 1024
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        while line := stream.readline(limit + 1):
+            if len(line) > limit:
+                lines.append("FAILED: simulation log line too long to verify\n")
+                break
+            if not (
+                "[difftest]" in line.lower() or not _clean_simulation(0, line)
+                or "HIT GOOD TRAP" in line or _sim_cycles_from_output(line) is not None
+                or any(token in line for token in (
+                    "Correct operation validated", "Errors detected", "ERROR!", "Iterations", "CoreMark/MHz",
+                ))
+            ):
+                continue
+            remaining -= len(line)
+            if remaining < 0:
+                lines.append("FAILED: too many simulation verdicts to verify\n")
+                break
+            lines.append(line)
+    return "".join(lines)
+
+
 def _case_output_ok(case_name: str, image: str, returncode: int, output: str) -> tuple[bool, dict[str, Any]]:
     if _is_coremark_case(case_name, image):
         has_validated = "Correct operation validated" in output
@@ -111,7 +150,7 @@ def _case_output_ok(case_name: str, image: str, returncode: int, output: str) ->
             "validated": has_validated,
             "errors_detected": has_error,
         }
-        ok = returncode == 0 and has_validated and not has_error and "%Error" not in output
+        ok = has_validated and not has_error and _clean_simulation(returncode, output)
         return ok, validation
 
     return _sim_output_ok(returncode, output), {}
@@ -136,7 +175,11 @@ def _difftest_pass_counts(output: str) -> tuple[int, int] | None:
         compared = int(match.group("compared"))
     except ValueError:
         return None
-    return (commits, compared) if compared > 0 else None
+    if _DIFFTEST_SOURCE_RE.search(output):
+        skipped = _DIFFTEST_SKIP_RE.findall(output)
+        if len(dict(skipped)) != len(skipped) or sum(int(v) for _, v in skipped) != commits - compared:
+            return None
+    return (commits, compared) if 0 < compared <= commits else None
 
 
 def _sim_case_metrics(
@@ -154,15 +197,17 @@ def _sim_case_metrics(
 
     if mismatch:
         termination = "difftest_mismatch"
-    elif difftest_enabled and not difftest_pass_counts and returncode == 0 and has_good_trap:
-        termination = "difftest_incomplete"
     elif bad_trap:
         termination = "bad_trap"
     elif timed_out:
         termination = "timeout"
+    elif _DIFFTEST_ERROR_RE.search(output) or (
+        difftest_enabled and not difftest_pass_counts and returncode == 0 and has_good_trap
+    ):
+        termination = "difftest_incomplete"
     elif returncode != 0:
         termination = "process_error"
-    elif has_good_trap or ok:
+    elif ok:
         termination = "good_trap"
     else:
         termination = "unknown"
@@ -193,6 +238,22 @@ def _sim_case_metrics(
             "message": message,
             "pc": pc_match.group(1) if pc_match else None,
         }
+        detail = _COMMIT_MISMATCH_RE.fullmatch(message)
+        if detail:
+            first_mismatch.update(detail.groupdict(), seq=int(detail["seq"]), rd=int(detail["rd"]))
+
+    commit_info = {}
+    if "[soc-sim][difftest] register round trip passed" in output:
+        commit_info["register_round_trip"] = True
+    source = _DIFFTEST_SOURCE_RE.search(output)
+    if source:
+        commit_info.update({
+            "source": source[1],
+            "checked": ["pc", "next_pc", "gpr"],
+            "unchecked": ["insn", "memory", "trap", "interrupt", "csr"],
+        })
+        if difftest_pass_counts:
+            commit_info["skipped"] = {k: int(v) for k, v in _DIFFTEST_SKIP_RE.findall(output)}
 
     return {
         "cycles": _sim_cycles_from_output(output),
@@ -201,6 +262,7 @@ def _sim_case_metrics(
         "trap_code": trap_code,
         "timeout_accepted": timed_out and _arg_present(args, "--timeout-ok"),
         "difftest": {
+            **commit_info,
             "enabled": difftest_enabled,
             "status": difftest_status,
             "commits": difftest_pass_counts[0] if difftest_pass_counts else None,
@@ -216,6 +278,10 @@ def _first_sim_error(output: str) -> str:
     markers = (
         "mismatch",
         "difftest] incomplete",
+        "difftest] fatal",
+        "difftest] missing symbol",
+        "reference threw",
+        "invalid DPI array",
         "HIT BAD TRAP",
         "timeout after",
         "image not found",
@@ -294,6 +360,8 @@ def _case_terminal_output(
         f"Image       : {image or '-'}",
         f"Wave        : {wave or '-'}",
     ]
+    if metrics and metrics.get("difftest", {}).get("reason"):
+        lines.append(f"Reference comparison not performed: {metrics['difftest']['reason']}")
     if _is_coremark_case(case_name, image):
         compile_settings = metrics.get("compile", {}) if metrics else {}
         lines.extend([
@@ -353,15 +421,21 @@ def _apply_case_wave_arg(
     return _apply_wave_arg(args, default_wave)
 
 
-def _sim_output_ok(returncode: int, output: str) -> bool:
+def _clean_simulation(returncode: int, output: str) -> bool:
+    """A success marker cannot override a simulator or reference failure."""
     return (
         returncode == 0
-        and "HIT GOOD TRAP" in output
-        and "HIT BAD TRAP" not in output
+        and not _SIM_BAD_TRAP_RE.search(output)
         and "FAILED" not in output
         and "%Error" not in output
         and "timeout after" not in output
+        and not _DIFFTEST_MISMATCH_RE.search(output)
+        and not _DIFFTEST_ERROR_RE.search(output)
     )
+
+
+def _sim_output_ok(returncode: int, output: str) -> bool:
+    return "HIT GOOD TRAP" in output and _clean_simulation(returncode, output)
 
 
 def _case_logs(case_root: Path, run_case_root: Path, output_cases_root: Path,

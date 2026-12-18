@@ -1,0 +1,26 @@
+[tasks]
+safety
+reach
+double
+double_reach
+
+[options]
+mode prove
+reach: mode cover
+double_reach: mode cover
+double: expect fail
+depth 4
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal -sv arbiter.sv arbiter_formal.sv
+double: chparam -set FAULT 1 arbiter_top
+double_reach: chparam -set FAULT 1 arbiter_top
+prep -top arbiter_top
+
+[files]
+arbiter.sv
+arbiter_formal.sv
+arbiter_checks.svh ../../fecompiler/tools/verilator/arbiter_checks.svh

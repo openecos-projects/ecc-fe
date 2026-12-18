@@ -114,10 +114,13 @@ def _validate_handoff(policy: dict[str, Any]) -> None:
         if key in {"min_line", "min_toggle"}:
             if type(value) not in (int, float) or not 0 <= value <= 100:
                 raise ProjectConfigError(f"handoff.{key} must be a percentage from 0 to 100")
-        elif key in {"require_strict", "require_plan", "allow_waivers", "require_standalone", "fail_on_regression"}:
+        elif key in {
+            "require_strict", "require_plan", "allow_waivers", "require_standalone",
+            "require_difftest", "fail_on_regression", "require_approvals",
+        }:
             if not isinstance(value, bool):
                 raise ProjectConfigError(f"handoff.{key} must be boolean")
-        elif key in {"merge_runs", "required_cases"}:
+        elif key in {"merge_runs", "required_cases", "external_checks"}:
             if (
                 not isinstance(value, list)
                 or not all(isinstance(item, str) and item and item.strip() == item for item in value)
@@ -126,10 +129,14 @@ def _validate_handoff(policy: dict[str, Any]) -> None:
                 raise ProjectConfigError(f"handoff.{key} must list unique non-empty names")
             if key == "merge_runs" and not all(is_valid_run_id(item) for item in value):
                 raise ProjectConfigError("invalid handoff.merge_runs run name")
+            if key == "external_checks" and not all(is_valid_run_id(item) for item in value):
+                raise ProjectConfigError("invalid handoff.external_checks check name")
         else:
             raise ProjectConfigError(f"unknown handoff setting: {key}")
     if policy.get("fail_on_regression") and not policy.get("merge_runs"):
         raise ProjectConfigError("handoff.fail_on_regression requires handoff.merge_runs")
+    if policy.get("external_checks") and not policy.get("require_approvals"):
+        raise ProjectConfigError("handoff.external_checks requires handoff.require_approvals")
 
 
 def _validated_parameter_table(

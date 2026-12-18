@@ -138,6 +138,29 @@ def test_install_required_resolves_ecc_fe_dependency_set(tmp_path) -> None:
     assert manifest["required_resources"] == ["tool:slang"]
 
 
+def test_install_normalizes_the_upstream_flat_slang_archive(tmp_path) -> None:
+    archive = tmp_path / "slang.tar.gz"
+    content = b"#!/bin/sh\necho slang 11.0\n"
+    with tarfile.open(archive, "w:gz") as bundle:
+        member = tarfile.TarInfo("slang")
+        member.size = len(content)
+        member.mode = 0o755
+        bundle.addfile(member, io.BytesIO(content))
+    data = archive.read_bytes()
+    registry = _registry(tmp_path / "registry.json", archive, hashlib.sha256(data).hexdigest(), len(data))
+    payload = json.loads(registry.read_text())
+    del payload["tools"][1]["versions"][0]["platforms"][current_registry_platform()]["strip_prefix"]
+    registry.write_text(json.dumps(payload))
+    manager = _manager(tmp_path, registry)
+
+    assert manager.install("slang")[0]["status"] == "installed"
+    destination = tmp_path / "tools/slang/1/bin/slang"
+    assert destination.read_bytes() == content and destination.stat().st_mode & 0o111
+    entry = json.loads(manager.manifest_path.read_text())["installed"]["tool:slang"]
+    assert entry["executable"] == str(destination)
+    assert manager.install("slang")[0]["status"] == "already_installed"
+
+
 def test_checksum_failure_does_not_publish_destination_or_manifest(tmp_path) -> None:
     archive, _, size = _archive(tmp_path)
     registry = _registry(tmp_path / "registry.json", archive, "f" * 64, size)

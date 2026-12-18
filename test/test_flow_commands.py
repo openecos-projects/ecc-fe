@@ -153,7 +153,8 @@ def test_flow_list_text_says_why_a_step_is_left_out(monkeypatch, tmp_path, capsy
 
     assert capsys.readouterr().out.splitlines()[-1] == (
         "  -  sim       not in this flow: an RTL design is simulated when it names "
-        "a testbench (testbench.top) or suite (testbench.suite)"
+        "a testbench (testbench.top) or suite (testbench.suite), "
+        "or requests generated inputs (testbench.stimulus)"
     )
 
 
@@ -270,3 +271,26 @@ def test_every_registered_step_can_be_shown(cpu_project, capsys, definition):
     assert record["stale_when"]["programs"] == list(definition.executables)
     for parameter in record["parameters"]:
         assert definition.name in parameter or parameter.startswith(("design.", "testbench."))
+
+
+@pytest.mark.parametrize("gate", [False, True])
+def test_generated_sim_checks_cover_the_configured_tools(monkeypatch, tmp_path, capsys, gate):
+    project = _rtl_project(monkeypatch, tmp_path, capsys, testbench=False)
+    for key, value in (("testbench.stimulus", "auto"), ("testbench.gate", str(gate).lower())):
+        _ok(capsys, "param", "set", key, value, "--project", str(project))
+    record, = _ok(capsys, "flow", "show", "sim", "--project", str(project))
+    tools = {"slang", "verilator"}
+    if gate:
+        tools.update({"yosys", "iverilog", "vvp"})
+    assert set(record["programs"]) == tools
+    assert set(record["environment_checks"]) == tools | {"cxx", "make"}
+    assert ("fecompiler/tools/verilator/gate.py" in record["stale_when"]["sources"]) == gate
+    _, records = _call(capsys, "doctor", "--project", str(project))
+    required = {r["check"] for r in records if r.get("required") and "check" in r}
+    assert tools | {"cxx", "make"} <= required
+    assert "riscv" not in required
+    if not gate:
+        assert not required.intersection({"yosys", "iverilog", "vvp"})
+        _ok(capsys, "param", "set", "testbench.stimulus", "off", "--project", str(project))
+        _, records = _call(capsys, "doctor", "--project", str(project))
+        assert not {"cxx", "make"}.intersection(r.get("check") for r in records)

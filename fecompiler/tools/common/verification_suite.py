@@ -15,7 +15,8 @@ BIN_PREFIX = "covergroup:"
 _FIELDS = {
     "cases": {"name", "top", "files", "parameters", "seeds", "plusargs", "cocotb",
               "pass_pattern", "fail_pattern", "four_state"},
-    "formal": {"name", "config", "task", "inputs"},
+    "formal": {"name", "config", "task", "inputs", "mode", "min_depth",
+               "properties", "assumptions", "crossings"},
 }
 
 
@@ -125,6 +126,31 @@ def _validate_cocotb(case: dict[str, Any], base: Path) -> None:
     ]
 
 
+def _validate_formal(entry: dict) -> None:
+    if "mode" in entry and entry["mode"] not in ("bmc", "prove", "cover"):
+        raise ValueError("formal.mode must be bmc, prove or cover")
+    if "min_depth" in entry and (entry.get("mode") != "bmc" or type(entry["min_depth"]) is not int
+                                 or entry["min_depth"] < 1):
+        raise ValueError("formal.min_depth needs mode bmc and a positive integer")
+    for key in ("properties", "assumptions"):
+        if key not in entry:
+            continue
+        names = _strings(entry[key], key)
+        if (not names and key == "properties") or len(names) != len(set(names)):
+            raise ValueError(f"formal.{key} needs unique names, properties cannot be empty")
+        entry[key] = names
+    if "crossings" in entry:
+        paths = entry["crossings"]
+        if not isinstance(paths, list) or not paths:
+            raise ValueError("formal.crossings must be a non-empty array")
+        for path in paths:
+            if (not isinstance(path, dict) or set(path) != {"kind", "from", "to", "property"}
+                    or path["kind"] not in ("cdc", "rdc")
+                    or path["property"] not in entry.get("properties", [])):
+                raise ValueError("formal.crossings needs kind cdc/rdc, from, to and a listed property")
+            _strings(list(path.values()), "formal.crossings")
+
+
 def read_suite(path: Path) -> dict[str, list[dict[str, Any]]]:
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
     if not isinstance(data, dict) or data.keys() - _FIELDS.keys():
@@ -154,6 +180,7 @@ def read_suite(path: Path) -> dict[str, list[dict[str, Any]]]:
                 task = entry.get("task", "")
                 if not isinstance(task, str) or (task and not _NAME.fullmatch(task)):
                     raise ValueError(f"{name} has an invalid task name")
+                _validate_formal(entry)
                 key = "inputs"
             if key in entry:
                 entry[key] = [

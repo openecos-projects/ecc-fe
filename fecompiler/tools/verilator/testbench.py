@@ -1,4 +1,4 @@
-"""Simulate an RTL design with the user's own testbench.
+"""Simulate an RTL design with a supplied or generated testbench.
 
 Verilator builds the default SystemVerilog cases. Four-state cases use
 Icarus Verilog and a clocked monitor. Each simulation passes
@@ -14,10 +14,12 @@ import shutil
 import tempfile
 import time
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fecompiler.allflow.steps import step_directory
 from fecompiler.data.workspace import WorkspaceStep
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.process import run_tool, stop_session, tool_timeout
@@ -47,14 +49,15 @@ from fecompiler.tools.common.rtl_ownership import rtl_ownership_map, rtl_source_
 from fecompiler.tools.common.verification_suite import read_coverage_plan, read_suite
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.fe.subflow import update_substep_ok
-from fecompiler.tools.verilator import cocotb_sim, coverage, four_state, functional, verification
+from fecompiler.tools.verilator import (
+    cocotb_sim, coverage, feedback, four_state, functional, scoreboard, stimulus, verification,
+)
 from fecompiler.tools.verilator.command import verilator_cmd
-from fecompiler.tools.verilator.formal import run_formal
+from fecompiler.tools.verilator.formal import crossing_context, run_formal
 from fecompiler.tools.verilator.parallel import _map_in_order
 from fecompiler.tools.verilator.sim_settings import _setting_int
-from fecompiler.tools.verilator.subflow import SimSubFlowEnum, init_sim_subflow
+from fecompiler.tools.verilator.subflow import SimSubFlowEnum, init_sim_subflow, passing_sim_report
 from fecompiler.utility.atomic_write import atomic_write_json
-from fecompiler.utility.json import json_read
 
 REPORT_KIND = "testbench"
 _MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -297,6 +300,39 @@ class TestbenchSimStep(BaseStep):
         cases: list[dict[str, Any]] = []
         data: list[Path] = []
         sources: set[str] = set()
+        mode = config_text(workspace, "testbench_stimulus", "off")
+        gate_enabled = config_text(workspace, "testbench_gate").lower() in {"true", "1", "yes", "on"}
+        reference = config_text(workspace, "testbench_reference", "off")
+        expected = config_text(workspace, "testbench_expected")
+        generated = None
+        rounds = 1
+        if gate_enabled and mode == "off":
+            case = _settings_failure(
+                "testbench.gate", report_dir / "log.txt",
+                ValueError("testbench.gate requires testbench.stimulus=auto or fifo"),
+            )
+            update_substep_ok(step, SimSubFlowEnum.compile.value, False, info={"error": case["failure"]["message"]})
+            self._report(step, {
+                "schema_version": 1, "kind": REPORT_KIND, "suite": REPORT_KIND, "cases": [case],
+            }, "")
+            return
+        if (mode != "off" or config_text(workspace, "testbench_rounds", "1") != "1"
+                or reference != "off" or expected):
+            setting = "testbench.stimulus"
+            try:
+                rounds = feedback.round_limit(workspace, mode)
+                if mode == "off":
+                    raise ValueError("Reference comparison requires testbench.stimulus=auto or fifo")
+                generated = stimulus.generate(workspace, output_dir, mode)
+                setting = "testbench.reference"
+                expectations = scoreboard.configure(workspace, generated, reference, expected, rounds)
+            except (ValueError, OSError, RuntimeError) as error:
+                case = _settings_failure(setting, report_dir / "log.txt", error)
+                update_substep_ok(step, SimSubFlowEnum.compile.value, False, info={"error": str(error)})
+                self._report(step, {
+                    "schema_version": 1, "kind": REPORT_KIND, "suite": REPORT_KIND, "cases": [case],
+                }, "")
+                return
         if suite_path:
             root = Path(tempfile.mkdtemp(prefix="suite-", dir=output_dir))
             try:
@@ -306,7 +342,7 @@ class TestbenchSimStep(BaseStep):
                 suite = {"cases": [], "formal": []}
         else:
             root = output_dir
-            name = config_text(workspace, "testbench_top") or "testbench"
+            name = stimulus.TOP if generated else config_text(workspace, "testbench_top") or "testbench"
             suite = {"cases": [{"name": name}], "formal": []}
 
         setting = "testbench.coverage_plan"
@@ -336,7 +372,19 @@ class TestbenchSimStep(BaseStep):
             if suite_path:
                 build_log = directory / "compile.log"
             try:
-                settings = _case_settings(workspace, entry) if suite_path else testbench_settings(workspace)
+                if generated:
+                    # The generated instance binds the DUT parameters directly.
+                    settings = testbench_settings({
+                        **workspace, "testbench_top": stimulus.TOP,
+                        "testbench_files": [generated["source"]], "design_parameters": [],
+                    })
+                    settings["stimulus"] = generated
+                    settings["expectations"] = expectations
+                    settings["gate"] = gate_enabled
+                    settings["gate_workspace"] = workspace
+                    settings["coverage"] |= rounds > 1
+                else:
+                    settings = _case_settings(workspace, entry) if suite_path else testbench_settings(workspace)
                 if "cocotb" in entry:
                     if python_build is None:
                         python_build = cocotb_sim.build(
@@ -381,6 +429,10 @@ class TestbenchSimStep(BaseStep):
                     continue
                 cwd = directory
                 args = settings["plusargs"]
+                if generated:
+                    cwd = Path(generated["source"]).parent
+                    if rounds > 1:
+                        case["log"] = str(cwd / "log.txt")
                 if suite_path:
                     cwd = root / f"case-{len(cases)}"
                     cwd.mkdir()
@@ -399,6 +451,9 @@ class TestbenchSimStep(BaseStep):
                         data.append(_coverage_data(cwd / program.name))
                         sources.update(settings["sources"])
 
+        crossings = None
+        if any(job.get("crossings") for job in suite["formal"]):
+            crossings = crossing_context(step_directory(workspace["directory"], "review") / "report")
         for index, job in enumerate(suite["formal"]):
             directory = root / f"formal-{index}"
             directory.mkdir()
@@ -410,7 +465,7 @@ class TestbenchSimStep(BaseStep):
             start = time.monotonic()
             case = job.case
             if job.formal is not None:
-                case.update(run_formal(job.formal, job.directory, job.session, strict=strict))
+                case.update(run_formal(job.formal, job.directory, job.session, strict=strict, crossings=crossings))
             elif "cocotb" in case:
                 cocotb_sim.simulate(case, job.directory, job.session, goals, strict=strict)
             else:
@@ -422,12 +477,46 @@ class TestbenchSimStep(BaseStep):
 
         jobs = min(_setting_int(workspace, "testbench_case_jobs", 1, minimum=1), 256, len(pending))
         started = time.monotonic()
-        _map_in_order(pending, execute, jobs, lambda job: job.session)
+        progress = None
+        if generated and pending:
+            job, = pending
+            assert job.settings is not None and job.program is not None
+            progress = feedback.Feedback(workspace, generated, rounds, job.settings)
+            template = dict(job.case)
+            for index in range(rounds):
+                if index:
+                    info = feedback.next_round(progress.base, index, progress.gaps, progress.targets)
+                    cwd = Path(info["vectors"]).parent
+                    case = {**template, "stimulus": info, "log": str(cwd / "log.txt")}
+                    cases.append(case)
+                    job = _Job(cwd, sessions / str(index + 1), case, job.program,
+                               {**job.settings, "stimulus": info})
+                    data.append(_coverage_data(cwd / job.program.name))
+                seed = job.case["stimulus"]["seed"]
+                if rounds > 1:
+                    job.case.update(name=f"{stimulus.TOP}[seed={seed}]", seed=seed)
+                execute(job)
+                progress.record(job.case, data[-1] if data else None)
+                if progress.summary["stop"]:
+                    break
+        else:
+            _map_in_order(pending, execute, jobs, lambda job: job.session)
         elapsed = time.monotonic() - started
 
         report: dict[str, Any] = {
             "schema_version": 1, "kind": REPORT_KIND, "suite": REPORT_KIND, "cases": cases,
         }
+        if progress:
+            report["feedback"] = progress.save()
+            if rounds > 1:
+                lines = [
+                    f"seed={item['seed']} samples={item['samples']} new_points={item['new_points']} log={item['log']}"
+                    for item in progress.summary["rounds"]
+                ]
+                lines.append(f"stop={progress.summary['stop']} reference_check={progress.summary['reference_check']}")
+                if cases[-1]["failure"]:
+                    lines.append(cases[-1]["failure"]["message"])
+                (report_dir / "log.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         if detailed:
             missing = sorted(set(required) - set(scheduled))
             for name in missing:
@@ -483,9 +572,14 @@ class TestbenchSimStep(BaseStep):
                 lines.append(f"{verdict} {case['name']} log={case['log']}")
                 if details := case.get("formal_evidence"):
                     lines.append(
-                        f"  mode={details['mode']} depth={details['depth']} "
+                        f"  result={case['formal_result']} mode={details['mode']} depth={details['depth']} "
                         f"properties={details.get('counts', 'unknown')}"
                     )
+                    for event in details["observations"]:
+                        index = event["step"] if event["step"] is not None else "unknown"
+                        lines.append(f"  {event['kind']} {event['name']} step={index} {event['source']}")
+                    for gap in details["gaps"]:
+                        lines.append(f"  gap={gap}")
                 if case["failure"]:
                     lines.append("  " + case["failure"]["message"])
                 lines.extend(f"  wave={path}" for path in case.get("waves", []))
@@ -508,11 +602,18 @@ class TestbenchSimStep(BaseStep):
         verdict = {
             "sim": "fail" if failure else "pass",
             "cases_sha256": hashlib.sha256(case_file.read_bytes()).hexdigest(),
-            "testbench": suite_path or cases[0]["name"],
+            "testbench": suite_path or (stimulus.TOP if "feedback" in report else cases[0]["name"]),
             "failure": failure,
         }
+        if cases[0].get("stimulus"):
+            verdict["stimulus"] = cases[-1]["stimulus"]
+        if "feedback" in report:
+            verdict["feedback"] = report["feedback"]
         if suite_path:
             plan = report["verification"]
+            formal = {case["name"]: case["formal_result"] for case in cases if "formal_result" in case}
+            if formal:
+                verdict["formal_results"] = formal
             verdict["verification"] = {
                 "passed": report["summary"]["passed"], "total": len(cases),
                 "partial": plan["partial"], "case_jobs": plan["case_jobs"],
@@ -526,8 +627,8 @@ class TestbenchSimStep(BaseStep):
         update_substep_ok(step, SimSubFlowEnum.report.value, True)
 
     def check_result(self, step: WorkspaceStep) -> bool:
-        report = json_read(str(Path(step.report["dir"]) / "cases.json"))
-        cases = report.get("cases") if isinstance(report, dict) else None
+        report = passing_sim_report(step, "sim")
+        cases = report.get("cases")
         if not isinstance(cases, list) or not cases:
             return False
         summary = report.get("summary", {})
@@ -560,6 +661,9 @@ class TestbenchSimStep(BaseStep):
             "applied": settings["parameters"],
             "not_applied": settings["parameters_not_applied"],
         }
+        if "stimulus" in settings:
+            case["stimulus"] = settings["stimulus"]
+            case["design_parameters"]["applied"] = design_parameter_overrides(workspace)
         if "four_state" in settings:
             return four_state.build(workspace, settings, case, output_dir, Path(step.log["dir"]))
         single = output_dir == Path(step.output["dir"])
@@ -596,15 +700,6 @@ class TestbenchSimStep(BaseStep):
                 case["failure"] = failure
                 Path(case["log"]).write_text(failure["message"] + "\n", encoding="utf-8")
                 return None
-        command = [
-            *base, "--binary", *(coverage.BUILD_ARGS if settings["coverage"] else ()),
-            "-j", "0", *simulation,
-            "--Mdir",
-            str(build_dir),
-            "-o",
-            str(program),
-            *sources,
-        ]
         compile_log = Path(case.get("compile_log", Path(step.log["dir"]) / "log.txt"))
         if single and (settings["strict"] or settings["goals"]):
             compile_log = output_dir / "compile.log"
@@ -613,13 +708,24 @@ class TestbenchSimStep(BaseStep):
         timeout = tool_timeout("sim_compile")
         failure_kind = "compile"
         try:
-            result = run_tool(
-                command,
-                log_path=compile_log,
-                timeout=timeout,
-                session_dir=Path(step.log["dir"]),
+            # Verilator passes --Mdir and -o to Make without shell quoting.
+            # Keep the user paths intact for diagnostics and simulation.
+            unsafe_path = re.search(r"[^a-zA-Z0-9_./+-]", str(build_dir)) or re.search(
+                r"[^a-zA-Z0-9_./+-]", str(program)
             )
-            ok = not result.timed_out and result.returncode == 0 and program.is_file()
+            with (tempfile.TemporaryDirectory(prefix="ecc-fe-build-") if unsafe_path else nullcontext()) as tmp:
+                target = Path(tmp) / "simulation" if tmp else program
+                objects = Path(tmp) / "obj_dir" if tmp else build_dir
+                command = [
+                    *base, "--binary", *(coverage.BUILD_ARGS if settings["coverage"] else ()),
+                    "-j", "0", *simulation, "--Mdir", str(objects), "-o", str(target), *sources,
+                ]
+                result = run_tool(
+                    command, log_path=compile_log, timeout=timeout, session_dir=Path(step.log["dir"]),
+                )
+                ok = not result.timed_out and result.returncode == 0 and target.is_file()
+                if ok and tmp:
+                    shutil.move(target, program)
             output = result.output
             if result.timed_out:
                 failure_kind = "timeout"
@@ -654,6 +760,7 @@ class TestbenchSimStep(BaseStep):
         if settings["goals"]:
             case["assertions_requested"] = True
         launch_error = None
+        truncated = False
         command = [str(program), *settings["plusargs"], *coverage_args]
         if "four_state" in settings:
             command = [tool_executable("vvp") or "vvp", "-N", *command]
@@ -666,35 +773,77 @@ class TestbenchSimStep(BaseStep):
                 cwd=cwd,
             )
             returncode, output, timed_out = result.returncode, result.output, result.timed_out
+            truncated = result.truncated
         except OSError as error:
             launch_error = f"%Error: failed to run {program}: {error}"
             returncode, output, timed_out = 127, launch_error, False
-        verdict_text = output
-        if "four_state" in settings:
-            verdict_text = "\n".join(
-                line for line in output.splitlines()
-                if not line.startswith("VCD info: dumpfile ")
-                and not re.fullmatch(r".+:\d+: \$finish called at \d+ \(.+\)", line)
+        verdict_text = ""
+        try:
+            if not timed_out and not returncode:
+                if truncated:
+                    verdict_text = verification.large_log_evidence(Path(case["log"]), settings)
+                else:
+                    verdict_text = verification.verdict_output(output, four_state="four_state" in settings)
+            failure = judge_run(
+                returncode,
+                verdict_text,
+                timed_out=timed_out,
+                pass_pattern=settings["pass_pattern"],
+                fail_pattern=settings["fail_pattern"],
+                fail_pattern_is_default=settings["fail_pattern_is_default"],
             )
-        failure = judge_run(
-            returncode,
-            verdict_text,
-            timed_out=timed_out,
-            pass_pattern=settings["pass_pattern"],
-            fail_pattern=settings["fail_pattern"],
-            fail_pattern_is_default=settings["fail_pattern_is_default"],
-        )
+        except (OSError, ValueError) as error:
+            failure = {"kind": "unverified", "message": str(error)}
         if "four_state" in settings and not timed_out and not launch_error:
             sample_error = four_state.evidence(cwd, case)
             if sample_error and (failure is None or sample_error["kind"] == "four_state"):
                 failure = sample_error
         if failure is None and settings["strict"]:
             failure = verification.positive_evidence(verdict_text, settings["pass_pattern"])
+        if "stimulus" in settings:
+            info = settings["stimulus"]
+            board = None
+            if failure is None and info.get("reference", "off") != "off":
+                board = scoreboard.Scoreboard(info, settings["expectations"])
+            try:
+                comparison = stimulus.check_trace(info, verdict_text, board)
+                if failure is None and comparison:
+                    failure = comparison
+                if failure is None and info["activity"] == "no_transfers":
+                    failure = {
+                        "kind": "no_transfers", "message": "FIFO accepted no input during the entire stimulus",
+                    }
+            except (OSError, ValueError) as error:
+                if failure is None:
+                    failure = {"kind": "stimulus_incomplete", "message": str(error)}
+            if settings.get("gate") and failure is None:
+                from fecompiler.tools.verilator.gate import compare
+
+                gate_result = compare(settings["gate_workspace"], info, plusargs=settings["plusargs"])
+                case["gate_equivalence"] = gate_result
+                if gate_result["status"] != "passed":
+                    difference = gate_result.get("first_difference") or {}
+                    failure = {
+                        "kind": "gate_equivalence",
+                        "message": gate_result.get("reason") or (
+                            f"RTL and zero-delay netlist differ at sample "
+                            f"{difference.get('sample')}, signal {difference.get('signal')}"
+                        ),
+                    }
         if launch_error:
             failure = {"kind": "tool_error", "message": launch_error}
         # Say how the run was judged where the run output and `log` show it.
         if failure is not None:
             verdict = f"simulation failed: {failure['message']}"
+        elif "stimulus" in settings:
+            verdict = f"observed {info['samples']} samples. "
+            if info["reference_check"] == "passed":
+                verdict += f"Reference {info['reference']} matched {info['scoreboard']['compared']} events."
+            else:
+                verdict += "No reference comparison performed."
+            if "gate_equivalence" in case:
+                verdict += (f" RTL and zero-delay netlist matched "
+                            f"{case['gate_equivalence']['compared']} samples.")
         elif "four_state" not in settings and settings["pass_pattern"] is None and settings["fail_pattern"] is None:
             verdict = (
                 "simulation passed on its exit status alone; set testbench.pass_pattern "
@@ -716,12 +865,15 @@ class TestbenchSimStep(BaseStep):
                 + " ".join(settings["parameters_not_applied"])
                 + f"; module {settings['top']} declares no parameter of that name to pass on"
             )
-        Path(case["log"]).write_text(
-            output.rstrip("\n") + "".join(f"\necc-fe: {note}" for note in notes) + "\n",
-            encoding="utf-8",
-        )
+        with Path(case["log"]).open("a" if truncated else "w", encoding="utf-8") as log:
+            if not truncated:
+                log.write(output.rstrip("\n"))
+            log.write("".join(f"\necc-fe: {note}" for note in notes) + "\n")
         case["judged_by"] = [
             "exit_status",
+            *(["stimulus_trace"] if "stimulus" in settings else []),
+            *(["reference"] if "scoreboard" in case.get("stimulus", {}) else []),
+            *(["gate_equivalence"] if "gate_equivalence" in case else []),
             *(["four_state"] if "four_state" in settings else []),
             *(name for name in ("pass_pattern", "fail_pattern") if settings[name] is not None),
         ]

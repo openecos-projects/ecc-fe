@@ -87,6 +87,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         "resource",
         "param",
         "catalog",
+        "soc",
         "report",
         "runs",
         "handoff",

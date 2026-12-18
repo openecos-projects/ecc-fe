@@ -456,6 +456,15 @@ class ResourceManager:
             payload = _payload_root(stage_path, asset.strip_prefix)
             self._install_supplemental_assets(payload, asset.supplemental_assets)
             self._run_post_install(payload, asset.post_install)
+            if name == "slang":
+                # The upstream Linux archive ships a standalone binary at its root.
+                # Keep the installed layout shared with the desktop resource manager.
+                source = payload / "slang"
+                target = payload / "bin/slang"
+                if (source.is_file() and not source.is_symlink() and os.access(source, os.X_OK)
+                        and not target.exists() and not target.is_symlink()):
+                    target.parent.mkdir(exist_ok=True)
+                    source.rename(target)
             entry = self._build_entry(name, selected.version, asset, payload)
             if name in EXECUTABLE_TOOLS and not entry["executable"]:
                 raise ResourceManagerError(

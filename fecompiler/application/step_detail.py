@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import os
+import shlex
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from fecompiler.allflow.profile import GENERIC_RTL, normalize_frontend_design_kind
 from fecompiler.application.sim_config import (
-    DEFAULT_FRONTEND_COREMARK_CASES,
+    _available_cpu_test_cases,
     _default_cpu_test_cases,
-    _supports_difftest,
 )
 from fecompiler.application.values import (
     _existing_path_item,
@@ -24,10 +24,12 @@ from fecompiler.application.values import (
     _resolve_optional_path,
     _step_section,
 )
+from fecompiler.catalog.capabilities import difftest_unavailable_reason
 from fecompiler.data.step import StateEnum
 from fecompiler.engine.flow import EngineFlow
 from fecompiler.tools.common.filelist import read_complete_filelist
 from fecompiler.utility.json import json_write
+from fecompiler.utility.program import program_name
 
 
 CLI_LOG_TAIL_BYTES = 24 * 1024
@@ -207,6 +209,11 @@ def _sim_step_detail(workspace: dict[str, Any], step: Any) -> _StepDetail:
     sim = _build_frontend_sim_payload(step)
     cases = sim["cases"]
     rtl = sim.get("suite") == "testbench"
+    if rtl and workspace.get("directory"):
+        sim["replay_cmd"] = shlex.join([
+            *program_name().split(), "run", "--workspace", str(Path(workspace["directory"]).resolve()),
+            "--only", "sim", "--force",
+        ])
     passed = len([case for case in cases if case.get("ok") is True])
     failed = len([case for case in cases if case.get("ok") is False])
     return {"cases": cases, "sim": sim}, {
@@ -808,6 +815,7 @@ def _build_prepare_contracts(workspace: dict[str, Any], report: dict[str, Any]) 
     if normalize_frontend_design_kind(workspace.get("frontend_design_kind")) == GENERIC_RTL:
         return contracts
 
+    reason = difftest_unavailable_reason(workspace)
     contracts.extend([
         {
             "label": "ecos_sim_top",
@@ -816,8 +824,8 @@ def _build_prepare_contracts(workspace: dict[str, Any], report: dict[str, Any]) 
         },
         {
             "label": "Difftest",
-            "status": "OK" if _supports_difftest(workspace) else "Stub",
-            "detail": "Enabled" if _supports_difftest(workspace) else "Using stub or disabled for this CPU/SoC.",
+            "status": "Stub" if reason else "OK",
+            "detail": reason or ("Enabled" if "--diff" in (workspace.get("sim_run_args") or []) else "Available"),
         },
         {
             "label": "Test Suite",
@@ -1022,7 +1030,7 @@ def _build_frontend_sim_payload(step: Any) -> dict[str, Any]:
         case = {
             "name": str(raw_case.get("name", "")),
             "suite": str(raw_case.get("suite", "")),
-            "ok": bool(raw_case.get("ok", False)),
+            "ok": raw_case.get("ok") is True,
             "returncode": raw_case.get("returncode"),
             "image": str(raw_case.get("image", "")),
             "log": str(raw_case.get("log") or raw_case.get("latest_log") or ""),
@@ -1054,7 +1062,8 @@ def _build_frontend_sim_payload(step: Any) -> dict[str, Any]:
     history = history_data.get("runs", []) if isinstance(history_data, dict) else []
     return {
         "cases": cases,
-        **{key: data[key] for key in ("verification", "functional") if isinstance(data, dict) and key in data},
+        **{key: data[key] for key in ("verification", "functional", "reference", "preflight_error", "program_selection")
+           if isinstance(data, dict) and key in data},
         "regression": data.get("regression", {}) if isinstance(data, dict) and isinstance(data.get("regression"), dict) else {},
         "history": history if isinstance(history, list) else [],
         "run_id": str(data.get("run_id", "")) if isinstance(data, dict) else "",
@@ -1100,17 +1109,3 @@ def _sim_cpu_test_mode(workspace: dict[str, Any], cases: list[dict[str, Any]] | 
     if _normalize_str_list(workspace.get("sim_program_names", [])):
         return "selected"
     return ""
-
-
-def _available_cpu_test_cases(workspace: dict[str, Any]) -> list[str]:
-    programs_dir = _resolve_optional_path(workspace.get("sim_programs_dir", ""))
-    if not programs_dir:
-        return []
-    path = Path(programs_dir)
-    if not path.is_dir():
-        return []
-    return [
-        source.stem
-        for source in sorted(path.glob("*.c"))
-        if source.stem not in DEFAULT_FRONTEND_COREMARK_CASES
-    ]

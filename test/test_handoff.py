@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -18,7 +19,13 @@ from fecompiler.cli.handlers.handoff import (
     _include_closure,
     clock_port_of,
 )
+from fecompiler.cli.project.config import ProjectConfigError, load_project_config
+from fecompiler.cli.workspace_access import load_existing_workspace
 from fecompiler.data.step import StateEnum
+from fecompiler.engine.flow import step_output_fingerprint
+from fecompiler.engine.provenance import build_step_provenance
+from fecompiler.tools.fe.builder import build_step
+from fecompiler.tools.verilator import coverage
 
 
 @pytest.fixture(autouse=True)
@@ -189,6 +196,27 @@ def test_bundle_is_self_contained_and_keeps_the_layout(project, rtl, tmp_path, c
     assert all(not entry["path"].startswith("/") for entry in design["files"] + design["headers"])
 
 
+def test_bundle_includes_custom_library_extensions_and_nested_headers(project, rtl, capsys):
+    library = rtl.parent / "lib"
+    _write(library / "cell.rtl", '`include "cell.svh"\nmodule cell_impl; endmodule\n')
+    _write(rtl / "inc/cell.svh", '`include "sub/width.svh"\n')
+    _write(rtl / "inc/sub/width.svh", "`define WIDTH_CELL 1\n")
+    _write(library / "ignored.txt", "unrelated")
+    with (rtl / "design.f").open("a") as stream:
+        stream.write("+libext+.rtl\n")
+
+    assert _call(capsys, "handoff", "--project", str(project), "--bundle")[0] == 0
+    out = project / "handoff/default"
+    design = _manifest(out)["rtl"]
+    assert "rtl/lib/cell.rtl" not in {file["path"] for file in design["files"]}
+    assert "rtl/lib" in design["libdirs"] and ".rtl" in design["libexts"]
+    assert (out / "rtl/lib/cell.rtl").read_bytes() == (library / "cell.rtl").read_bytes()
+    assert not (out / "rtl/lib/ignored.txt").exists()
+    for name in ("cell.svh", "sub/width.svh"):
+        assert f"rtl/rtl/inc/{name}" in {header["path"] for header in design["headers"]}
+        assert (out / "rtl/rtl/inc" / name).read_bytes() == (rtl / "inc" / name).read_bytes()
+
+
 def test_bundle_replaces_a_previous_bundle(project, rtl, tmp_path, capsys) -> None:
     out = tmp_path / "out"
     assert _call(capsys, "handoff", "--project", str(project), "--bundle", "-o", str(out))[0] == 0
@@ -207,6 +235,13 @@ def test_bundle_replaces_a_previous_bundle(project, rtl, tmp_path, capsys) -> No
     ({"testbench_strict": True}, "unavailable"),
     ({"testbench_required": ["fifo"]}, "unavailable"),
     ({"testbench_coverage_plan": "plan.json"}, "unavailable"),
+    ({"testbench_reference": "adder"}, "unavailable"),
+    ({"testbench_expected": "trace.json"}, "unavailable"),
+    ({"testbench_gate": True}, "unavailable"),
+    ({"testbench_stimulus": "auto"}, "unavailable"),
+    ({"testbench_stimulus": "fifo"}, "unavailable"),
+    ({"testbench_top": "tb"}, "unavailable"),
+    ({"testbench_suite": "suite.json"}, "unavailable"),
 ])
 def test_incomplete_rtl_evidence_blocks_handoff(project, capsys, settings, reason):
     path = project / "runs" / "default" / "home" / "parameters.json"
@@ -218,6 +253,62 @@ def test_incomplete_rtl_evidence_blocks_handoff(project, capsys, settings, reaso
     assert exit_code == 1
     assert records[0]["error"] == "handoff_not_ready"
     assert reason in records[0]["blockers"][0]["reason"]
+
+
+def test_handoff_checks_automatic_simulation_evidence(project, capsys):
+    run = project / "runs/default"
+    params = run / "home/parameters.json"
+    params.write_text(json.dumps({**json.loads(params.read_text()), "testbench_stimulus": "auto"}))
+    report = run / "sim_verilator/report"
+    args = ("handoff", "--project", str(project))
+    case = {"ok": True, "stimulus": {"samples": 32, "expected_samples": 32, "sampling": "complete",
+                                    "input_check": "passed", "vectors_sha256": "a" * 64}}
+
+    def save(cases, **extra):
+        data = _write(report / "cases.json", json.dumps({
+            "kind": "testbench", "cases": cases, **extra,
+        })).read_bytes()
+        _write(report / "sim.rpt", json.dumps({
+            "sim": "pass", "cases_sha256": hashlib.sha256(data).hexdigest(),
+        }))
+
+    save([case])
+    assert "step missing" in _call(capsys, *args)[1][0]["blockers"][0]["reason"]
+    flow = run / "home/flow.json"
+    records = json.loads(flow.read_text())
+    records["steps"].append({"name": "sim", "tool": "verilator"})
+    flow.write_text(json.dumps(records))
+    _finish(run)
+    assert _call(capsys, *args)[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    assert manifest.is_file()
+    _write(report / "cases.json", json.dumps({"kind": "testbench", "cases": [case, case]}))
+    assert "changed" in _call(capsys, *args)[1][0]["blockers"][0]["reason"]
+    assert not manifest.exists()
+    for bad in ([], [dict(case, ok=False)], [{"ok": True}],
+                [dict(case, stimulus=dict(case["stimulus"], input_check="incomplete"))],
+                [dict(case, stimulus=dict(case["stimulus"], vectors_sha256=""))],
+                [case, {"ok": True, "stimulus": {"samples": 31, "expected_samples": 32}}]):
+        save(bad)
+        code, records = _call(capsys, *args)
+        assert code == 1 and records[0]["error"] == "handoff_not_ready"
+        assert records[0]["blockers"][0]["step"] == "sim"
+    save([case], verification={"partial": True})
+    assert _call(capsys, *args)[0] == 1
+    save([case], kind="cpu")
+    assert _call(capsys, *args)[0] == 1
+
+
+def test_reference_evidence_requires_matched_nonempty_comparison():
+    result = {"compared": 1, "mismatches": 0}
+    info = {"reference": "trace", "reference_check": "passed", "scoreboard": result}
+    case = {"ok": True, "stimulus": info}
+    assert handoff_handler._reference_passed(case, "trace")
+    assert not handoff_handler._reference_passed(case, "fifo")
+    for bad in (None, {}, {"compared": 0, "mismatches": 0}, {"compared": 1, "mismatches": 1},
+                {"compared": 1, "mismatches": False}):
+        info["scoreboard"] = bad
+        assert not handoff_handler._reference_passed(case, "trace")
 
 
 def test_unfinished_or_failed_run_is_refused(project, capsys) -> None:
@@ -234,7 +325,41 @@ def test_unfinished_or_failed_run_is_refused(project, capsys) -> None:
     assert not (project / "handoff").exists()
 
 
+@pytest.mark.parametrize("state", [StateEnum.Incomplete, StateEnum.Unstart, StateEnum.Ongoing])
+def test_blocked_rerun_retires_its_previous_manifest_without_policy(project, capsys, state):
+    args = ["handoff", "--project", str(project)]
+    assert _call(capsys, *args)[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    assert manifest.is_file()
+    _finish(project / "runs/default", lint=state)
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[0]["error"] == "handoff_not_ready"
+    assert not manifest.exists()
+    _finish(project / "runs/default")
+    assert _call(capsys, *args)[0] == 0
+    assert _manifest(project, "handoff", "default")["flow"]["status"] == "complete"
+
+
+def test_failed_rerun_does_not_retire_linked_or_foreign_manifest(project, tmp_path, capsys):
+    args = ["handoff", "--project", str(project)]
+    assert _call(capsys, *args)[0] == 0
+    _finish(project / "runs/default", lint=StateEnum.Incomplete)
+    path = project / "handoff/default/handoff.json"
+    outside = path.rename(tmp_path / "previous.json")
+    path.symlink_to(outside)
+    assert _call(capsys, *args)[0] == 1
+    assert path.is_symlink() and outside.exists()
+    other = tmp_path / "other"
+    previous = {"kind": HANDOFF_KIND, "source": {"workspace": str(tmp_path / "elsewhere")}}
+    foreign = _write(other / "handoff.json", json.dumps(previous))
+    assert _call(capsys, *args, "--output", str(other))[0] == 1
+    assert json.loads(foreign.read_text()) == previous
+
+
 def test_stale_run_is_refused(project, monkeypatch, capsys) -> None:
+    assert _call(capsys, "handoff", "--project", str(project))[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    assert manifest.is_file()
     monkeypatch.setattr(
         cli_commands, "_stale_step_reasons", lambda workspace, steps: {"lint": "step inputs changed"}
     )
@@ -243,6 +368,18 @@ def test_stale_run_is_refused(project, monkeypatch, capsys) -> None:
 
     assert exit_code == 1
     assert records[0]["blockers"] == [{"step": "lint", "reason": "stale: step inputs changed"}]
+    assert not manifest.exists()
+
+
+def test_doctor_and_handoff_use_selected_yosys(project, tmp_path, monkeypatch, capsys):
+    binary = _write(tmp_path / "custom-yosys", "#!/bin/sh\nexit 0\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("YOSYS", str(binary))
+    _, records = _call(capsys, "doctor", "--project", str(project), "--step", "review")
+    check = next(r for r in records if r.get("check") == "yosys")
+    assert check["path"] == str(binary) and check["required"] is False
+    assert _call(capsys, "handoff", "--project", str(project))[0] == 0
+    assert _manifest(project, "handoff", "default")["tools"]["yosys"]["path"] == str(binary)
 
 
 def test_allow_incomplete_writes_a_manifest_that_says_so(project, capsys) -> None:
@@ -320,7 +457,8 @@ def test_no_check_skips_the_elaboration(project, tmp_path, monkeypatch, capsys) 
 
 @pytest.mark.parametrize("setting", [
     "min_line=101", "min_toggle=nan", "min_line=true", "required_cases=['tb','tb']",
-    "require_standalone=1", "merge_runs=['../other']", "fail_on_regression=true", "min_lines=95",
+    "require_standalone=1", "require_difftest='yes'", "merge_runs=['../other']",
+    "fail_on_regression=true", "min_lines=95",
 ])
 def test_invalid_policy_cannot_silently_disable_handoff_checks(project, capsys, setting):
     with (project / "ecc-fe.toml").open("a") as stream:
@@ -388,6 +526,82 @@ def test_cpu_project_hands_off_the_cpu_and_counts_the_harness(tmp_path) -> None:
     )
 
 
+@pytest.mark.parametrize("route", [
+    "nested", "include", "library", "library_include", "alias", "soc_include", "soc_library_include",
+])
+def test_cpu_handoff_rejects_harness_files_even_indirectly(tmp_path, route):
+    sim = _write(tmp_path / "bench" / "model.sv", "module model; endmodule\n")
+    soc = _write(tmp_path / "bench" / "soc.f", "model.sv\n")
+    cpu = _write(tmp_path / "core.sv", "module core; endmodule\n")
+    extra = ""
+    if route == "nested":
+        extra = "-f bench/soc.f"
+    elif route == "include":
+        cpu.write_text('`include "bench/model.sv"\n' + cpu.read_text())
+    elif route == "library":
+        extra = "-y bench"
+    elif route == "library_include":
+        _write(tmp_path / "lib" / "sub.sv", '`include "../bench/model.sv"\n')
+        extra = "-y lib"
+    elif route in ("soc_include", "soc_library_include"):
+        soc.write_text("+incdir+defs\n" + ("model.sv\n" if route == "soc_include" else "shell.sv\n-y .\n"))
+        _write(soc.parent / "shell.sv", "module shell; endmodule\n")
+        sim.write_text('`include "model.svh"\n' + sim.read_text())
+        _write(soc.parent / "defs" / "model.svh", "`define SIM_ONLY 1\n")
+        extra = "bench/defs/model.svh"
+    else:
+        (tmp_path / "alias.sv").symlink_to(sim)
+        extra = "alias.sv"
+    inputs = _write(tmp_path / "cpu.f", f"core.sv\n{extra}\n")
+    with pytest.raises(ValueError, match="SoC.*model.sv"):
+        _design_inputs({"frontend_design_kind": "cpu_core", "cpu_filelist": str(inputs),
+                        "soc_filelist": str(soc), "required_cpu_top_module": "core"})
+
+
+def test_cpu_handoff_rejects_harness_top_and_unverifiable_scope(tmp_path):
+    _write(tmp_path / "core.sv", "module core; endmodule\n")
+    cpu = _write(tmp_path / "cpu.f", "core.sv\n")
+    _write(tmp_path / "shell.sv", "module shell; endmodule\n")
+    soc = _write(tmp_path / "soc.f", "shell.sv\n")
+    params = {"frontend_design_kind": "cpu_core", "cpu_filelist": str(cpu),
+              "soc_filelist": str(soc), "soc_wrapper_top": "shell",
+              "required_cpu_top_module": "shell"}
+    with pytest.raises(ValueError, match="SoC.*shell"):
+        _design_inputs(params)
+    params["required_cpu_top_module"] = "core"
+    assert _design_inputs(params)["sources"] == [tmp_path / "core.sv"]
+    with pytest.raises(ValueError, match="no CPU filelist"):
+        _design_inputs({**params, "cpu_filelist": "", "origin_verilog": str(tmp_path / "shell.sv")})
+    soc.write_text("-f missing.f\n")
+    with pytest.raises(ValueError, match="SoC.*missing.f"):
+        _design_inputs(params)
+
+
+@pytest.mark.parametrize("bundle", [False, True])
+def test_cpu_scope_failure_cannot_be_overridden_or_leave_a_manifest(project, tmp_path, capsys, bundle):
+    args = ["handoff", "--project", str(project), "--no-check", "--allow-incomplete"]
+    if bundle:
+        args.append("--bundle")
+    params_path = project / "runs/default/home/parameters.json"
+    params = json.loads(params_path.read_text())
+    cpu = _write(tmp_path / "cpu.f", "core.sv\n")
+    _write(tmp_path / "core.sv", "module core(input clk); endmodule\n")
+    _write(tmp_path / "shell.sv", "module shell; endmodule\n")
+    soc = _write(tmp_path / "soc.f", "shell.sv\n")
+    params.update(frontend_design_kind="cpu_core", cpu_filelist=str(cpu),
+                  required_cpu_top_module="core", soc_filelist=str(soc), soc_wrapper_top="shell")
+    params_path.write_text(json.dumps(params))
+    assert _call(capsys, *args)[0] == 0
+    dest = project / "handoff/default"
+    assert (dest / "handoff.json").is_file()
+    cpu.write_text("core.sv shell.sv\n")
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[0]["error"] == "handoff_inputs_unavailable"
+    assert "shell.sv" in records[0]["message"]
+    assert not (dest / "handoff.json").exists()
+    assert not list(dest.rglob("shell.sv"))
+
+
 def test_a_cpu_is_handed_off_only_on_its_whole_test_suite() -> None:
     blocker = handoff_handler._partial_suite_blocker
     steps = [{"step": "lint"}, {"step": "sim"}]
@@ -398,6 +612,8 @@ def test_a_cpu_is_handed_off_only_on_its_whole_test_suite() -> None:
         "reason": "ran a selection of the CPU test suite, not all of it",
     }
     assert blocker({**cpu, "sim_build_all_programs": True}, steps) is None
+    invalid = {**cpu, "sim_build_all_programs": True, "testbench_stimulus": "auto"}
+    assert "SoC harness" in blocker(invalid, steps)["reason"]
     # A design with its own testbench, or without simulation, has no suite.
     assert blocker({"frontend_design_kind": "generic_rtl"}, steps) is None
     assert blocker(cpu, [{"step": "lint"}]) is None
@@ -682,3 +898,253 @@ def test_setting_a_value_says_when_the_run_keeps_another(project, capsys) -> Non
     )
     assert exit_code == 0
     assert "run_note" not in records[0]
+
+
+# --- approval ledger ---------------------------------------------------------
+
+
+def _tracked(run: Path, *, issues=()) -> None:
+    workspace = load_existing_workspace(str(run))
+    flow = run / "home/flow.json"
+    steps = json.loads(flow.read_text())["steps"]
+    upstream = None
+    for record in steps:
+        name, tool = record["name"], record["tool"]
+        step = build_step(workspace=workspace, step_name=name, tool=tool)
+        if name == "review":
+            review = json.dumps({"issues": issues, "waivers": {"applied": len(issues), "invalid": []}})
+            _write(Path(step.report["dir"]) / "rtl_review.json", review)
+            _write(Path(step.output["json"]), review)
+        upstream = build_step_provenance(workspace, name, tool, upstream)
+        upstream["output_fingerprint"] = step_output_fingerprint(step)
+        record.update(state="Success", provenance=upstream)
+    flow.write_text(json.dumps({"steps": steps}))
+
+
+def _approve(tmp_path, monkeypatch, requests):
+    ledger = {
+        "schema_version": 1,
+        "grants": [{"reviewer": "dv", "rule": r["rule"], "scope": r["scope"]} for r in requests],
+        "approvals": [{
+            "reviewer": "dv", "owner": "rtl", "reason": "confirmed for this configuration",
+            "expires": "2099-01-01T00:00:00Z", "fingerprint": r["fingerprint"],
+        } for r in requests],
+    }
+    path = _write(tmp_path / "approved.json", json.dumps(ledger))
+    monkeypatch.setenv("ECOS_FE_APPROVALS", str(path))
+    return path, ledger
+
+
+@pytest.fixture
+def external(project, tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("ECOS_FE_APPROVALS", raising=False)
+    with (project / "ecc-fe.toml").open("a") as config:
+        config.write('\n[handoff]\nrequire_approvals=true\nexternal_checks=["structure"]\n')
+    run = project / "runs/default"
+    _tracked(run)
+
+    def check(*options, code=1, direct=False):
+        args = ("--workspace", str(run)) if direct else ("--project", str(project))
+        actual, records = _call(capsys, "handoff", *args, *options)
+        assert actual == code, records
+        if code:
+            assert records[0]["error"] == "handoff_not_ready"
+            return records[0]["evidence"]["approvals"]
+        result = records[-1]
+        flow = json.loads(Path(result["path"]).read_text())["flow"]
+        assert flow["status"] == ("incomplete" if "--allow-incomplete" in options else "complete")
+        return flow["handoff_policy"]["evidence"]["approvals"]
+
+    initial = check()
+    assert "missing or unsafe" in initial["failures"][0]
+    report = {
+        "rule": "structure", "scope": "counter", "binding": initial["bindings"]["default"],
+        "tool": "checker", "tool_version": "1.0", "rule_version": "2026.1",
+        "status": "pass", "result": "0 conflicts",
+    }
+    path = _write(project / "evidence/default/structure.json", json.dumps(report))
+    pending = check(direct=True)
+    assert "ECOS_FE_APPROVALS" in pending["failures"][0]
+    ledger, data = _approve(tmp_path, monkeypatch, pending["requests"])
+    return check, path, report, ledger, data
+
+
+def test_external_approval_is_bound_to_current_export(external, project, rtl):
+    check, path, report, ledger, data = external
+    audit = check("--bundle", code=0)
+    approved, = audit["approved"]
+    assert audit["ledger_sha256"] == hashlib.sha256(ledger.read_bytes()).hexdigest()
+    assert approved["reviewer"] == "dv" and approved["owner"] == "rtl"
+    assert approved["report_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert approved["rule_version"] == "2026.1" and approved["tool_version"] == "1.0"
+    assert check(code=0, direct=True) == audit
+    manifest = project / "handoff/default/handoff.json"
+    for file in (rtl / "inc/defs.svh", rtl.parent / "lib/helper.v"):
+        previous = file.read_bytes()
+        file.write_bytes(previous + b"\n")
+        assert "stale approval inputs: step inputs changed" in check()["failures"][0]
+        assert not manifest.exists()
+        # Even after rerunning the flow, the old external approval cannot be reused.
+        _tracked(project / "runs/default")
+        assert "binding" in check()["failures"][0]
+        assert not manifest.exists()
+        file.write_bytes(previous)
+        _tracked(project / "runs/default")
+        check(code=0)
+    assert "binding" in check("--clock", "rst_n")["failures"][0]
+    assert "binding" in check("--sdc", str(_sdc(project)))["failures"][0]
+    with (project / "ecc-fe.toml").open("a") as config:
+        config.write("require_strict=false\n")
+    assert check()["bindings"]["default"] != report["binding"]
+
+
+@pytest.mark.parametrize("target", ["source", "bundle", "library"])
+def test_approved_file_replaced_during_export_is_blocked(external, project, monkeypatch, capsys, target):
+    def replace_source(rtl, design, destination):
+        file = rtl["files"][0]["path"] if target != "library" else Path(rtl["libdirs"][0]) / "helper.v"
+        (destination / file).write_text("module changed; endmodule")
+        return {"status": "pass"}
+
+    monkeypatch.setattr(handoff_handler, "_standalone_check", replace_source)
+    args = ["--bundle"] if target != "source" else []
+    code, records = _call(capsys, "handoff", "--project", str(project), *args)
+    assert code == 1 and "changed during export" in records[0]["reason"]
+    assert not (project / "handoff/default/handoff.json").exists()
+
+
+def test_external_report_fails_closed(external, tmp_path):
+    check, path, report, ledger, data = external
+    for field in ("binding", "status", "rule", "scope", "tool", "tool_version", "result", "rule_version"):
+        path.write_text(json.dumps({**report, field: "changed"}))
+        assert check()["failures"]
+        assert not check("--allow-incomplete", code=0)["approved"]
+    path.write_text('{"status":"fail",' + json.dumps(report)[1:])
+    assert "duplicate" in check()["failures"][0]
+    path.unlink()
+    path.symlink_to(_write(tmp_path / "outside.json", json.dumps(report)))
+    assert "unsafe" in check()["failures"][0]
+
+
+def test_expired_unauthorized_and_ambiguous_decisions_cannot_approve(external, monkeypatch, project):
+    check, path, report, ledger, data = external
+    row, = data["approvals"]
+    grant, = data["grants"]
+    for update, reason in [
+        ({"grants": [{**grant, "scope": "*"}]}, "unauthorized"),
+        ({"grants": [{**grant, "rule": "functional"}]}, "unauthorized"),
+        ({"approvals": [{**row, "reviewer": "other"}]}, "unauthorized"),
+        ({"approvals": [{**row, "owner": "dv"}]}, "unauthorized"),
+        ({"approvals": [{**row, "expires": "2020-01-01T00:00:00Z"}]}, "expired"),
+        ({"approvals": [{**row, "expires": "2099-01-01"}]}, "time zone"),
+        ({"approvals": [{**row, "reason": " "}]}, "non-empty"),
+        ({"approvals": [row, row]}, "duplicate"),
+        ({"approvals": []}, "missing approval"),
+        ({"schema_version": True}, "schema"),
+    ]:
+        ledger.write_text(json.dumps({**data, **update}))
+        assert reason in check()["failures"][0]
+    local = _write(project / "self.json", json.dumps(data))
+    monkeypatch.setenv("ECOS_FE_APPROVALS", str(local))
+    assert "outside the project" in check()["failures"][0]
+
+
+def test_review_and_lint_waivers_are_individually_approved(project, capsys, monkeypatch, tmp_path):
+    with (project / "ecc-fe.toml").open("a") as config:
+        config.write("\n[handoff]\nrequire_approvals=true\n")
+    run = project / "runs/default"
+    _tracked(run)
+    args = ("handoff", "--project", str(project))
+    assert _call(capsys, *args)[0] == 0  # no waivers
+    waiver = _write(project / "allow.vlt", "lint_off -rule WIDTH\n")
+    params = run / "home/parameters.json"
+    params.write_text(json.dumps({
+        **json.loads(params.read_text()), "lint_waivers": ["allow.vlt"], "lint_rules_off": ["UNUSEDSIGNAL"],
+    }))
+    _tracked(run, issues=[{
+        "category": "reset", "fingerprint": "a" * 64, "waived": True, "waiver": {"reason": "reset bridge"},
+    }])
+    monkeypatch.delenv("ECOS_FE_APPROVALS", raising=False)
+    code, records = _call(capsys, *args)
+    assert code == 1
+    requests = records[0]["evidence"]["approvals"]["requests"]
+    assert [r["rule"] for r in requests] == ["review:reset", "lint:file", "lint:UNUSEDSIGNAL"]
+    assert requests[0]["target"] == "a" * 64 and requests[0]["basis"] == "reset bridge"
+    _approve(tmp_path, monkeypatch, requests[:-1])
+    assert _call(capsys, *args)[0] == 1
+    _approve(tmp_path, monkeypatch, requests)
+    assert _call(capsys, *args)[0] == 0
+    review = run / "review_fe/report/rtl_review.json"
+    before = review.read_bytes()
+    review.write_text("{}")
+    assert "differs" in _call(capsys, *args)[1][0]["blockers"][0]["reason"]
+    review.write_bytes(before)
+    waiver.write_text("lint_off -rule OTHER\n")
+    assert "stale" in _call(capsys, *args)[1][0]["blockers"][0]["reason"]
+
+
+@pytest.mark.parametrize("setting", [
+    'require_approvals="true"', 'external_checks=["structure"]',
+    'require_approvals=true\nexternal_checks=["../check"]',
+    'require_approvals=true\nexternal_checks=["a","a"]',
+])
+def test_invalid_approval_policy_is_not_ignored(project, setting):
+    with (project / "ecc-fe.toml").open("a") as config:
+        config.write(f"\n[handoff]\n{setting}\n")
+    with pytest.raises(ProjectConfigError, match="handoff"):
+        load_project_config(str(project))
+
+
+def test_functional_approvals_cover_every_merged_run(project, rtl, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("ECOS_FE_APPROVALS", raising=False)
+    config = project / "ecc-fe.toml"
+    with config.open("a") as stream:
+        stream.write('\n[handoff]\nrequire_approvals=true\nrequire_plan=true\nmerge_runs=["base"]\n')
+    for name in ("base", "default"):
+        run = project / "runs" / name
+        if name == "base":
+            shutil.copytree(project / "runs/default", run)
+        params = run / "home/parameters.json"
+        params.write_text(json.dumps({
+            **json.loads(params.read_text()), "testbench_top": "tb", "testbench_coverage": True,
+        }))
+        flow = run / "home/flow.json"
+        records = json.loads(flow.read_text())
+        records["steps"].append({"name": "sim", "tool": "verilator"})
+        flow.write_text(json.dumps(records))
+        sim = run / "sim_verilator"
+        report = sim / "report"
+        _write(sim / "analysis/qor_summary.json", json.dumps({
+            "context": {"comparison": {"inputs": {"input_fingerprint": "same"}}},
+        }))
+        coverage.write_points(sim / "one.dat", {
+            f"\x01f\x02{rtl / 'top.sv'}\x01l\x021\x01t\x02line\x01o\x02block": 1,
+        })
+        saved = coverage.write_report(
+            [sim / "one.dat"], cases=1, report_dir=report, merged_path=sim / "output/coverage.dat",
+            ownership_of=lambda path: "design",
+        )
+        goals = [
+            {"point": "tb.active", "status": "met"},
+            {"point": "tb.off", "status": "waived", "waiver": {"reason": "disabled", "reviewer": "dv"}},
+        ]
+        data = _write(report / "cases.json", json.dumps({
+            "kind": "testbench", "cases": [{"name": "tb", "ok": True}],
+            "coverage": coverage.brief(saved, report),
+            "functional": {"status": "passed", "waived": 1, "goals": goals},
+        })).read_bytes()
+        _write(report / "sim.rpt", json.dumps({
+            "sim": "pass", "cases_sha256": hashlib.sha256(data).hexdigest(),
+        }))
+        _tracked(run)
+    args = ("handoff", "--project", str(project))
+    code, records = _call(capsys, *args)
+    assert code == 1
+    requests = records[0]["evidence"]["approvals"]["requests"]
+    assert [(r["run"], r["target"]) for r in requests] == [("base", "tb.off"), ("default", "tb.off")]
+    _approve(tmp_path, monkeypatch, requests[1:])
+    assert "base functional" in _call(capsys, *args)[1][0]["blockers"][0]["reason"]
+    _approve(tmp_path, monkeypatch, requests)
+    assert _call(capsys, *args)[0] == 0
+    with config.open("a") as stream:
+        stream.write("allow_waivers=false\n")
+    assert "disallows" in _call(capsys, *args)[1][0]["blockers"][0]["reason"]

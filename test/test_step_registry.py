@@ -118,6 +118,15 @@ def test_provenance_tracks_the_fields_the_registry_declares() -> None:
     assert tracked("place") == set()
 
 
+def test_sim_tracks_reference_file_content(tmp_path) -> None:
+    path = tmp_path / "[reference] data.json"
+    workspace = {"directory": str(tmp_path), "testbench_expected": path.name}
+    path.write_text('{"events":[{"y":1}]}')
+    previous = provenance._step_configuration(workspace, {}, "sim")
+    path.write_text('{"events":[{"y":2}]}')
+    assert previous != provenance._step_configuration(workspace, {}, "sim")
+
+
 def test_review_tracks_changes_in_the_clock_constraints(tmp_path) -> None:
     sdc = tmp_path / "clocks.sdc"
     workspace = {"review_sdc": str(sdc)}
@@ -134,6 +143,20 @@ def test_disabled_advisory_does_not_affect_tool_identity() -> None:
     assert "eqy" not in identity["executables"] and "make" not in identity["executables"]
     settings = {"review_sdc": "clocks.sdc", "review_rtl_buddy_cdc": False}
     assert "rtl-buddy-cdc" not in provenance._tool_identity("review", "fe", settings)["executables"]
+
+
+@pytest.mark.parametrize("step,tool", [("review", "fe"), ("sim", "verilator")])
+def test_yosys_identity_follows_execution_override(tmp_path, monkeypatch, step, tool):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for name in ("yosys", "first", "second"):
+        binary = tmp_path / name
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+    for name in ("first", "second"):
+        monkeypatch.setenv("YOSYS", f"./{name}")
+        identity = provenance._tool_identity(step, tool, {"testbench_gate": True})
+        assert identity["executables"]["yosys"]["path"] == str(tmp_path / name)
 
 
 def test_tool_identity_follows_the_registry() -> None:
@@ -265,3 +288,20 @@ def test_no_source_named_in_a_signature_is_missing() -> None:
         missing = [name for name, digest in identity["runner_sources"].items() if not digest]
         assert missing == [], f"{definition.name}: {missing}"
         assert all((root.parent / name).is_file() for name in identity["runner_sources"])
+
+
+def test_gate_comparator_is_tracked_only_when_used(tmp_path, monkeypatch):
+    monkeypatch.setattr(provenance, "frontend_repo_root", lambda: tmp_path)
+    path = "fecompiler/tools/verilator/gate.py"
+    comparator = tmp_path / path
+    comparator.parent.mkdir(parents=True)
+    comparator.write_text("first")
+    enabled = {"testbench_stimulus": "auto", "testbench_gate": True}
+    disabled = {**enabled, "testbench_gate": False}
+    before = provenance._tool_identity("sim", "verilator", enabled)
+    plain = provenance._tool_identity("sim", "verilator", disabled)
+    comparator.write_text("second")
+    after = provenance._tool_identity("sim", "verilator", enabled)
+    assert before["runner_sources"].get(path) != after["runner_sources"].get(path)
+    assert path not in plain["runner_sources"]
+    assert plain == provenance._tool_identity("sim", "verilator", disabled)

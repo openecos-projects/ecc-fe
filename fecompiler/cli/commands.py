@@ -43,6 +43,7 @@ from fecompiler.cli.core.records import (
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 from fecompiler.cli.handlers.handoff import clock_port_of
+from fecompiler.cli.handlers.param import check_applicability, load_parameters
 from fecompiler.cli.project.config import (
     ProjectConfig,
     ProjectConfigError,
@@ -65,6 +66,7 @@ from fecompiler.cli.project.layout import (
 )
 from fecompiler.cli.project.relocate import record_project_location
 from fecompiler.cli.project.params import (
+    lookup_parameter,
     parameter_records,
     parse_cli_overrides,
     run_parameter_records,
@@ -95,8 +97,10 @@ from fecompiler.resources import (
     read_resource_manifest,
     resource_manifest_path,
     tool_entry_health,
+    tool_executable,
 )
 from fecompiler.utility.atomic_write import atomic_write_json
+from fecompiler.utility.json import json_read
 from fecompiler.utility.program import invoked, program_name
 from fecompiler.utility.workspace_lock import workspace_lock_owner
 
@@ -808,6 +812,14 @@ def _step_result_records(data: object) -> list[dict[str, object]]:
                 "report": entry.get("report_file"),
             }
         )
+        if entry["step"] == "sim" and entry.get("report_file"):
+            report = json_read(str(entry["report_file"]))
+            if isinstance(report, dict) and isinstance(report.get("formal_results"), dict):
+                records[-1]["formal_results"] = report["formal_results"]
+            if isinstance(report, dict) and isinstance(report.get("stimulus"), dict):
+                records[-1]["stimulus"] = report["stimulus"]
+                if isinstance(report.get("feedback"), dict):
+                    records[-1]["feedback"] = report["feedback"]
     return records
 
 
@@ -994,9 +1006,10 @@ def _run_project(command_input: RunInput, context: CommandContext) -> CommandRes
     selection = _run_selection(command_input)
     if isinstance(selection, CommandResult):
         return selection
-    outside = _step_outside_flow(selection, context)
-    if outside is not None:
-        return outside
+    if selection.in_place:
+        outside = _step_outside_flow(selection, context)
+        if outside is not None:
+            return outside
     try:
         config = load_project_config(context.config_dir)
     except (OSError, TypeError, ValueError) as error:
@@ -1023,6 +1036,28 @@ def _run_project(command_input: RunInput, context: CommandContext) -> CommandRes
             ],
             exit_code=2,
         )
+    # Hand-edited [params] and --set must obey the same rules as param set.
+    if config.overrides or overrides or selection.to_step:
+        loaded = load_parameters(context)
+        if isinstance(loaded, CommandResult):
+            return loaded
+        _, parameters, _ = loaded
+        for key, value in {**config.overrides, **overrides}.items():
+            schema = lookup_parameter(key)
+            assert schema is not None  # Both sources have already been parsed.
+            refused = check_applicability(schema, parameters)
+            if refused is not None:
+                return refused
+            parameters[schema.parameter_key] = value
+        # A new run can gain or lose sim through project settings or --set.
+        if selection.to_step:
+            try:
+                steps = tuple(name for name, _ in profile_flow_steps(parameters))
+            except ValueError as error:
+                return CommandResult.err([error_record("invalid_project_config", reason=str(error))], exit_code=2)
+            outside = _step_outside_flow(selection, context, steps)
+            if outside is not None:
+                return outside
     run_dir = context.workspace_dir
     run_name = context.run_id or "default"
     if is_protected_run_target(run_dir, context.project_dir):
@@ -1272,7 +1307,8 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             records.append({**record, "status": "fail", "error": str(error)})
         else:
             records.append({**record, "status": "pass", "path": str(path)})
-    steps = _flow_step_names(context)
+    # An RTL project's settings can enable or disable sim after template creation.
+    steps = tuple(name for name, _ in profile_flow_steps(rtl)) if rtl else _flow_step_names(context)
     plan = rtl.get("testbench_coverage_plan")
     if plan and command_input.step in (None, "", "sim"):
         try:
@@ -1282,9 +1318,17 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                 "kind": "doctor_check", "check": "testbench.coverage_plan", "required": True,
                 "status": "fail", "label": "RTL functional coverage plan", "error": str(error),
             })
-    if (rtl.get("testbench_suite") or plan) and "sim" not in steps:
-        steps = (*steps, "sim")
     relevant = _doctor_requirements(command_input.step, steps)
+    if command_input.step == "sim" and rtl.get("testbench_stimulus") in ("auto", "fifo"):
+        relevant = _doctor_requirements("elab") + relevant
+    gate = (command_input.step in (None, "", "sim")
+            and str(rtl.get("testbench_gate", "")).lower() in {"true", "1", "yes", "on"})
+    if gate:
+        relevant = tuple(item for item in relevant if item[0] not in {"yosys", "iverilog", "vvp"}) + (
+            ("yosys", "Yosys", ("yosys",), True),
+            ("iverilog", "Icarus Verilog", ("iverilog",), True),
+            ("vvp", "Icarus Verilog runtime", ("vvp",), True),
+        )
     if rtl:
         relevant = tuple(item for item in relevant if item[0] != "riscv")
     if rtl.get("testbench_suite") and command_input.step in (None, "", "sim"):
@@ -1331,11 +1375,9 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         if not any(check[0] == "make" for check in relevant):
             relevant += (("make", "Make", ("make",), True),)
     for check_id, label, candidates, required in relevant:
-        if (library or equivalence or timing or power) and check_id == "yosys":
-            from fecompiler.tools.review.yosys_env import _resolve_yosys
-
-            required = True
-            candidates = (_resolve_yosys(),)
+        if check_id == "yosys":
+            required = required or bool(library or equivalence or timing or power or gate)
+            candidates = (tool_executable("yosys") or "",)
         path = _find_executable(candidates)
         version = _tool_version(path, check_id) if path else None
         if check_id == "sta" and not version:
@@ -2226,10 +2268,10 @@ def _doctor_settings(context: CommandContext) -> dict[str, object]:
 
 
 def _step_outside_flow(
-    selection: "_RunSelection", context: CommandContext
+    selection: "_RunSelection", context: CommandContext, new_steps: tuple[str, ...] | None = None,
 ) -> CommandResult | None:
     """Refuse a selector that names a step this design's flow does not have."""
-    flow_steps = _flow_step_names(context)
+    flow_steps = new_steps if new_steps is not None else _flow_step_names(context)
     for step in (selection.only, selection.from_step, selection.to_step):
         if step and step not in flow_steps:
             return CommandResult.err(
@@ -2238,7 +2280,7 @@ def _step_outside_flow(
                         "step_not_in_flow",
                         step=step,
                         expected=list(flow_steps),
-                        **_step_outside_reason(step, context),
+                        **_step_outside_reason(step, context, new_run=new_steps is not None),
                     )
                 ],
                 exit_code=2,
@@ -2246,10 +2288,10 @@ def _step_outside_flow(
     return None
 
 
-def _step_outside_reason(step: str, context: CommandContext) -> dict[str, object]:
+def _step_outside_reason(step: str, context: CommandContext, *, new_run: bool) -> dict[str, object]:
     """Say why a run lacks a step, and what to do when a new run would have it."""
     fields: dict[str, object] = {"reason": "this design's flow does not include the step"}
-    if context.workspace_mode or not context.template_dir:
+    if new_run or context.workspace_mode or not context.template_dir:
         return fields
     try:
         if not (Path(context.workspace_dir) / "home" / "flow.json").is_file():

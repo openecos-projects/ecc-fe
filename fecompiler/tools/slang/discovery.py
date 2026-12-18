@@ -12,6 +12,7 @@ from fecompiler.tools.common.filelist import read_complete_filelist
 from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.common.rtl_inputs import write_generated_rtl_filelist
 from fecompiler.tools.common.sv_module import is_simple_sv_identifier
+from fecompiler.tools.common.tool_config import config_text
 from fecompiler.tools.slang.runner import slang_command
 
 _CLOCK = re.compile(r"(?:^|_)(?:[ah]?clk|clock)\d*(?:_i|_in)?$", re.I)
@@ -45,33 +46,53 @@ def discover_rtl(
                 "invalid_filelist", "Missing directories or unsupported entries: "
                 + ", ".join(problems), "filelist",
             )
-        ast = Path(scratch) / "design.json"
-        command = [
-            *slang_command({"input_filelist": str(parsed.path)}, top),
-            "--ast-json", str(ast), "--ast-json-detailed-types",
-            *(str(source) for source in parsed.sources),
-        ]
-        try:
-            result = run_tool(command, timeout=tool_timeout("elab"))
-        except OSError as error:
+        return _inspect(
+            Path(scratch), slang_command({"input_filelist": str(parsed.path)}, top),
+            [str(source) for source in parsed.sources], top, clock,
+        )
+
+
+def simulation_interface(
+    workspace: dict[str, Any], top: str, clock: str | None, sources: list[str], overrides: list[str],
+) -> dict[str, Any]:
+    """Re-elaborate the actual simulation source set, including parameter overrides."""
+    command = slang_command(workspace, top, simulation=True)
+    if (int(config_text(workspace, "testbench_rounds", "1")) > 1
+            and config_text(workspace, "testbench_stimulus") == "auto"):
+        command.append("--ast-json-source-info")
+    for item in overrides:
+        command.extend(["-G", item])
+    with TemporaryDirectory(prefix="ecc-fe-stimulus-") as scratch:
+        return _inspect(Path(scratch), command, sources, top, clock, simulation=True)
+
+
+def _inspect(
+    scratch: Path, command: list[str], sources: list[str], top: str, clock: str | None,
+    *, simulation: bool = False,
+) -> dict[str, Any]:
+    ast = scratch / "design.json"
+    command = [*command, "--ast-json", str(ast), "--ast-json-detailed-types", *sources]
+    try:
+        result = run_tool(command, timeout=tool_timeout("elab"))
+    except OSError as error:
+        raise DiscoveryError(
+            "slang_unavailable", f"Cannot start Slang ({error}). Check ECOS_SLANG or use --kind rtl --top without --auto."
+        ) from error
+    if result.timed_out:
+        raise DiscoveryError("discovery_timeout", "Slang timed out during RTL discovery.")
+    if result.returncode:
+        raise DiscoveryError("discovery_failed", f"Slang could not elaborate the design: {result.output.strip()}")
+    try:
+        # Slang includes all nested instances. Bound the in-memory JSON decode.
+        if ast.stat().st_size > 128 * 1024 * 1024:
             raise DiscoveryError(
-                "slang_unavailable", f"Cannot start Slang ({error}). Check ECOS_SLANG or use --kind rtl --top without --auto."
-            ) from error
-        if result.timed_out:
-            raise DiscoveryError("discovery_timeout", "Slang timed out during RTL discovery.")
-        if result.returncode:
-            raise DiscoveryError("discovery_failed", f"Slang could not elaborate the design: {result.output.strip()}")
-        try:
-            # Slang includes all nested instances. Bound the in-memory JSON decode.
-            if ast.stat().st_size > 128 * 1024 * 1024:
-                raise DiscoveryError(
-                    "discovery_too_large", "Slang AST exceeds 128 MiB. Use --kind rtl --top without --auto."
-                )
-            return _interface(json.loads(ast.read_bytes()), top, clock)
-        except DiscoveryError:
-            raise
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
-            raise DiscoveryError("invalid_slang_ast", f"Cannot read Slang design JSON: {error}") from error
+                "discovery_too_large", "Slang AST exceeds 128 MiB. Use --kind rtl --top without --auto."
+            )
+        return _interface(json.loads(ast.read_bytes()), top, clock, simulation=simulation)
+    except DiscoveryError:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise DiscoveryError("invalid_slang_ast", f"Cannot read Slang design JSON: {error}") from error
 
 
 def _width(dtype: dict[str, Any]) -> int | None:
@@ -87,21 +108,139 @@ def _width(dtype: dict[str, Any]) -> int | None:
     return None
 
 
-def _edge_inputs(members: list[dict[str, Any]]) -> set[str]:
-    """Only direct, named edge controls in top-level procedures are evidence."""
-    edges = set()
-    for member in members:
-        if member["kind"] != "ProceduralBlock":
+def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str, set[str]]:
+    """Trace edge controls through scalar connections, aliases and inversions."""
+    # Slang can emit an instance body once and reference it by address elsewhere.
+    # Summarize each body by formal port name, then bind each instance separately.
+    bodies: dict[str, dict] = {}
+    summaries: dict[str, dict[str, set[str]]] = {}
+
+    def active(items: list[dict]):
+        for item in items:
+            if item.get("isUninstantiated"):
+                continue
+            if item["kind"] in ("GenerateBlock", "GenerateBlockArray", "InstanceArray"):
+                yield from active(item.get("members", []))
+            else:
+                yield item
+
+    def index(items: list[dict]) -> None:
+        for item in active(items):
+            if item["kind"] == "Instance" and isinstance(item["body"], dict):
+                body = item["body"]
+                bodies[str(body["addr"])] = body
+                index(body.get("members", []))
+
+    def collect(items: list[dict]) -> dict[str, set[str]]:
+        names = {
+            p["internalSymbol"]: p["name"] for p in items
+            if p["kind"] == "Port" and p["direction"] == "In" and p.get("internalSymbol")
+            and _width(p["type"]) == 1
+        }
+        # Net declarations are continuous connections. A variable initializer
+        # runs only once and must never be treated as a wire alias.
+        drivers: dict[str, dict] = {}
+        for member in active(items):
+            if member["kind"] == "Net" and "initializer" in member:
+                symbol = f"{member['addr']} {member['name']}"
+                source = member["initializer"]
+            elif member["kind"] == "ContinuousAssign":
+                assignment = member["assignment"]
+                if assignment["left"]["kind"] != "NamedValue":
+                    continue
+                symbol = assignment["left"]["symbol"]
+                source = assignment["right"]
+            else:
+                continue
+            drivers[symbol] = source if symbol not in drivers else {}
+
+        edges: dict[str, set[str]] = {}
+
+        def bind(expr: dict, polarities: set[str]) -> None:
+            seen = set()
+            origin = expr.get("symbol", "").partition(" ")[2] or expr.get("kind", "unconnected port")
+            while expr:
+                if expr.get("type") and _width(expr["type"]) != 1:
+                    break
+                if expr["kind"] == "UnaryOp" and expr["op"] in ("LogicalNot", "BitwiseNot"):
+                    polarities = {"posedge" if edge == "negedge" else "negedge" for edge in polarities}
+                    expr = expr["operand"]
+                    continue
+                if expr["kind"] != "NamedValue" or expr["symbol"] in seen:
+                    break
+                symbol = expr["symbol"]
+                seen.add(symbol)
+                if symbol in names and symbol not in drivers:
+                    edges.setdefault(names[symbol], set()).update(polarities)
+                    return
+                expr = drivers.get(symbol, {})
+            if simulation:
+                raise DiscoveryError(
+                    "unresolved_edge",
+                    f"Cannot trace clock or reset edge on {origin} to a single input. "
+                    "Supply a testbench for gated, generated or unresolved edges.", "clock",
+                )
+
+        for member in active(items):
+            if member["kind"] == "ProceduralBlock":
+                timing = member["body"].get("timing", {})
+                for event in timing.get("events", [timing]):
+                    if event.get("edge") in ("PosEdge", "NegEdge"):
+                        bind(event["expr"], {event["edge"].lower()})
+            elif member["kind"] == "Instance":
+                body = member["body"]
+                key = str(body["addr"]) if isinstance(body, dict) else body.partition(" ")[0]
+                if key not in summaries:
+                    summaries[key] = collect(bodies[key].get("members", []))
+                for connection in member.get("connections", []):
+                    child = summaries[key].get(connection["port"]["name"])
+                    if child:
+                        bind(connection.get("expr", {}), child)
+        return edges
+
+    index(members)
+    return collect(members)
+
+
+def _branch_targets(members: list[dict]) -> list[dict]:
+    """Hints for top-level if (input == constant), using symbol identity, not spelling."""
+    names = {
+        p["internalSymbol"]: p["name"] for p in members
+        if p["kind"] == "Port" and p["direction"] == "In" and p.get("internalSymbol")
+    }
+    pending = [p["body"] for p in members if p["kind"] == "ProceduralBlock"]
+    targets = []
+    while pending and len(targets) < 256:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
             continue
-        timing = member["body"].get("timing", {})
-        for event in timing.get("events", [timing]):
-            expr = event.get("expr", {})
-            if event.get("edge") in ("PosEdge", "NegEdge") and expr.get("kind") == "NamedValue":
-                edges.add(expr["symbol"].partition(" ")[2])
-    return edges
+        if not isinstance(node, dict):
+            continue
+        pending.extend(value for key, value in node.items() if key != "type" and isinstance(value, (dict, list)))
+        if node.get("kind") != "Conditional" or not node.get("source_file_start"):
+            continue
+        conditions = node.get("conditions", [])
+        if len(conditions) != 1:
+            continue
+        expr = conditions[0].get("expr", {})
+        if expr.get("kind") != "BinaryOp" or expr.get("op") != "Equality":
+            continue
+        lhs, rhs = expr["left"], expr["right"]
+        for port, constant in ((lhs, rhs), (rhs, lhs)):
+            name = names.get(port.get("symbol"))
+            literal = re.fullmatch(r"(?:\d+'s?d)?(\d{1,1234})", str(constant.get("constant")))
+            if name and port["kind"] == "NamedValue" and literal:
+                targets.append({
+                    "file": str(Path(node["source_file_start"]).resolve()),
+                    "line": str(node["source_line_start"]), "input": name, "value": int(literal[1]),
+                })
+    return targets
 
 
-def _interface(tree: dict[str, Any], top: str, clock: str | None) -> dict[str, Any]:
+def _interface(
+    tree: dict[str, Any], top: str, clock: str | None, *, simulation: bool = False
+) -> dict[str, Any]:
     roots = [m for m in tree["design"]["members"] if m["kind"] == "Instance"]
     if not roots:
         raise DiscoveryError("top_module_not_found", "No top-level instance. Check the sources and --top.", "top")
@@ -139,7 +278,7 @@ def _interface(tree: dict[str, Any], top: str, clock: str | None) -> dict[str, A
             "clock",
         )
     resets = [name for name in inputs if _RESET.search(name)]
-    edges = _edge_inputs(members)
+    edges = _edge_inputs(members, simulation=simulation)
     candidates = [
         name for name in inputs
         if name not in resets and (name in edges or _CLOCK.search(name))
@@ -167,4 +306,8 @@ def _interface(tree: dict[str, Any], top: str, clock: str | None) -> dict[str, A
         "clock_source": "explicit" if clock else "inferred" if selected else "undetected",
         "clock_candidates": candidates,
         "reset_candidates": resets,
+        **({
+            "edges": {name: sorted(values) for name, values in edges.items()},
+            "branch_targets": _branch_targets(members) if "source_file" in root else [],
+        } if simulation else {}),
     }

@@ -25,6 +25,7 @@ struct Args {
   const char *image = nullptr;
   const char *wave = nullptr;
   const char *coverage = nullptr;
+  const char *commit_trace = nullptr;
   const char *ref = SOC_DEFAULT_REF_SO;
   uint64_t max_cycles = 2000000;
   uint32_t diff_image_offset = 0;
@@ -47,6 +48,7 @@ void print_usage(const char *prog_name) {
             << "  --coverage <file>     Write coverage data (model built with coverage)\n"
             << "  --max-cycles <n>      Stop after n cycles (default 2000000)\n"
             << "  --diff                Enable difftest\n"
+            << "  --commit-trace <file> Save ordered RV32 commits as JSON lines (requires --diff)\n"
             << "  --ref <file>          Reference shared object (default built into sim)\n"
             << "  --diff-image-offset <n>  Offset copied to ref memory (hex accepted)\n"
             << "  --diff-reset-vector <n>  Ref reset/base PC (default 0x80000000)\n"
@@ -73,6 +75,7 @@ ParseResult parse_args(int argc, char **argv, Args *args) {
     kOptDiffResetVector,
     kOptTimeoutOk,
     kOptCoverage,
+    kOptCommitTrace,
   };
   static struct option long_options[] = {
       {"image", required_argument, nullptr, 'i'},
@@ -84,6 +87,7 @@ ParseResult parse_args(int argc, char **argv, Args *args) {
       {"diff-reset-vector", required_argument, nullptr, kOptDiffResetVector},
       {"timeout-ok", no_argument, nullptr, kOptTimeoutOk},
       {"coverage", required_argument, nullptr, kOptCoverage},
+      {"commit-trace", required_argument, nullptr, kOptCommitTrace},
       {"help", no_argument, nullptr, 'h'},
       {nullptr, 0, nullptr, 0},
   };
@@ -137,6 +141,9 @@ ParseResult parse_args(int argc, char **argv, Args *args) {
       case kOptCoverage:
         args->coverage = optarg;
         break;
+      case kOptCommitTrace:
+        args->commit_trace = optarg;
+        break;
       case 'h':
         print_usage(argv[0]);
         return ParseResult::kHelp;
@@ -144,6 +151,10 @@ ParseResult parse_args(int argc, char **argv, Args *args) {
         print_usage(argv[0]);
         return ParseResult::kError;
     }
+  }
+  if (args->commit_trace && !args->diff) {
+    std::cerr << "--commit-trace requires --diff\n";
+    return ParseResult::kError;
   }
   return ParseResult::kOk;
 }
@@ -188,6 +199,7 @@ int main(int argc, char **argv, char **) {
   const std::unique_ptr<Vecos_sim_top> top{new Vecos_sim_top{contextp.get(), ""}};
   if (args.diff) {
     difftest_configure(top.get(), args.ref, args.image, args.diff_image_offset, args.diff_reset_vector);
+    if (args.commit_trace) difftest_open_trace(args.commit_trace);
   }
 
   VerilatedVcdC *tfp = nullptr;

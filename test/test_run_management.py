@@ -393,6 +393,74 @@ def _rtl_results(run, outcomes, *, partial=False):
     return report
 
 
+def test_history_saves_failed_cases_without_confusing_partial_selection_with_deletion(project, capsys):
+    args = ("report", "history", "--project", str(project))
+    db = project / ".ecc-fe/history.sqlite3"
+    assert _call(capsys, *args)[1][0]["runs"] == 0
+    assert not db.exists()
+    for index, (name, outcomes) in enumerate((
+        ("base", {"a": False, "b": True}), ("next", {"a": False}), ("debug", {"b": False}),
+    ), 1):
+        run = _create_run(capsys, project, name)
+        _rtl_results(run, outcomes, partial=name == "debug")
+        _write_qor(run, "sim", score=0, fingerprint="same")
+        record = (*args, "--record", name, "--commit", str(index) * 40)
+        code, records = _call(capsys, *record)
+        assert code == 0 and records[0]["status"] == "recorded"
+        summary = _call(capsys, *record)[1][0]
+        assert summary["runs"] == index and summary["status"] == "duplicate"
+        assert _call(capsys, *record[:-1], "a" * 40)[0] == 1
+    assert _call(capsys, "runs", "delete", "--project", str(project), "base")[0] == 0
+    summary, base, changed, diagnostic = _call(capsys, *args)[1]
+    assert summary["advisory_only"] and summary["runs"] == 3
+    assert base["steps"]["sim"]["output_fingerprint"] is None
+    assert base["steps"]["sim"]["state"] == "incomplete"
+    assert changed["changes"]["removed"] == ["b"]
+    assert diagnostic["partial"] and "removed" not in diagnostic["changes"]
+    assert cli_main.run(list(args)) == 0
+    text = capsys.readouterr().out
+    assert "removed: b" in text and "(partial)" in text and "sim: incomplete" in text
+
+
+def test_history_rejects_invalid_selectors_and_unsafe_or_damaged_inputs(project, capsys, tmp_path):
+    args = ("report", "history", "--project", str(project))
+    run = _create_run(capsys, project, "one")
+    record = (*args, "--record", "one", "--commit", "e" * 40)
+    for options in (("--record", "one"), ("--commit", "a" * 40),
+                    ("--record", "../bad", "--commit", "b" * 40), ("--record", "one", "--commit", "abc")):
+        assert _call(capsys, *args, *options)[0] == 2
+    assert _call(capsys, *record)[0] == 1
+    report = _rtl_results(run, {"broken": False})
+    _write_qor(run, "sim", score=0, fingerprint="same")
+    cases = report / "cases.json"
+    cases.write_bytes(cases.read_bytes() + b" ")
+    code, records = _call(capsys, *record)
+    assert code == 1 and "changed" in records[0]["message"]
+    db = project / ".ecc-fe/history.sqlite3"
+    assert not db.exists()
+    other = tmp_path / "outside"
+    db.symlink_to(other)
+    assert "symlinks" in _call(capsys, *record)[1][0]["message"]
+    assert not other.exists()
+
+
+@pytest.mark.parametrize(("mode", "complete"), [("all", True), ("selected", False)])
+def test_history_does_not_treat_cpu_program_selection_as_a_suite_change(project, capsys, mode, complete):
+    run = _create_run(capsys, project, "core")
+    _set_states(run, sim=StateEnum.Incomplete)
+    _write_qor(run, "sim", score=0, fingerprint="cpu")
+    report = step_directory(run, "sim") / "report"
+    report.mkdir(parents=True, exist_ok=True)
+    (report / "cases.json").write_text(json.dumps({
+        "suite": "cpu_tests", "cases": [{"name": "add", "ok": False}],
+        "program_selection": {"mode": mode, "selected": ["add"]},
+    }))
+    code, records = _call(capsys, "report", "history", "--project", str(project),
+                          "--record", "core", "--commit", "a" * 64)
+    assert code == 0 and records[1]["complete_cases"] is complete
+    assert records[1]["partial"] is not complete
+
+
 def test_compare_rtl_detects_swapped_failures_and_excludes_diagnostics(project, capsys):
     base = _create_run(capsys, project, "base")
     candidate = _create_run(capsys, project, "candidate")

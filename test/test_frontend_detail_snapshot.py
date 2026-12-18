@@ -155,3 +155,22 @@ def test_write_frontend_step_detail_preserves_sim_program_artifacts(tmp_path: Pa
     assert "add.soc ELF" in artifact_labels
     assert "add.soc disassembly" in artifact_labels
     assert "add.soc source" in artifact_labels
+
+
+def test_rtl_detail_quotes_direct_workspace_replay(tmp_path, monkeypatch):
+    import shlex
+
+    from fecompiler.application.step_detail import _sim_step_detail
+
+    monkeypatch.delenv("ECC_FE_PROGRAM", raising=False)
+    directory = tmp_path / "design's workspace"
+    directory.mkdir()
+    case = {"name": "count[seed=19]", "seed": 19, "status": "timeout",
+            "failure": {"kind": "timeout"}, "log": "case.log", "compile_log": "compile.log"}
+    (directory / "cases.json").write_text(json.dumps({"suite": "testbench", "cases": [case]}))
+    detail, summary = _sim_step_detail({"directory": str(directory)}, {"report": {"dir": str(directory)}})
+    assert summary["suite_id"] == "testbench"
+    assert shlex.split(detail["sim"]["replay_cmd"]) == [
+        "ecc-fe", "run", "--workspace", str(directory), "--only", "sim", "--force",
+    ]
+    assert case.items() <= detail["cases"][0].items()

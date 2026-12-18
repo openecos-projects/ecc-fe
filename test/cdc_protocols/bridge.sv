@@ -71,14 +71,21 @@ module bridge #(parameter int FAULT = 0) (
     reg req, req_meta, req_sync, ack, ack_meta, ack_sync;
     reg [7:0] held;
     assign msg_ready = src_up && req == ack_sync;
-    wire capture = (FAULT == 2) ? req_sync : (req_sync != ack && FAULT != 5);
+    // Negative controls: a narrow qualifier can be missed by the slow clock.
+    // A separately pipelined high nibble can arrive one edge after the low one.
+    reg pulse, pulse_meta, pulse_sync;
+    reg [3:0] hi_meta, hi_sync, hi_late;
+    wire capture = (FAULT == 2) ? req_sync :
+                   (req_sync != ack && FAULT != 5 && (FAULT != 7 || pulse_sync));
     always @(posedge src_clk or negedge src_up) begin
         if (!src_up) begin
             req <= 0;
             ack_meta <= 0;
             ack_sync <= 0;
             held <= 0;
+            pulse <= 0;
         end else begin
+            pulse <= send && msg_ready;
             ack_meta <= ack;
             ack_sync <= ack_meta;
             if (send && msg_ready) req <= ~req;
@@ -92,12 +99,16 @@ module bridge #(parameter int FAULT = 0) (
             ack <= 0;
             msg_valid <= 0;
             msg_data <= 0;
+            {pulse_meta, pulse_sync} <= 0;
+            {hi_meta, hi_sync, hi_late} <= 0;
         end else begin
+            {pulse_meta, pulse_sync} <= {pulse, pulse_meta};
+            {hi_meta, hi_sync, hi_late} <= {held[7:4], hi_meta, hi_sync};
             req_meta <= req;
             req_sync <= req_meta;
             msg_valid <= capture;
             if (capture) begin
-                msg_data <= held;
+                msg_data <= FAULT == 8 ? {hi_late, held[3:0]} : held;
                 ack <= req_sync;
             end
         end

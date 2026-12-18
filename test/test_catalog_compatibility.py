@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
+from fecompiler.application import sim_config
 from fecompiler.catalog.registry import catalog_payload, validate_frontend_config
 from fecompiler.cli.workspace import (
     WorkspaceCliError,
@@ -15,6 +17,8 @@ from fecompiler.cli.workspace import (
 )
 from fecompiler.cpu.registry import get_cpu_wrapper
 from fecompiler.tools.common.sv_module import module_port_contract
+from fecompiler.tools.verilator.programs import _apply_cpu_program_build_env
+from fecompiler.tools.verilator.sim_settings import _sim_difftest_supported, _sim_run_args, sim_cpp_sources
 
 
 def _compatibility_by_pair() -> dict[tuple[str, str], dict]:
@@ -289,6 +293,120 @@ def test_shipped_ysyx_00000000_top_matches_structured_port_contract():
 
     assert result.ok is True
     assert result.normalized["cpu_supports_difftest"] is True
+    assert result.normalized["difftest_supported"] is True
+    assert result.normalized["soc_isa"] == ["rv32"]
+
+
+@pytest.mark.parametrize("cpu", ["picorv32", "ibex"])
+def test_optional_rvfi_monitor_on_ysyx_soc(cpu):
+    filelist = Path(__file__).resolve().parents[1] / f"fecompiler/adapters/{cpu}/filelist.rvfi.f"
+    result = validate_frontend_config({
+        "cpu_filelist": str(filelist), "cpu_top_module": f"ecos_{cpu}_cpu_wrapper",
+        "soc_harness_id": "ysyx-am-soc",
+    })
+    assert result.ok and result.normalized["difftest_supported"]
+    assert _sim_difftest_supported(result.normalized)
+    default = validate_frontend_config({"core_id": cpu})
+    assert default.ok and not default.normalized["difftest_supported"]
+
+
+def _install_adapter(root: Path, **overrides):
+    root.mkdir()
+    entry = {
+        "id": "new-rv", "name": "New RV", "isa": ["rv32i"],
+        "integration_level": "sim_ready", "status": "experimental",
+        "cpu_wrapper_top": "cpu_top", "cpu_wrapper_contract": "ecos-cpu-wrapper-v1",
+        "cpu_socket_contract": "ysyx-axi-cpu-socket-v1", "cpu_reset_vector": "0x20000000",
+        "cpu_filelist": "cpu.f", "sim_program_entry_offset": "0x40",
+        "supports_difftest": True, "supported_test_suites": ["smoke", "cpu-tests"],
+        **overrides,
+    }
+    (root / "catalog.json").write_text(json.dumps(entry))
+    (root / "cpu.f").write_text("+define+ECOS_DIFFTEST\ncpu.sv\n")
+    (root / "cpu.sv").write_text(
+        'module cpu_top; import "DPI-C" function int difftest_step(); endmodule\n'
+    )
+
+
+@pytest.mark.parametrize("core_id", ["new-rv", "picorv32"])
+def test_adapter_drives_both_sim_layers_and_rechecks_rtl(tmp_path, monkeypatch, core_id):
+    root = tmp_path / "adapter"
+    _install_adapter(root, id=core_id)
+    monkeypatch.setenv("ECOS_FE_RESOURCE_ROOTS", str(root))
+    result = validate_frontend_config({"core_id": core_id})
+    assert result.ok and result.normalized["difftest_supported"]
+    assert result.normalized["cpu_isa"] == ["rv32i"]
+    ws = dict(result.normalized, sim_soc_root=str(tmp_path),
+              sim_cpp_sources=["difftest_stub.cpp"], sim_run_args=["--diff", "--ref=model.so"])
+    assert sim_config._adapt_sim_cpp_sources_for_cpu(ws, ws["sim_cpp_sources"]) == ["difftest.cpp"]
+    assert sim_cpp_sources(ws) == ["difftest.cpp"]
+    assert "--diff" in sim_config._default_cpu_tests_run_args(ws)
+    assert _sim_run_args(ws) == ws["sim_run_args"]
+    assert _workspace_supported_test_suites({"frontend_core_id": core_id}) == ["smoke", "cpu-tests"]
+    env = {}
+    _apply_cpu_program_build_env(ws, env, [])
+    assert env == {"SOC_PROGRAM_ENTRY_OFFSET": "0x40"}
+    # The workspace still has the original true flag after the RTL changes.
+    (root / "cpu.sv").write_text("module cpu_top; endmodule\n")
+    assert not validate_frontend_config({"core_id": core_id}).normalized["difftest_supported"]
+    assert not sim_config._supports_difftest(ws)
+    assert _sim_run_args(ws) == []
+    assert sim_cpp_sources(ws) == ["difftest_stub.cpp"]
+
+
+def test_switching_resource_roots_reloads_the_same_adapter_id(tmp_path, monkeypatch):
+    for name, supported in (("first", True), ("second", False)):
+        root = tmp_path / name
+        _install_adapter(root, supports_difftest=supported)
+        monkeypatch.setenv("ECOS_FE_RESOURCE_ROOTS", str(root))
+        ws = {"cpu_wrapper_id": "new-rv", "cpu_supports_difftest": True}
+        assert _sim_difftest_supported(ws) is supported
+        assert sim_config._supports_difftest(ws) is supported
+
+
+@pytest.mark.parametrize("override,code", [
+    ({"isa": ["rv64im"]}, "isa_not_compatible"),
+    ({"cpu_socket_contract": "other"}, "socket_not_compatible"),
+    ({"cpu_reset_vector": "0x0"}, "reset_vector_not_compatible"),
+    ({"sim_program_entry_offset": "-1"}, "invalid_program_entry_offset"),
+])
+def test_invalid_adapter_cannot_claim_ysyx_difftest(tmp_path, monkeypatch, override, code):
+    root = tmp_path / "adapter"
+    _install_adapter(root, **override)
+    monkeypatch.setenv("ECOS_FE_RESOURCE_ROOTS", str(root))
+    result = validate_frontend_config({"core_id": "new-rv"})
+    assert not result.ok and code in {issue.code for issue in result.issues}
+    assert not result.normalized["difftest_supported"]
+    assert not _sim_difftest_supported(result.normalized)
+
+
+@pytest.mark.parametrize("update", [
+    {"cpu_wrapper_id": "unknown"}, {"cpu_wrapper_id": "ibex"},
+    {"soc_supports_difftest": "false"}, {"soc_wrapper_id": "unknown"},
+    {"cpu_supports_difftest": False}, {"frontend_design_kind": "generic_rtl"},
+])
+def test_workspace_flag_cannot_force_difftest_without_support(update):
+    ws = {
+        "frontend_core_id": "custom-filelist", "cpu_supports_difftest": True,
+        "sim_run_args": ["--diff", "--ref", "ref.so", "--diff-image-offset=0x100",
+                         "--diff-reset-vector", "0x80000000", "--max-cycles", "25"],
+        "sim_cpp_sources": ["main.cpp", "difftest.cpp"], **update,
+    }
+    assert not sim_config._supports_difftest(ws)
+    assert not _sim_difftest_supported(ws)
+    assert _sim_run_args(ws) == ["--max-cycles", "25"]
+    assert sim_cpp_sources(ws) == ["main.cpp", "difftest_stub.cpp"]
+
+
+def test_soc_runtime_cannot_reenable_disabled_comparison(monkeypatch):
+    ws = {"core_id": "custom-filelist", "cpu_supports_difftest": True, "soc_supports_difftest": False}
+    monkeypatch.setattr(sim_config, "soc_runtime_options", lambda _: {
+        "soc_supports_difftest": True, "sim_cpp_sources": ["difftest.cpp"],
+    })
+    ws["soc_harness_id"] = "ysyx-am-soc"
+    sim_config._apply_default_soc_runtime_options(ws)
+    assert ws["soc_supports_difftest"] is False
+    assert ws["sim_cpp_sources"] == ["difftest_stub.cpp"]
 
 
 def test_custom_filelist_difftest_define_requires_dpi_adapter(tmp_path):

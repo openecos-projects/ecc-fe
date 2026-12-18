@@ -194,7 +194,10 @@ def _map(workspace: dict, step: Any, probe: dict, work: Path, setting: str, prov
         (work / "mapping.ys").write_text(_script(probe, parameters, prove), encoding="utf-8")
         run = run_tool(
             [yosys, "-s", "mapping.ys"], cwd=work, log_path=log,
-            session_dir=Path(step.script["dir"]), env=_yosys_runtime_env(yosys),
+            session_dir=Path(step.script["dir"]),
+            # ABC can stall on long temporary paths. The mapping cwd is already
+            # private to this run and is removed together with the input snapshot.
+            env={**_yosys_runtime_env(yosys), "TMPDIR": "."},
             timeout=tool_timeout("mapping"),
         )
         if run.timed_out:

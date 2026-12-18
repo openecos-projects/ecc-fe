@@ -32,10 +32,12 @@ def included_files(
     while pending and len(found) < _MAX_FILES:
         current = pending.pop()
         try:
-            text = strip_sv_comments(current.read_text(encoding="utf-8", errors="ignore"))
+            text = current.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        for name in _INCLUDE.findall(text):
+        if "`include" not in text:
+            continue
+        for name in _INCLUDE.findall(strip_sv_comments(text)):
             target = _resolve(name.strip(), current.parent, directories)
             if target is not None and target not in seen:
                 seen.add(target)

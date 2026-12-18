@@ -88,6 +88,9 @@ def show_step(command_input: CommandInput, context: CommandContext) -> CommandRe
     checks = list(definition.doctor_checks)
     if definition.name == "sim" and profile.design_kind == GENERIC_RTL:
         checks.remove("riscv")
+        if parameters.get("testbench_stimulus") in ("auto", "fifo"):
+            programs = list(definition.executables_for(parameters))
+            checks = programs + [check for check in checks if check not in programs]
         if parameters.get("testbench_suite"):
             base = context.workspace_dir if context.workspace_mode else context.project_dir
             try:
@@ -137,7 +140,7 @@ def show_step(command_input: CommandInput, context: CommandContext) -> CommandRe
                 key for key in definition.config_fields if key not in _PARAMETER_NAMES
             ],
             "programs": programs,
-            "sources": [f"fecompiler/{path}" for path in definition.source_files],
+            "sources": [f"fecompiler/{path}" for path in definition.sources_for(parameters)],
         },
     }
     if included:
@@ -194,7 +197,8 @@ def _target(command_input: CommandInput, context: CommandContext) -> dict[str, s
 
 def _outside_reason(definition: StepDefinition, profile: FrontendFlowProfile) -> str:
     if definition.name == "sim" and profile.design_kind == GENERIC_RTL:
-        return "an RTL design is simulated when it names a testbench (testbench.top) or suite (testbench.suite)"
+        return ("an RTL design is simulated when it names a testbench (testbench.top) "
+                "or suite (testbench.suite), or requests generated inputs (testbench.stimulus)")
     return f"not part of the flow of a {profile.design_kind} design"
 
 

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 from pathlib import Path
 from typing import Any
 
+from fecompiler.catalog.capabilities import difftest_unavailable_reason
 from fecompiler.data.workspace import WorkspaceStep
 from fecompiler.tools.common.build_policy import clean_build_requested
 from fecompiler.tools.common.process import run_tool, tool_timeout
@@ -36,8 +39,8 @@ from fecompiler.tools.verilator.cases import (
     _case_terminal_output,
     _difftest_pass_counts,
     _effective_sim_cases,
+    _large_case_output,
     _sim_case_metrics,
-    _sim_output_ok,
     _sim_suite_name,
     _simulation_failure,
 )
@@ -51,12 +54,14 @@ from fecompiler.tools.verilator.lint import (  # noqa: F401
     build_lint_summary,
     parse_verilator_diagnostics,
 )
+from fecompiler.tools.verilator.memory import MemoryMap, memory_map
 from fecompiler.tools.verilator.parallel import (
     _map_in_order,
 )
 from fecompiler.tools.verilator.programs import (
     _prepare_sim_images,
     _sim_case_program,
+    program_plan,
 )
 from fecompiler.tools.verilator.regression import (
     _case_image_sha256,
@@ -66,6 +71,7 @@ from fecompiler.tools.verilator.regression import (
     _simulation_history,
     _simulation_regression,
 )
+from fecompiler.tools.verilator.riscv import reference_contract
 from fecompiler.tools.verilator.sim_settings import (
     _arg_present,
     _bool_workspace_value,
@@ -79,12 +85,14 @@ from fecompiler.tools.verilator.sim_settings import (
 from fecompiler.tools.verilator.subflow import (
     SimSubFlowEnum,
     init_sim_subflow,
+    passing_sim_report,
 )
-from fecompiler.utility.json import json_read, json_write
+from fecompiler.utility.atomic_write import atomic_write_json
+from fecompiler.utility.json import json_read
 
 
 def _run_sim_process(
-    cmd: list[str], *, log_path: Path, session_dir: Path
+    cmd: list[str], *, log_path: Path, session_dir: Path, raw_log: Path
 ) -> tuple[int, str]:
     result = run_tool(
         cmd,
@@ -92,6 +100,11 @@ def _run_sim_process(
         timeout=tool_timeout("sim_case"),
         session_dir=session_dir,
     )
+    if result.truncated:
+        # The caller replaces log_path with the case report. Keep the original
+        # alongside the historical run before building the compact report.
+        shutil.move(log_path, raw_log)
+        return result.returncode, _large_case_output(raw_log)
     return result.returncode, result.output
 
 
@@ -105,28 +118,38 @@ class VerilatorSimStep(BaseStep):
 
     def run(self, step: WorkspaceStep, workspace: dict[str, Any]) -> None:
         init_sim_subflow(step)
-        self._clear_previous_run_outputs(step)
+        try:
+            args = _sim_run_args(workspace)
+            reference = reference_contract(workspace, args)
+            sources, selection = program_plan(workspace)
+            memory = memory_map(tool_config(workspace), args, reference, built=bool(sources))
+        except (OSError, ValueError) as error:
+            self._preflight_failed(step, workspace, SimSubFlowEnum.compile, str(error))
+            self._write_report(step)
+            return
         compiled = self._run_compile(step, workspace)
-        self._run_simulate(step, workspace, compiled)
+        self._run_simulate(step, workspace, compiled, reference, sources, selection, memory)
         self._write_report(step)
 
+    @staticmethod
+    def _preflight_failed(step: WorkspaceStep, workspace: dict[str, Any], phase: SimSubFlowEnum,
+                          error: str) -> None:
+        message = f"CPU simulation preflight failed: {error}"
+        (Path(step.report["dir"]) / "log.txt").write_text(message + "\n", encoding="utf-8")
+        with (Path(step.log["dir"]) / "log.txt").open("a", encoding="utf-8") as stream:
+            stream.write(message + "\n")
+        atomic_write_json(Path(step.report["dir"]) / "cases.json", {
+            "schema_version": 1, "suite": _sim_suite_name(workspace),
+            "run_id": "", "cases": [], "preflight_error": error,
+        })
+        update_substep_ok(step, phase.value, False, info={"error": message})
+
     def check_result(self, step: WorkspaceStep) -> bool:
-        compile_state, compile_info = self._substep_status(step, SimSubFlowEnum.compile.value)
-        if compile_state == "Incomplete":
+        compile_state, _ = self._substep_status(step, SimSubFlowEnum.compile.value)
+        if compile_state != "Success":
             return False
-
-        cases_json = Path(step.report["dir"]) / "cases.json"
-        if cases_json.exists():
-            cases = self._load_case_reports(step)
-            if not cases:
-                return False
-            return all(self._case_report_ok(case) for case in cases)
-
-        sim_log = Path(step.report["dir"]) / "log.txt"
-        if not sim_log.exists():
-            return False
-        content = sim_log.read_text(encoding="utf-8")
-        return _sim_output_ok(0, content)
+        cases = passing_sim_report(step, "simulate").get("cases")
+        return isinstance(cases, list) and bool(cases) and all(self._case_report_ok(case) for case in cases)
 
     def _run_compile(self, step: WorkspaceStep,
                      workspace: dict[str, Any]) -> bool:
@@ -228,38 +251,14 @@ class VerilatorSimStep(BaseStep):
 
     @staticmethod
     def _case_report_ok(case: Any) -> bool:
-        if not isinstance(case, dict) or not case.get("ok", False):
+        if not isinstance(case, dict) or case.get("ok") is not True or case.get("returncode") != 0:
             return False
-        log_path = str(case.get("log", "")).strip()
-        return bool(log_path) and Path(log_path).exists()
-
-    @staticmethod
-    def _clear_previous_run_outputs(step: WorkspaceStep) -> None:
-        report_dir = Path(step.report["dir"])
-        for path in (
-            Path(step.log["dir"]) / "log.txt",
-            report_dir / "log.txt",
-            report_dir / "cases.json",
-            report_dir / "build_programs.log.txt",
-            Path(step.report["step"]),
-        ):
-            try:
-                if path.exists():
-                    path.unlink()
-            except OSError:
-                pass
-
-    @staticmethod
-    def _load_case_reports(step: WorkspaceStep) -> list[Any]:
-        cases_json = Path(step.report["dir"]) / "cases.json"
-        if not cases_json.exists():
-            return []
-        data = json_read(str(cases_json))
-        cases = data.get("cases", []) if isinstance(data, dict) else []
-        return cases if isinstance(cases, list) else []
+        log_path = case.get("log")
+        return isinstance(log_path, str) and Path(log_path).is_file()
 
     def _run_simulate(self, step: WorkspaceStep, workspace: dict[str, Any],
-                      compiled: bool) -> None:
+                      compiled: bool, reference: dict[str, Any], sources: list[Path],
+                      selection: dict[str, Any], memory: MemoryMap | None) -> None:
         sim_bin = Path(step.output["dir"]) / f"{workspace['design']}_sim"
         sim_log = Path(step.report["dir"]) / "log.txt"
         build_log = Path(step.report["dir"]) / "build_programs.log.txt"
@@ -278,7 +277,7 @@ class VerilatorSimStep(BaseStep):
                 + "simulation binary was not compiled; see compile sub-step\n",
                 encoding="utf-8",
             )
-            json_write(
+            atomic_write_json(
                 str(cases_json),
                 {"schema_version": 1, "suite": suite, "run_id": "", "cases": []},
             )
@@ -292,6 +291,7 @@ class VerilatorSimStep(BaseStep):
 
         images, build_ok = _prepare_sim_images(
             workspace,
+            sources=sources,
             build_log_path=build_log,
             case_output_root=output_cases_root,
         )
@@ -300,7 +300,7 @@ class VerilatorSimStep(BaseStep):
                 "build test programs failed; see build_programs.log.txt\n",
                 encoding="utf-8",
             )
-            json_write(
+            atomic_write_json(
                 str(cases_json),
                 {"schema_version": 1, "suite": suite, "run_id": "", "cases": []},
             )
@@ -313,7 +313,18 @@ class VerilatorSimStep(BaseStep):
             return
 
         run_args = _sim_run_args(workspace)
+        disabled_reason = difftest_unavailable_reason(workspace) or "Difftest was not requested"
         cases = _effective_sim_cases(images, run_args)
+        # Validate the whole selection before starting even the first parallel case.
+        for case in cases:
+            case["program"] = _sim_case_program(workspace, case["image"], sources)
+            if memory:
+                try:
+                    case["memory"] = memory.check(case["program"], built=bool(sources))
+                except (OSError, ValueError) as error:
+                    self._preflight_failed(step, workspace, SimSubFlowEnum.simulate,
+                                           f"{case['name']}: {error}")
+                    return
         runs_root.mkdir(parents=True, exist_ok=True)
         case_root.mkdir(parents=True, exist_ok=True)
         run_id = _run_tag()
@@ -328,6 +339,7 @@ class VerilatorSimStep(BaseStep):
 
         settings = tool_config(workspace)
         dump_waveform = _bool_workspace_value(settings.get("sim_dump_waveform"), True)
+        trace_commits = _bool_workspace_value(settings.get("sim_commit_trace"), False)
         collect_coverage = _coverage_requested(workspace)
         # The model only counts; the harness has to write the counts out.
         coverage_unavailable = ""
@@ -355,17 +367,29 @@ class VerilatorSimStep(BaseStep):
                 coverage_data.unlink(missing_ok=True)
                 run_args = [*run_args, "--coverage", str(coverage_data)]
 
-            if image and not Path(image).exists():
+            trace = logs["run_log"].with_name("commits.jsonl")
+            raw_log = logs["run_log"].with_name("raw.log")
+            if trace_commits and _arg_present(run_args, "--diff"):
+                run_args = [*run_args, "--commit-trace", str(trace)]
+
+            if trace_commits and not _arg_present(run_args, "--diff"):
+                output = f"sim.commit_trace requires difftest: {disabled_reason}\n"
+                rc = 1
+            elif image and not Path(image).exists():
                 output = f"image not found: {image}\n"
                 rc = 1
             else:
                 rc, output = _run_sim_process(
                     [str(sim_bin), *run_args],
                     log_path=logs["output_log"],
+                    raw_log=raw_log,
                     # Side by side, each case needs a session of its own.
                     session_dir=logs["output_dir"] if case_jobs > 1 else Path(step.log["dir"]),
                 )
 
+            if trace_commits and rc == 0 and (not trace.is_file() or not trace.stat().st_size):
+                output += "\nMissing commit trace from the SoC driver\n"
+                rc = 1
             case_ok, validation = _case_output_ok(case_name, image, rc, output)
             if (
                 case_ok
@@ -374,6 +398,17 @@ class VerilatorSimStep(BaseStep):
             ):
                 case_ok = False
             metrics = _sim_case_metrics(run_args, rc, output, case_ok)
+            if "memory" in case:
+                metrics["memory"] = case["memory"]
+            if reference and case_ok and not metrics["difftest"].get("register_round_trip"):
+                output += "\nFAILED: missing reference ABI check, update the SoC driver\n"
+                case_ok = False
+                metrics["difftest"]["status"] = "incomplete"
+                metrics["termination"] = "difftest_incomplete"
+            if trace_commits and trace.is_file():
+                metrics["difftest"]["trace"] = str(trace)
+            if metrics["difftest"]["status"] == "disabled":
+                metrics["difftest"]["reason"] = disabled_reason
             if _is_coremark_case(case_name, image):
                 metrics.update(_coremark_metrics(workspace, output, case_ok))
             terminal_output = _case_terminal_output(
@@ -387,6 +422,8 @@ class VerilatorSimStep(BaseStep):
                 wave=wave,
                 output=output,
             )
+            if raw_log.is_file():
+                terminal_output += f"Full simulator output: {raw_log}\n"
             for log_path in (logs["latest_log"], logs["run_log"], logs["output_log"]):
                 log_path.write_text(terminal_output, encoding="utf-8")
 
@@ -395,7 +432,7 @@ class VerilatorSimStep(BaseStep):
                 "suite": suite,
                 "image": image,
                 "image_sha256": _case_image_sha256(image),
-                "program": _sim_case_program(workspace, image),
+                "program": case["program"],
                 "returncode": rc,
                 "ok": case_ok,
                 "log": str(logs["output_log"]),
@@ -448,6 +485,10 @@ class VerilatorSimStep(BaseStep):
             "cases": cases_report,
             "regression": regression,
         }
+        if reference:
+            cases_payload["reference"] = reference
+        if selection:
+            cases_payload["program_selection"] = selection
         report_dir = Path(step.report["dir"])
         if collect_coverage:
             ownership = rtl_ownership_map(workspace)
@@ -473,10 +514,10 @@ class VerilatorSimStep(BaseStep):
             sim_log.write_text(summary_text, encoding="utf-8")
         else:
             (report_dir / coverage.REPORT_NAME).unlink(missing_ok=True)
-        json_write(str(cases_json), cases_payload)
-        json_write(str(run_root / "cases.json"), cases_payload)
+        atomic_write_json(str(cases_json), cases_payload)
+        atomic_write_json(str(run_root / "cases.json"), cases_payload)
         _prune_run_history(runs_root, _setting_int(workspace, "sim_history_limit", 20, minimum=1))
-        json_write(str(history_json), _simulation_history(runs_root, run_id))
+        atomic_write_json(str(history_json), _simulation_history(runs_root, run_id))
         update_substep_ok(
             step,
             SimSubFlowEnum.simulate.value,
@@ -492,32 +533,19 @@ class VerilatorSimStep(BaseStep):
         )
 
     def _write_report(self, step: WorkspaceStep) -> None:
-        sim_log   = Path(step.report["dir"]) / "log.txt"
         cases_json = Path(step.report["dir"]) / "cases.json"
         compile_state, compile_info = self._substep_status(step, SimSubFlowEnum.compile.value)
-        cases_payload = json_read(str(cases_json)) if cases_json.exists() else {}
-        if compile_state != "Success":
-            sim_ok = False
-            failed_cases = []
-            total_cases = 0
-        elif isinstance(cases_payload, dict) and cases_payload.get("cases") is not None:
-            cases = cases_payload.get("cases", [])
-            failed_cases = [
-                str(c.get("name", ""))
-                for c in cases
-                if isinstance(c, dict) and not bool(c.get("ok", False))
-            ]
-            total_cases = len(cases) if isinstance(cases, list) else 0
-            sim_ok = total_cases > 0 and len(failed_cases) == 0
-        elif not sim_log.exists():
-            sim_ok = False
-            failed_cases = []
-            total_cases = 0
-        else:
-            content = sim_log.read_text()
-            sim_ok = _sim_output_ok(0, content)
-            failed_cases = []
-            total_cases = 0
+        data = cases_json.read_bytes()
+        cases_payload = json.loads(data)
+        cases = cases_payload.get("cases") if isinstance(cases_payload, dict) else None
+        if not isinstance(cases, list):
+            cases = []
+        failed_cases = [
+            str(case.get("name", "")) if isinstance(case, dict) else ""
+            for case in cases if not self._case_report_ok(case)
+        ]
+        total_cases = len(cases)
+        sim_ok = compile_state == "Success" and total_cases > 0 and not failed_cases
 
         if compile_info.get("skipped"):
             compile_status = "skipped"
@@ -529,6 +557,7 @@ class VerilatorSimStep(BaseStep):
         payload: dict[str, Any] = {
             "compile":  compile_status,
             "simulate": "pass" if sim_ok else "fail",
+            "cases_sha256": hashlib.sha256(data).hexdigest(),
         }
         if isinstance(cases_payload, dict) and cases_payload.get("suite"):
             payload["suite"] = str(cases_payload.get("suite"))
@@ -539,7 +568,7 @@ class VerilatorSimStep(BaseStep):
         if total_cases > 0:
             payload["cases"] = total_cases
             payload["failed_cases"] = failed_cases
-        json_write(step.report["step"], payload)
+        atomic_write_json(step.report["step"], payload)
         update_substep_ok(step, SimSubFlowEnum.report.value, True)
 
     @staticmethod

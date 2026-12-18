@@ -1,0 +1,23 @@
+[tasks]
+bounded
+reach
+fault
+
+[options]
+mode bmc
+reach: mode cover
+fault: expect fail
+depth 16
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+fault: verilog_defines -DPICORV32_TESTBUG_004
+read -formal -sv -DRISCV_FORMAL -DRISCV_FORMAL_XLEN=32 -DRISCV_FORMAL_ILEN=32 -DRISCV_FORMAL_ALIGNED_MEM -DMODEL=rvfi_insn_NAME picorv32.v insn_NAME.v instruction.sv
+prep -top instruction
+
+[files]
+picorv32.v
+insn_NAME.v
+instruction.sv

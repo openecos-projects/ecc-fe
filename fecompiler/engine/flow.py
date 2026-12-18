@@ -12,6 +12,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 from fecompiler.allflow.profile import flow_steps
+from fecompiler.tools.common.process import stop_step_sessions
 from fecompiler.tools.common.tool_config import tool_config
 from fecompiler.allflow.steps import step_directory_name
 from fecompiler.analysis import (
@@ -117,17 +118,23 @@ class EngineFlow:
         for step in self.flow.get("steps", []):
             if step.get("state") != StateEnum.Ongoing.value:
                 continue
-            step["state"] = StateEnum.Incomplete.value
-            step["runtime"] = step.get("runtime") or ""
-            step["peak memory (mb)"] = step.get("peak memory (mb)", 0)
-            info = step.get("info")
-            if isinstance(info, dict):
-                info.pop("runtime_operation", None)
-            clear_step_qor(self._step_directory(step))
+            self.recover_interrupted_step(step)
             changed = True
         if changed:
             self.save()
         return changed
+
+    def recover_interrupted_step(self, step: dict[str, Any]) -> None:
+        """Recover one stale step after the caller has excluded live owners."""
+        directory = self._step_directory(step)
+        stop_step_sessions(directory)
+        step["state"] = StateEnum.Incomplete.value
+        step["runtime"] = step.get("runtime") or ""
+        step.setdefault("peak memory (mb)", 0)
+        info = step.get("info")
+        if isinstance(info, dict):
+            info.pop("runtime_operation", None)
+        clear_step_qor(directory)
 
     def get_step(self, name: str, tool: str) -> dict[str, Any] | None:
         for step in self.flow.get("steps", []):
@@ -174,6 +181,7 @@ class EngineFlow:
         if not isinstance(info, dict):
             info = {}
             flow_step["info"] = info
+        info.pop("io_error", None)
         if marker:
             info["runtime_operation"] = {
                 **marker,
@@ -291,6 +299,8 @@ class EngineFlow:
             return StateEnum.Incomplete
         except Exception as error:
             runtime = _format_runtime(time.time() - start)
+            if isinstance(error, OSError):
+                flow_step["info"]["io_error"] = str(error)
             logger.exception("step %r failed unexpectedly", step_name)
             _append_step_log(ws_step, f"[ERROR] {type(error).__name__}: {error}")
             if step_qor_source_revision(ws_step) == initial_qor_source_revision:
@@ -433,7 +443,7 @@ def stale_steps(
     """Find the steps whose recorded result no longer matches the workspace.
 
     Returns ``(step, reason, stale_from)`` in flow order: the first successful
-    step whose inputs, configuration, or tools changed, then every step after
+    step whose inputs, configuration, tools, or outputs changed, then every step after
     it. Nothing is modified, so inspection commands can call this too.
     """
     found: list[tuple[dict[str, Any], str, str]] = []
@@ -470,6 +480,11 @@ def stale_steps(
         if "coverage_sources" in provenance and provenance["coverage_sources"] != expected.get("coverage_sources"):
             stale_from = name
             found.append((step, "RTL or header version differs from simulation", stale_from))
+            continue
+        built = builder.build_step(workspace=workspace, step_name=name, tool=step["tool"])
+        if provenance.get("output_fingerprint") != step_output_fingerprint(built):
+            stale_from = name
+            found.append((step, "step outputs changed or lack hashes", stale_from))
             continue
         upstream = provenance
     return found

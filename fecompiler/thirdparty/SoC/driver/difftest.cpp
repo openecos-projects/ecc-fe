@@ -1,7 +1,7 @@
 #include "driver/difftest.h"
 
 #include <dlfcn.h>
-#include <svdpi.h>
+#include "Vecos_sim_top__Dpi.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -9,6 +9,8 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <string>
 #include <vector>
 
 namespace {
@@ -39,6 +41,7 @@ struct CoreContext {
   uint32_t csr[kCsrNum];
   uint32_t pc;
 };
+static_assert(sizeof(CoreContext) == 196 && offsetof(CoreContext, pc) == 192);
 
 using RefMemcpy = void (*)(unsigned int addr, void *buf, size_t n, bool direction);
 using RefRegcpy = void (*)(void *dut, bool direction);
@@ -54,7 +57,6 @@ RefExec g_ref_exec = nullptr;
 uint32_t g_reset_vector = kDefaultResetVector;
 bool g_enabled = false;
 bool g_started = false;
-bool g_waiting_printed = false;
 bool g_seen_commit = false;
 uint64_t g_commit_count = 0;
 uint64_t g_compare_count = 0;
@@ -74,7 +76,11 @@ std::vector<uint8_t> g_ref_image;
 }
 
 template <typename T>
-const T *array_ptr(svOpenArrayHandle handle) {
+const T *array_ptr(svOpenArrayHandle handle, int slots) {
+  if (!handle || slots <= 0 || svDimensions(handle) != 1 || svSize(handle, 1) < slots ||
+      svSizeOfArray(handle) != sizeof(T) * static_cast<size_t>(svSize(handle, 1))) {
+    return nullptr;
+  }
   return static_cast<const T *>(svGetArrayPtr(handle));
 }
 
@@ -191,28 +197,6 @@ void dump_regs() {
   }
 }
 
-void dump_slots(int n,
-                const uint32_t *pc,
-                const uint32_t *npc,
-                const uint32_t *inst,
-                const uint16_t *commit,
-                const uint16_t *irq_en) {
-  for (int i = 0; i < n; ++i) {
-    std::fprintf(stderr,
-                 "[DIFFTEST] slot[%d]: commit=%u irq_en=%u pc=0x%08x npc=0x%08x inst=0x%08x\n",
-                 i,
-                 static_cast<unsigned>(commit[i]),
-                 static_cast<unsigned>(irq_en[i]),
-                 pc[i],
-                 npc[i],
-                 inst[i]);
-  }
-}
-
-bool is_boot_or_mrom_pc(uint32_t pc) {
-  return pc < g_reset_vector;
-}
-
 bool should_skip_csr(uint16_t csr) {
   return csr == kCsrMstatus || csr == kCsrMtvec || csr == kCsrMepc || csr == kCsrMcause ||
          csr == kCsrMtval || csr == kCsrMarchid || csr == kCsrMimpid;
@@ -236,12 +220,110 @@ bool should_skip_mmio_store(uint32_t instruction) {
   return addr == kSocUartData || addr == kNemuSerialData;
 }
 
-void record_commit(uint32_t pc, uint32_t npc, uint32_t inst) {
+// Both DPI interfaces produce one ordered event per retired RV32 instruction.
+struct Commit {
+  uint32_t pc, npc, insn, rd, data;
+  bool skip = false, irq = false, csr_write = false;
+  uint16_t csr = 0;
+  uint32_t csr_data = 0;
+  bool rvfi = false, trap = false, halt = false;
+  uint32_t address = 0, rmask = 0, wmask = 0, load = 0, store = 0;
+};
+
+std::map<std::string, uint64_t> g_skipped;
+std::ofstream g_trace;
+
+void trace_commit(const Commit &c, const char *result) {
+  if (!g_trace.is_open()) return;
+  g_trace << R"({"seq":)" << g_commit_count - 1 << R"(,"pc":)" << c.pc
+          << R"(,"next_pc":)" << c.npc << R"(,"insn":)" << c.insn
+          << R"(,"rd":)" << c.rd << R"(,"data":)" << (c.rd ? c.data : 0)
+          << R"(,"result":")" << result << '"';
+  if (c.rvfi) {
+    g_trace << R"(,"trap":)" << c.trap << R"(,"intr":)" << c.irq << R"(,"halt":)" << c.halt
+            << R"(,"memory":{"address":)" << c.address << R"(,"reads":)" << c.rmask
+            << R"(,"writes":)" << c.wmask << R"(,"load":)" << c.load
+            << R"(,"store":)" << c.store << '}';
+  } else {
+    g_trace << R"(,"irq_en":)" << c.irq;
+    if (c.csr_write) g_trace << R"(,"csr":)" << c.csr << R"(,"csr_data":)" << c.csr_data;
+  }
+  g_trace << "}\n";
+  if (!g_trace) fatal("failed to write commit trace");
+}
+
+int mismatch(const Commit &c, const char *field, uint64_t expected, uint64_t actual) {
+  std::fprintf(stderr,
+      "[DIFFTEST] %s mismatch at pc=0x%08x seq=%llu insn=0x%08x rd=%u expected=0x%08llx actual=0x%08llx\n",
+      field, c.pc, static_cast<unsigned long long>(g_commit_count - 1), c.insn, c.rd,
+      static_cast<unsigned long long>(expected), static_cast<unsigned long long>(actual));
+  trace_commit(c, "mismatch");
+  if (g_trace.is_open()) g_trace.flush();
+  dump_regs();
+  return 1;
+}
+
+const char *skip_reason(const Commit &c) {
+  if (!g_started && c.pc < g_reset_vector) return "boot";
+  if (c.skip) return "adapter";
+  if (c.irq) return "interrupt";
+  if (should_skip_inst(c.insn)) return "system";
+  if (c.csr_write && should_skip_csr(c.csr)) return "csr";
+  if (should_skip_mmio_store(c.insn)) return "uart";
+  return nullptr;
+}
+
+int compare_commit(const Commit &c, uint64_t order) {
   g_seen_commit = true;
   ++g_commit_count;
-  g_last_pc = pc;
-  g_last_npc = npc;
-  g_last_inst = inst;
+  g_last_pc = c.pc;
+  g_last_npc = c.npc;
+  g_last_inst = c.insn;
+  if (order != g_commit_count - 1) return mismatch(c, "order", g_commit_count - 1, order);
+  if (c.rd >= kGprNum) return mismatch(c, "rd_limit", kGprNum - 1, c.rd);
+  if (c.trap || c.halt) return mismatch(c, "unexpected_trap_or_halt", 0, 1);
+
+  // Snapshot boot state BEFORE the first program instruction. Never use its
+  // writeback to seed the reference, even if several slots retire together.
+  if (!g_started && c.pc >= g_reset_vector) {
+    g_started = true;
+    g_dut.pc = g_reset_vector;
+    g_ref_regcpy(&g_dut, kDiffTestToRef);
+    g_ref_regcpy(&g_ref, kDiffTestToDut);
+    std::fprintf(stderr, "[soc-sim][difftest] compare starts at pc=0x%08x source=%s\n",
+                 c.pc, c.rvfi ? "rvfi" : "difftest_step");
+  }
+  if (g_started && !c.irq && c.pc != g_ref.pc) return mismatch(c, "pc", g_ref.pc, c.pc);
+  const char *reason = skip_reason(c);
+  apply_commit_state(c.rd, c.rd != 0, c.data, c.csr_write, c.csr, c.csr_data);
+  g_dut.pc = c.npc;
+  if (reason) {
+    ++g_skipped[reason];
+    trace_commit(c, reason);
+    if (g_started) {
+      g_ref_regcpy(&g_dut, kDiffTestToRef);
+      g_ref_regcpy(&g_ref, kDiffTestToDut);
+    }
+    return 0;
+  }
+
+  try {
+    g_ref_exec(1);
+    g_ref_regcpy(&g_ref, kDiffTestToDut);
+  } catch (...) {
+    std::fprintf(stderr, "[DIFFTEST] reference threw at pc=0x%08x inst=0x%08x\n", c.pc, c.insn);
+    return 1;
+  }
+  if (c.npc != g_ref.pc) return mismatch(c, "next_pc", g_ref.pc, c.npc);
+  for (int i = 0; i < kGprNum; ++i) {
+    if (g_dut.gpr[i] != g_ref.gpr[i]) {
+      const std::string field = "x" + std::to_string(i);
+      return mismatch(c, field.c_str(), g_ref.gpr[i], g_dut.gpr[i]);
+    }
+  }
+  ++g_compare_count;
+  trace_commit(c, "compared");
+  return 0;
 }
 
 }  // namespace
@@ -285,13 +367,27 @@ void difftest_configure(const Vecos_sim_top *top,
 
   std::fprintf(stderr, "[soc-sim][difftest] ref: %s\n", ref_so_file);
   ref_init(80);
+  // Check the register transfer before executing any payload instructions.
+  // Restore the reset state below so the probe never seeds the comparison.
+  CoreContext probe = g_ref;
+  probe.pc += 4;
+  for (int i = 1; i < kGprNum; ++i) probe.gpr[i] = 0x12340000u + i;
+  CoreContext observed{};
+  g_ref_regcpy(&probe, kDiffTestToRef);
+  g_ref_regcpy(&observed, kDiffTestToDut);
+  if (observed.pc != g_reset_vector + 4 || observed.gpr[0] != 0 ||
+      observed.csr[3] != g_ref.csr[3]) fatal("reference ABI mismatch: pc, x0 or mstatus");
+  for (int i = 1; i < kGprNum; ++i) {
+    if (observed.gpr[i] != 0x12340000u + i) fatal("reference ABI mismatch: GPR round trip");
+  }
+  std::fprintf(stderr, "[soc-sim][difftest] register round trip passed\n");
   if (!g_ref_image.empty()) {
     g_ref_memcpy(g_reset_vector, g_ref_image.data(), g_ref_image.size(), kDiffTestToRef);
   }
   g_ref_regcpy(&g_ref, kDiffTestToRef);
   g_enabled = true;
   g_started = false;
-  g_waiting_printed = false;
+  g_skipped.clear();
   g_seen_commit = false;
   g_commit_count = 0;
   g_compare_count = 0;
@@ -299,6 +395,11 @@ void difftest_configure(const Vecos_sim_top *top,
   g_last_npc = 0;
   g_last_inst = 0;
   std::fprintf(stderr, "[soc-sim][difftest] enabled\n");
+}
+
+void difftest_open_trace(const char *path) {
+  g_trace.open(path);
+  if (!g_trace) fatal2("cannot open commit trace: ", path);
 }
 
 bool difftest_enabled() {
@@ -312,6 +413,17 @@ bool difftest_check_complete() {
     difftest_dump_progress();
     return false;
   }
+  if (g_trace.is_open()) {
+    g_trace.close();
+    if (!g_trace) fatal("failed to close commit trace");
+  }
+  uint64_t accounted = g_compare_count;
+  for (const auto &entry : g_skipped) {
+    accounted += entry.second;
+    std::fprintf(stderr, "[soc-sim][difftest] skipped: reason=%s count=%llu\n",
+                 entry.first.c_str(), static_cast<unsigned long long>(entry.second));
+  }
+  if (accounted != g_commit_count) fatal("inconsistent retirement counts");
   std::fprintf(stderr,
                "[soc-sim][difftest] passed: commits=%llu compared=%llu\n",
                static_cast<unsigned long long>(g_commit_count),
@@ -353,130 +465,49 @@ extern "C" int difftest_step(int n,
     return 0;
   }
 
-  const uint32_t *pc = array_ptr<uint32_t>(pc_h);
-  const uint32_t *npc = array_ptr<uint32_t>(npc_h);
-  const uint32_t *inst = array_ptr<uint32_t>(inst_h);
-  const uint16_t *rdidx = array_ptr<uint16_t>(rdidx_h);
-  const uint16_t *wen = array_ptr<uint16_t>(wen_h);
-  const uint32_t *wdata = array_ptr<uint32_t>(wdata_h);
-  const uint16_t *commit = array_ptr<uint16_t>(commit_h);
-  const uint16_t *skip = array_ptr<uint16_t>(skip_h);
-  const uint16_t *csr_wen = array_ptr<uint16_t>(csr_wen_h);
-  const uint32_t *csr_wdata = array_ptr<uint32_t>(csr_wdata_h);
-  const uint16_t *csr_waddr = array_ptr<uint16_t>(csr_waddr_h);
-  const uint16_t *irq_en = array_ptr<uint16_t>(irq_en_h);
+  const uint32_t *pc = array_ptr<uint32_t>(pc_h, n);
+  const uint32_t *npc = array_ptr<uint32_t>(npc_h, n);
+  const uint32_t *inst = array_ptr<uint32_t>(inst_h, n);
+  const uint16_t *rdidx = array_ptr<uint16_t>(rdidx_h, n);
+  const uint16_t *wen = array_ptr<uint16_t>(wen_h, n);
+  const uint32_t *wdata = array_ptr<uint32_t>(wdata_h, n);
+  const uint16_t *commit = array_ptr<uint16_t>(commit_h, n);
+  const uint16_t *skip = array_ptr<uint16_t>(skip_h, n);
+  const uint16_t *csr_wen = array_ptr<uint16_t>(csr_wen_h, n);
+  const uint32_t *csr_wdata = array_ptr<uint32_t>(csr_wdata_h, n);
+  const uint16_t *csr_waddr = array_ptr<uint16_t>(csr_waddr_h, n);
+  const uint16_t *irq_en = array_ptr<uint16_t>(irq_en_h, n);
 
   if (pc == nullptr || npc == nullptr || inst == nullptr || rdidx == nullptr || wen == nullptr ||
       wdata == nullptr || commit == nullptr || skip == nullptr || csr_wen == nullptr ||
       csr_wdata == nullptr || csr_waddr == nullptr || irq_en == nullptr) {
-    std::fprintf(stderr, "[soc-sim][difftest] null DPI open array\n");
+    std::fprintf(stderr, "[soc-sim][difftest] invalid DPI array layout or slot count (%d)\n", n);
     return 1;
   }
 
-  bool saw_commit = false;
   for (int i = 0; i < n; ++i) {
-    if (commit[i] == 0) {
-      continue;
-    }
-    saw_commit = true;
-    record_commit(pc[i], npc[i], inst[i]);
-    apply_commit_state(rdidx[i], wen[i], wdata[i], csr_wen[i], csr_waddr[i], csr_wdata[i]);
-
-    if (is_boot_or_mrom_pc(pc[i])) {
-      if (!g_waiting_printed) {
-        std::fprintf(stderr,
-                     "[soc-sim][difftest] skipping low boot PC 0x%08x; compare starts at >= 0x%08x\n",
-                     pc[i],
-                     g_reset_vector);
-        g_waiting_printed = true;
-      }
-      continue;
-    }
-
-    if (!g_started) {
-      g_started = true;
-      std::fprintf(stderr, "[soc-sim][difftest] compare starts at pc=0x%08x\n", pc[i]);
-      uint32_t last_npc = npc[i];
-      for (int j = i + 1; j < n; ++j) {
-        if (commit[j] != 0 && !is_boot_or_mrom_pc(pc[j])) {
-          apply_commit_state(rdidx[j], wen[j], wdata[j], csr_wen[j], csr_waddr[j], csr_wdata[j]);
-          last_npc = npc[j];
-        }
-      }
-      g_dut.pc = last_npc;
-      g_ref_regcpy(&g_dut, kDiffTestToRef);
-      g_ref_regcpy(&g_ref, kDiffTestToDut);
-      return 0;
-    }
-
-    if (skip[i] != 0 || should_skip_inst(inst[i]) ||
-        (csr_wen[i] != 0 && should_skip_csr(csr_waddr[i])) ||
-        should_skip_mmio_store(inst[i]) || irq_en[i] != 0) {
-      uint32_t last_npc = npc[i];
-      for (int j = i + 1; j < n; ++j) {
-        if (commit[j] != 0 && !is_boot_or_mrom_pc(pc[j])) {
-          apply_commit_state(rdidx[j], wen[j], wdata[j], csr_wen[j], csr_waddr[j], csr_wdata[j]);
-          last_npc = npc[j];
-        }
-      }
-      g_dut.pc = last_npc;
-      g_ref_regcpy(&g_dut, kDiffTestToRef);
-      g_ref_regcpy(&g_ref, kDiffTestToDut);
-      break;
-    }
-
-    try {
-      g_ref_exec(1);
-      g_ref_regcpy(&g_ref, kDiffTestToDut);
-      ++g_compare_count;
-    } catch (...) {
-      std::fprintf(stderr, "[DIFFTEST] reference threw while executing DUT pc=0x%08x inst=0x%08x\n", pc[i], inst[i]);
-      return 1;
-    }
-
-    bool mismatch = false;
-    if (g_ref.pc != npc[i]) {
-      std::fprintf(stderr,
-                   "[DIFFTEST] PC mismatch at DUT pc=0x%08x: DUT npc=0x%08x REF pc=0x%08x\n",
-                   pc[i],
-                   npc[i],
-                   g_ref.pc);
-      mismatch = true;
-    }
-    if (wen[i] != 0 && rdidx[i] != 0 && wdata[i] != g_ref.gpr[rdidx[i]]) {
-      std::fprintf(stderr,
-                   "[DIFFTEST] GPR mismatch at pc=0x%08x: rd=%u DUT=0x%08x REF=0x%08x\n",
-                   pc[i],
-                   static_cast<unsigned>(rdidx[i]),
-                   wdata[i],
-                   g_ref.gpr[rdidx[i]]);
-      mismatch = true;
-    }
-    if (mismatch) {
-      dump_slots(n, pc, npc, inst, commit, irq_en);
-      dump_regs();
-      return 1;
-    }
+    if (!commit[i]) continue;
+    const Commit c{pc[i], npc[i], inst[i], wen[i] ? uint32_t(rdidx[i]) : 0u, wdata[i],
+                   skip[i] != 0, irq_en[i] != 0, csr_wen[i] != 0, csr_waddr[i], csr_wdata[i]};
+    if (compare_commit(c, g_commit_count)) return 1;
   }
-
-  if (!saw_commit || !g_started) {
-    return 0;
-  }
-
-  uint32_t gpr_mask = 0;
-  for (int i = 0; i < kGprNum; ++i) {
-    if (g_dut.gpr[i] != g_ref.gpr[i]) {
-      std::fprintf(stderr, "[DIFFTEST] GPR[%d]: DUT=0x%08x REF=0x%08x\n", i, g_dut.gpr[i], g_ref.gpr[i]);
-      gpr_mask |= (1U << i);
-    }
-  }
-
-  if (gpr_mask != 0) {
-    std::fprintf(stderr, "[DIFFTEST] Mismatch in double check: DUT state changed unexpectedly.\n");
-    dump_slots(n, pc, npc, inst, commit, irq_en);
-    dump_regs();
-    return 1;
-  }
-
   return 0;
+}
+
+extern "C" int difftest_rvfi_step(unsigned long long order, unsigned pc, unsigned npc,
+                                  unsigned insn, unsigned rd, unsigned data, unsigned trap,
+                                  unsigned intr, unsigned halt, unsigned addr, unsigned rmask,
+                                  unsigned wmask, unsigned load, unsigned store) {
+  if (!g_enabled) return 0;
+  Commit c{pc, npc, insn, rd, data};
+  c.rvfi = true;
+  c.trap = trap;
+  c.irq = intr;
+  c.halt = halt;
+  c.address = addr;
+  c.rmask = rmask;
+  c.wmask = wmask;
+  c.load = load;
+  c.store = store;
+  return compare_commit(c, order);
 }

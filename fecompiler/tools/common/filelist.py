@@ -35,6 +35,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -92,6 +93,22 @@ class Filelist:
         return tuple(
             path for path in self.files if path.suffix.lower() in RTL_SOURCE_SUFFIXES
         )
+
+
+def include_dirs(parsed: Filelist) -> list[Path]:
+    """Include explicit directories, then those of listed headers and sources."""
+    return list(dict.fromkeys([
+        *parsed.incdirs, *(path.parent for path in parsed.headers),
+        *(path.parent for path in parsed.sources),
+    ]))
+
+
+def library_files(directory: Path, extensions: Sequence[str]) -> list[Path]:
+    """Return the RTL candidates in one -y directory in stable order."""
+    return [
+        path for path in sorted(directory.iterdir())
+        if path.is_file() and path.suffix.lower() in (*RTL_SUFFIXES, *extensions)
+    ]
 
 
 def parse_filelist(path: str | Path) -> Filelist:
@@ -305,7 +322,9 @@ __all__ = [
     "RTL_SUFFIXES",
     "Filelist",
     "filelist_tokens",
+    "include_dirs",
     "is_rtl_path_token",
+    "library_files",
     "parse_filelist",
     "read_complete_filelist",
 ]

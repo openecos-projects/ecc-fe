@@ -43,6 +43,9 @@ def diagnose(detail: Mapping[str, Any]) -> dict[str, Any]:
         return {"reason": _not_failed_reason(step, state), "causes": [], "advice": []}
     causes: list[Cause] = []
     advice: list[str] = []
+    io_error = _mapping(detail.get("info")).get("io_error")
+    if io_error:
+        causes.append(_cause("io_error", str(io_error), log=detail.get("log")))
     finder = _STEP_CAUSES.get(step)
     if finder is not None:
         finder(detail, causes, advice)
@@ -96,6 +99,7 @@ _COUNT_PHRASE = {
     "sim_case": lambda count: _plural(count, "failed case"),
     "functional_coverage": lambda count: _plural(count, "unmet functional coverage goal"),
     "sim_build": lambda count: "the simulation did not build",
+    "io_error": lambda count: "an I/O operation failed",
 }
 
 

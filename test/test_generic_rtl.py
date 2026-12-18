@@ -328,6 +328,30 @@ def test_auto_no_clock_and_unknown_width(tmp_path, capsys, monkeypatch):
     assert records[1]["code"] == "no_clock_port"
 
 
+@pytest.mark.parametrize("source", ["loop", "variable", "multiple", "gated", "bus"])
+def test_ambiguous_internal_edges_only_block_generated_stimulus(source):
+    from fecompiler.tools.slang.discovery import DiscoveryError, _interface
+
+    clk = {**_port("clk"), "internalSymbol": "1 clk"}
+    signal = {"kind": "NamedValue", "symbol": "2 c"}
+    driver = {"kind": "NamedValue", "symbol": "1 clk"}
+    if source == "loop":
+        driver = signal
+    if source == "gated":
+        driver = {"kind": "BinaryOp", "op": "BinaryAnd"}
+    if source == "bus":
+        driver["type"] = {"kind": "PredefinedIntegerType", "name": "int"}
+    wire = {"kind": "Variable" if source == "variable" else "Net",
+            "addr": 2, "name": "c", "initializer": driver}
+    extra = [{"kind": "ContinuousAssign", "assignment": {"left": signal, "right": driver}}]
+    event = {"kind": "ProceduralBlock", "body": {"timing": {"edge": "PosEdge", "expr": signal}}}
+    root = _slang_root("top", clk, wire, event, *(extra if source == "multiple" else []))
+    tree = {"design": {"members": [root]}}
+    assert _interface(tree, "top", None)["clock"] == "clk"
+    with pytest.raises(DiscoveryError, match="Supply a testbench"):
+        _interface(tree, "top", "clk", simulation=True)
+
+
 def test_auto_empty_module_has_no_members_in_slang_json(tmp_path, capsys, monkeypatch):
     source = tmp_path / "empty.sv"
     source.write_text("module empty; endmodule")
@@ -345,7 +369,7 @@ def test_auto_empty_module_has_no_members_in_slang_json(tmp_path, capsys, monkey
     ([_slang_root("counter", _port("clk", dtype={
         "kind": "PackedArrayType", "range": "[1:0]", "elementType": {"kind": "ScalarType"},
     }))], [], "clock_width_unknown"),
-    ([_slang_root("counter", _port("tick"), {
+    ([_slang_root("counter", {**_port("tick"), "internalSymbol": "123 tick"}, {
         "kind": "ProceduralBlock", "body": {"timing": {
             "kind": "SignalEvent", "edge": "PosEdge",
             "expr": {"kind": "NamedValue", "symbol": "123 tick"},

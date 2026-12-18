@@ -53,6 +53,15 @@ class CatalogEntry:
         return self.supports("sim_ready")
 
     @property
+    def program_entry_offset(self) -> str:
+        """Canonical unsigned byte offset for the RV32 SoC build script."""
+        try:
+            offset = int(str(self.data.get("sim_program_entry_offset", "")), 0)
+        except ValueError:
+            return ""
+        return hex(offset) if 0 <= offset <= 0xFFFFFFFF else ""
+
+    @property
     def filelist_ready(self) -> bool:
         return self.supports("filelist_ready") or bool(self.data.get("cpu_filelist"))
 

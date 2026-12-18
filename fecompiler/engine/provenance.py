@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fecompiler.allflow.steps import find_step_definition
+from fecompiler.allflow.steps import find_step_definition, step_directory
 from fecompiler.resources import frontend_repo_root, tool_executable
 from fecompiler.tools.common.rtl_inputs import incdirs, rtl_files, workspace_input_fingerprint
 from fecompiler.tools.common.sv_includes import included_files
@@ -62,6 +62,10 @@ def build_step_provenance(
         "source": source,
         "upstream": upstream_identity,
     }
+    if step_name == "sim" and workspace.get("sim_run_args"):
+        models = difftest_inputs(workspace)
+        if models:
+            inputs["difftest_inputs"] = models
     record = {
         "schema_version": _SCHEMA_VERSION,
         "step": step_name,
@@ -85,7 +89,32 @@ def build_step_provenance(
     # signature comparable with runs recorded before coverage source tracking.
     if step_name == "sim" and (configuration.get("testbench_coverage") or configuration.get("sim_coverage")):
         record["coverage_sources"] = coverage_sources(workspace)
+    if "difftest_inputs" in inputs:
+        record["difftest_inputs"] = inputs["difftest_inputs"]
     return record
+
+
+def difftest_inputs(workspace: dict[str, Any]) -> dict[str, Any]:
+    """Identify the external reference and the C++ harness actually selected for a CPU run."""
+    from fecompiler.tools.verilator.sim_settings import _option_value, _sim_run_args, sim_cpp_sources
+
+    args = _sim_run_args(workspace)
+    if "--diff" not in args:
+        return {}
+    if sum(a == "--ref" or a.startswith("--ref=") for a in args) != 1:
+        return {}
+    reference = Path(_option_value(args, "--ref"))
+    if not reference.is_absolute():
+        return {}
+    from fecompiler.tools.verilator.riscv import SPIKE_SHA256
+
+    inputs = {
+        "reference_sha256": _file_sha256(reference),
+        "harness_sha256": {name: _file_sha256(Path(name)) for name in sim_cpp_sources(workspace)},
+    }
+    if inputs["reference_sha256"] != SPIKE_SHA256:
+        inputs["reference_manifest_sha256"] = _file_sha256(Path(f"{reference.resolve()}.json"))
+    return inputs
 
 
 def output_fingerprint(paths: list[str]) -> str:
@@ -144,9 +173,36 @@ def _step_configuration(
         for field in dict.fromkeys(fields)
         if field in merged
     }
+    if step_name == "sim" and merged.get("frontend_design_kind") == "cpu_core":
+        from fecompiler.catalog.capabilities import supports_difftest
+        from fecompiler.catalog.registry import workspace_core
+
+        core = workspace_core(merged)
+        configuration["effective_difftest_support"] = supports_difftest(merged)
+        configuration["program_entry_offset"] = core.program_entry_offset if core else ""
+        configuration["cpu_isa"] = core.isa if core else []
+    if step_name == "sim" and (
+        merged.get("sim_build_all_programs") or merged.get("sim_program_names") or merged.get("sim_program_sources")
+    ):
+        from fecompiler.tools.verilator.programs import _build_test_script, program_plan
+
+        try:
+            sources, selection = program_plan(merged)
+            configuration["program_selection"] = selection
+            configuration["program_sha256"] = {str(path): _file_sha256(path) for path in sources}
+            script = _build_test_script(merged).resolve()
+            common = script.parent.parent / "tests/common"
+            configuration["program_layout_sha256"] = {
+                str(path): _file_sha256(path)
+                for path in (script, common / "linker.ld", common / "start.S", common / "soc_bootloader.ld",
+                             common / "soc_bootloader.S")
+            }
+        except (OSError, ValueError) as error:
+            configuration["program_selection_error"] = str(error)
     # A setting that names files also depends on what is in them.
     for field in definition.config_files if definition is not None else ():
-        if field in {"testbench_suite", "testbench_coverage_plan", "review_liberty", "review_sdc", "review_power_vcd"}:
+        if field in {"testbench_suite", "testbench_coverage_plan", "testbench_expected",
+                     "review_liberty", "review_sdc", "review_power_vcd"}:
             # A single path may itself start with a bracket.
             name = str(configuration.get(field) or "").strip()
             try:
@@ -174,6 +230,11 @@ def _step_configuration(
             sources = suite_sources(suite)
             search_dirs = [*incdirs(workspace), *(path.parent for path in sources)]
             sources.extend(included_files([p for p in sources if p.is_file()], search_dirs))
+            if any(job.get("crossings") for job in suite["formal"]):
+                review = step_directory(workspace["directory"], "review") / "report"
+                sources.extend(review / name for name in (
+                    "rtl_review.json", "clockcross.json", "clockcross_domains.json",
+                ))
             configuration["testbench_suite:tools"] = list(suite_tools(suite))
             configuration["testbench_suite:inputs"] = {
                 str(path): _file_sha256(path) if path.is_file() else "" for path in sources
@@ -202,7 +263,7 @@ def _tool_identity(step_name: str, tool: str, configuration: dict[str, Any]) -> 
     source_files = [
         root / "fecompiler" / relative
         for relative in (
-            *(definition.source_files if definition else ()),
+            *(definition.sources_for(configuration) if definition else ()),
             *((step_qor_source_file(step_name),) if definition else ()),
             *_COMMON_STEP_SOURCE_FILES,
         )

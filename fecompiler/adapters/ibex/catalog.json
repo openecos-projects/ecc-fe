@@ -18,6 +18,7 @@
   "integration_level": "sim_ready",
   "status": "experimental",
   "supports_difftest": false,
+  "sim_program_entry_offset": "0x80",
   "supported_test_suites": [
     "cpu-tests",
     "smoke",

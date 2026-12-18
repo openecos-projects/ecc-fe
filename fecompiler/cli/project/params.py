@@ -196,6 +196,52 @@ PARAMETERS = (
         advanced=True,
     ),
     ParameterSchema(
+        "testbench.stimulus", "testbench_stimulus", "string", "off", "sim",
+        "Generate a testbench for plain RTL or a ready/valid FIFO. Comparison is optional.",
+        choices=("off", "auto", "fifo"),
+    ),
+    ParameterSchema(
+        "testbench.reference", "testbench_reference", "string", "off", "sim",
+        "Require generated samples to match an unsigned adder, a non-bypass FIFO or a JSON trace.",
+        choices=("off", "adder", "fifo", "trace"),
+    ),
+    ParameterSchema(
+        "testbench.gate", "testbench_gate", "boolean", False, "sim",
+        "Compare the generated stimulus trace against a synthesized zero-delay Yosys netlist.",
+    ),
+    ParameterSchema(
+        "testbench.expected", "testbench_expected", "string", "", "sim",
+        "Independent JSON expectations for testbench.reference=trace.",
+    ),
+    ParameterSchema(
+        "testbench.reset", "testbench_reset", "string", "", "sim",
+        "Reset input and active level for generated stimulus, e.g. rst_n:low or reset:high.",
+    ),
+    ParameterSchema(
+        "testbench.edge", "testbench_edge", "string", "auto", "sim",
+        "Active clock edge for generated stimulus. Auto requires an unambiguous direct edge.",
+        choices=("auto", "posedge", "negedge"),
+    ),
+    ParameterSchema(
+        "testbench.seed", "testbench_seed", "integer", 1, "sim",
+        "Random seed for generated stimulus.", minimum=0, maximum=2147483647,
+    ),
+    ParameterSchema(
+        "testbench.rounds", "testbench_rounds", "integer", 1, "sim",
+        "Maximum generated stimulus rounds. Multiple rounds enable coverage feedback.",
+        minimum=1, maximum=32,
+    ),
+    ParameterSchema(
+        "testbench.samples", "testbench_samples", "integer", 256, "sim",
+        "Sample budget for plain RTL or random phase length for a FIFO.",
+        minimum=1, maximum=65536,
+    ),
+    ParameterSchema(
+        "testbench.fifo_depth", "testbench_fifo_depth", "integer", 0, "sim",
+        "Declared ready/valid FIFO depth for generated stimulus. Zero means unspecified.",
+        minimum=0, maximum=4096,
+    ),
+    ParameterSchema(
         "testbench.strict",
         "testbench_strict",
         "boolean",
@@ -335,6 +381,32 @@ PARAMETERS = (
         True,
         "sim",
         "Write a VCD waveform for every case (CoreMark never does).",
+    ),
+    ParameterSchema(
+        "sim.commit_trace",
+        "sim_commit_trace",
+        "boolean",
+        False,
+        "sim",
+        "Save an ordered JSON Lines trace of CPU commits for each difftest case.",
+    ),
+    ParameterSchema(
+        "sim.cpu_fetch_ranges",
+        "sim_cpu_fetch_ranges",
+        "string_list",
+        [],
+        "sim",
+        "CPU instruction fetch ranges at the SoC socket, inclusive START-END. Empty means unknown.",
+        advanced=True,
+    ),
+    ParameterSchema(
+        "sim.cpu_data_ranges",
+        "sim_cpu_data_ranges",
+        "string_list",
+        [],
+        "sim",
+        "CPU data access ranges for linked data and stack, inclusive START-END. Empty means unknown.",
+        advanced=True,
     ),
     ParameterSchema(
         "sim.coverage",
@@ -522,6 +594,11 @@ def parse_cli_overrides(
         if schema is None:
             errors.append(f"unknown parameter: {key}")
             continue
+        # A generated replay must be able to restore an absent optional input
+        # even if a project default has been added since the original run.
+        if raw == "" and schema.param in {"testbench.reset", "testbench.expected", "testbench.fail_pattern"}:
+            overrides[schema.param] = schema.default
+            continue
         try:
             overrides[schema.param] = parse_cli_value(raw, schema)
         except ValueError as error:
@@ -553,6 +630,10 @@ def validate_value(value: object, schema: ParameterSchema) -> None:
         valid_type = False
     if not valid_type:
         raise ValueError(f"expected {schema.value_type}")
+    if schema.param in {"sim.cpu_fetch_ranges", "sim.cpu_data_ranges"}:
+        from fecompiler.tools.verilator.memory import parse_ranges
+
+        parse_ranges(value, schema.param)
     if schema.param == "testbench.required" and isinstance(value, list):
         names = [name.strip() for name in value]
         if not all(names) or len(names) != len(set(names)):

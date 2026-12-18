@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,7 +39,9 @@ from fecompiler.tools.slang.runner import (
     parse_slang_diagnostics,
     scan_rtl_structure,
 )
-from fecompiler.tools.verilator.cases import _sim_cases_from_images, _sim_case_metrics, _sim_output_ok
+from fecompiler.tools.verilator.cases import (
+    _case_output_ok, _sim_cases_from_images, _sim_case_metrics, _sim_output_ok,
+)
 from fecompiler.tools.verilator.programs import _prepare_sim_images
 from fecompiler.tools.verilator.runner import build_lint_summary, parse_verilator_diagnostics
 from fecompiler.tools.verilator.sim_settings import _sim_cflags_args, _sim_cpp_sources, _sim_difftest_supported, _sim_run_args
@@ -101,6 +104,49 @@ def test_generic_simulation_requires_explicit_good_trap():
     assert _sim_output_ok(1, "HIT GOOD TRAP\n") is False
 
 
+@pytest.mark.parametrize("name,success", [
+    ("add.soc", "HIT GOOD TRAP"),
+    ("coremark.soc", "Correct operation validated."),
+])
+@pytest.mark.parametrize("failure", [
+    "[DIFFTEST] GPR mismatch at pc=0x80000014",
+    "[DIFFTEST] reference threw at pc=0x80000014",
+    "[soc-sim][difftest] incomplete: no architectural instruction was compared",
+    "[soc-sim][difftest] fatal: inconsistent retirement counts",
+    "[soc-sim] HIT BAD TRAP, code=1",
+    "[soc-sim] timeout after 100 cycles",
+    "FAILED",
+])
+def test_cpu_failure_overrides_success_text(name, success, failure):
+    output = f"{failure}\n[soc-sim][difftest] passed: commits=10 compared=10\n{success}\n"
+    assert not _case_output_ok(name, "", 0, output)[0]
+
+
+@pytest.mark.parametrize("error,expected", [
+    ("", True),
+    ("[DIFFTEST] GPR mismatch at pc=0x80000014", False),
+    ("[soc-sim] HIT BAD TRAP, code=1", False),
+    ("[soc-sim] timeout after 10 cycles", False),
+])
+def test_cpu_large_log_retains_middle_verdict_and_counts(tmp_path, monkeypatch, error, expected):
+    from fecompiler.tools.common import process
+    from fecompiler.tools.verilator.runner import _run_sim_process
+
+    monkeypatch.setattr(process, "_CAPTURE_LIMIT_BYTES", 100)
+    text = ("tick\n" * 50 + error + "\n[soc-sim][difftest] passed: commits=12 compared=9\n"
+            + "tick\n" * 50 + "[soc-sim] HIT GOOD TRAP after 23 cycles\n")
+    raw = tmp_path / "raw.log"
+    rc, output = _run_sim_process(
+        [sys.executable, "-c", f"print({text!r}, end='')"],
+        log_path=tmp_path / "log.txt", session_dir=tmp_path, raw_log=raw,
+    )
+    ok = _case_output_ok("add.soc", "", rc, output)[0]
+    assert ok is expected
+    metrics = _sim_case_metrics(["--diff"], rc, output, ok)
+    assert metrics["difftest"]["compared"] == 9 and metrics["cycles"] == 23
+    assert raw.read_text() == text
+
+
 def test_sim_metrics_capture_difftest_mismatch_and_progress():
     metrics = _sim_case_metrics(
         ["--diff", "--max-cycles", "0x1000"],
@@ -126,6 +172,27 @@ def test_sim_metrics_capture_difftest_mismatch_and_progress():
             "message": "GPR mismatch at pc=0x80000014 x1 dut=0x1 ref=0x2",
             "pc": "0x80000014",
         },
+    }
+
+
+@pytest.mark.parametrize("source", ["rvfi", "difftest_step"])
+def test_ordered_commit_metrics(source):
+    start = f"[soc-sim][difftest] compare starts at pc=0x80000000 source={source}\n"
+    skip = "[soc-sim][difftest] skipped: reason=boot count=13\n"
+    passed = "[soc-sim][difftest] passed: commits=15 compared=2\n"
+    record = _sim_case_metrics(["--diff"], 0, start + skip + passed, True)["difftest"]
+    assert record["source"] == source and record["skipped"] == {"boot": 13}
+    assert record["checked"] == ["pc", "next_pc", "gpr"]
+    assert {"memory", "trap", "interrupt", "csr", "insn"} <= set(record["unchecked"])
+    for skips in ("", skip * 2, skip.replace("13", "12")):
+        result = _sim_case_metrics(["--diff"], 0, start + skips + passed, True)
+        assert result["difftest"]["status"] == "incomplete"
+    mismatch = ("[DIFFTEST] x8 mismatch at pc=0x80000000 seq=13 insn=0x00000413 "
+                "rd=8 expected=0x00000000 actual=0x00000001")
+    result = _sim_case_metrics(["--diff"], 1, start + mismatch + "\n" + mismatch.replace("x8 ", "x9 "), False)
+    assert result["difftest"]["first_mismatch"] == {
+        "message": mismatch.removeprefix("[DIFFTEST] "), "field": "x8", "pc": "0x80000000",
+        "seq": 13, "insn": "0x00000413", "rd": 8, "expected": "0x00000000", "actual": "0x00000001",
     }
 
 
@@ -1999,6 +2066,21 @@ def test_default_sim_smoke_suite_uses_one_case_not_all(tmp_path):
 
 # ── run_all ────────────────────────────────────────────────────────────────────
 
+def test_sim_io_failure_recorded_and_cleared_on_retry(tmp_path, monkeypatch):
+    engine, _ = _build_engine(tmp_path)
+
+    def full(step):
+        raise OSError(28, "No space left on device", "cases.json")
+
+    monkeypatch.setattr(engine, "_run_single_step", full)
+    assert engine.run_step("sim", rerun=True) == StateEnum.Incomplete
+    assert "cases.json" in engine.get_step("sim", "verilator")["info"]["io_error"]
+    monkeypatch.setattr(engine, "_run_single_step", lambda step: None)
+    monkeypatch.setattr(engine, "_check_step_result", lambda step: False)
+    assert engine.run_step("sim", rerun=True) == StateEnum.Incomplete
+    assert "io_error" not in engine.get_step("sim", "verilator")["info"]
+
+
 def test_run_all_stops_at_sim_without_testbench(tmp_path):
     engine, _ = _build_engine(tmp_path)
     ok, reports = engine.run_all()
@@ -2652,6 +2734,11 @@ def test_sim_single_image_args_still_writes_cases_structure(tmp_path, monkeypatc
     assert metrics["trap_code"] == 0
     assert metrics["timeout_accepted"] is False
     assert metrics["difftest"]["status"] == "disabled"
+    assert metrics["difftest"]["reason"] == "Difftest was not requested"
+    assert "Reference comparison not performed" in Path(payload["cases"][0]["log"]).read_text()
+    ws["sim_commit_trace"] = True
+    assert engine.run_step("sim", rerun=True) == StateEnum.Incomplete
+    assert "sim.commit_trace requires difftest" in Path(payload["cases"][0]["log"]).read_text()
 
 
 def test_sim_history_tracks_failures_fixes_and_cycle_changes(tmp_path, monkeypatch):

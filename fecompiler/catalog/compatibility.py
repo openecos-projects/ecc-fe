@@ -53,6 +53,9 @@ def compatibility_for_pair(
 ) -> CompatibilityEntry:
     issues: list[dict[str, str]] = []
 
+    if "sim_program_entry_offset" in core.data and not core.program_entry_offset:
+        issues.append(_issue("invalid_program_entry_offset", "Expected an unsigned RV32 program entry offset."))
+
     if not _isa_compatible(core, soc):
         issues.append(_issue("isa_not_compatible", "CPU and SoC harness do not share a compatible ISA."))
 

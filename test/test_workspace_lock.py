@@ -191,9 +191,27 @@ def test_cli_run_reports_busy_workspace_without_touching_it(
     assert list(directory.iterdir()) == []
 
 
+def test_handoff_does_not_publish_or_retire_while_run_is_busy(tmp_path, capsys):
+    directory = _workspace(tmp_path)
+    _mark_first_step_ongoing(directory)
+    manifest = directory / "handoff/handoff.json"
+    manifest.parent.mkdir()
+    manifest.write_text(json.dumps({"kind": "ecc-fe-handoff", "source": {"workspace": str(directory)}}))
+    with _held_by_another_process(directory) as holder:
+        for extra in ([], ["--allow-incomplete"]):
+            code = cli_main.run(["handoff", "--workspace", str(directory), "--json", *extra])
+            record, = json.loads(capsys.readouterr().out)["records"]
+            assert code == 1 and record["error"] == "workspace_busy"
+            assert record["owner_pid"] == holder.pid
+            assert manifest.is_file()
+
+
 def test_load_recovers_running_steps_only_when_no_owner_is_alive(tmp_path) -> None:
     directory = _workspace(tmp_path)
     flow_path = _mark_first_step_ongoing(directory)
+    marker = directory / "prepare_fe/log/.tool-session"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("a" * 32)
 
     with _held_by_another_process(directory):
         live = workspace_application.execute_payload(
@@ -205,10 +223,32 @@ def test_load_recovers_running_steps_only_when_no_owner_is_alive(tmp_path) -> No
             directory, active_operation_ids=set()
         ) == {"recovered": []}
         assert _first_step_state(flow_path) == "Ongoing"
+        assert marker.exists()
 
     dead = workspace_application.execute_payload("load", {"directory": str(directory)})
     assert dead.data["recovered_stale_ongoing"] is True
     assert _first_step_state(flow_path) == "Incomplete"
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("command", ["run-flow", "run-step", "reset-flow"])
+def test_recover_dead_simulation_even_when_not_rerunning_sim(tmp_path, command) -> None:
+    directory = _workspace(tmp_path)
+    flow_path = directory / "home/flow.json"
+    flow = json.loads(flow_path.read_text())
+    sim = next(step for step in flow["steps"] if step["name"] == "sim")
+    sim["state"] = "Ongoing"
+    flow_path.write_text(json.dumps(flow))
+    marker = directory / "sim_verilator/log/case-sessions/2/.tool-session"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("b" * 32)
+    workspace_application.execute_payload(
+        command, {"directory": str(directory), "to_step": "prepare", "step": "prepare"}
+    )
+    assert not marker.exists()
+    flow = json.loads(flow_path.read_text())
+    sim = next(step for step in flow["steps"] if step["name"] == "sim")
+    assert sim["state"] != "Ongoing"
 
 
 def test_owner_probe_is_read_only(tmp_path) -> None:

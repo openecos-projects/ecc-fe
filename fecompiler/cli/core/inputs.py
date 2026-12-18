@@ -154,6 +154,13 @@ class CatalogValidateInput(CommandInput):
 
 
 @dataclass(frozen=True, slots=True)
+class SocRegistersInput(CommandInput):
+    source: str = ""
+    top: str = ""
+    output: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class ReportQorInput(CommandInput):
     output_path: str | None = None
 
@@ -161,6 +168,12 @@ class ReportQorInput(CommandInput):
 @dataclass(frozen=True, slots=True)
 class ReportFilesInput(CommandInput):
     step: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReportHistoryInput(CommandInput):
+    record: str | None = None
+    commit: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

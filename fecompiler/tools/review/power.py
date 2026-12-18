@@ -88,13 +88,18 @@ set_cmd_units -time ns
 read_verilog power.v
 link_design TOP
 read_sdc power.sdc
+set clocks [all_clocks]
+if {[llength $clocks] != 1} {error "expected one clock for power estimation"}
+set clock_covered [check_setup -verbose -no_clock > power-clock.rpt]
 set f [open power.txt w]
 puts $f [sta::version]
-puts $f [get_property [lindex [all_clocks] 0] period]
+puts $f [get_property [lindex $clocks 0] period]
 foreach port [get_ports *] {puts $f [get_full_name $port]}
 close $f
+if {$clock_covered} {
 ACTIVITY
-report_power -digits 8
+    report_power -digits 8
+}
 puts "ECC-FE power completed"
 """
 
@@ -186,6 +191,11 @@ def _analyze(workspace: dict, step: Any, mapping: dict, work: Path, result: dict
     if not version or not 0 < float(period) < math.inf or not ports:
         raise ValueError("missing OpenSTA version, period or ports")
     result.update(opensta=version, period_ns=float(period))
+    clock_coverage = (work / "power-clock.rpt").read_text(encoding="utf-8").strip().splitlines()
+    result["clock_coverage"] = clock_coverage
+    if clock_coverage:
+        result.update(status="incomplete", reason=clock_coverage[0])
+        return
     if vcd:
         annotations = re.findall(r"^Annotated (\d+) pin activities\.", run.output, re.MULTILINE)
         annotated = int(annotations[0]) if len(annotations) == 1 else None

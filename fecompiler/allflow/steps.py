@@ -57,10 +57,25 @@ class StepDefinition:
     def directory(self, workspace_dir: str | Path) -> Path:
         return Path(workspace_dir) / self.directory_name
 
+    def _uses_gate_sim(self, settings: dict[str, Any]) -> bool:
+        return self.name == "sim" and str(settings.get("testbench_gate", "")).lower() in {
+            "true", "1", "yes", "on",
+        }
+
+    def sources_for(self, settings: dict[str, Any]) -> tuple[str, ...]:
+        if self._uses_gate_sim(settings):
+            return (*self.source_files, "tools/verilator/gate.py",
+                    "tools/review/probe_script.py", "tools/review/yosys_env.py")
+        return self.source_files
+
     def executables_for(self, settings: dict[str, Any]) -> tuple[str, ...]:
         """Track optional tools only for steps configured to use them."""
         if self.name == "sim" and settings.get("testbench_suite:tools"):
             return tuple(settings["testbench_suite:tools"])
+        if self._uses_gate_sim(settings):
+            return ("slang", "yosys", "iverilog", "vvp", *self.executables)
+        if self.name == "sim" and settings.get("testbench_stimulus") in ("auto", "fifo"):
+            return ("slang", *self.executables)
         if self.name == "review":
             disabled = set()
             if not settings.get("review_sdc") or str(settings.get("review_rtl_buddy_cdc", True)).lower() != "true":
@@ -183,8 +198,10 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "Frequency max [MHz]",
             "cpu_supports_difftest",
             "soc_supports_difftest",
+            "soc_harness_id",
+            "soc_wrapper_id",
         ),
-        config_files=("testbench_files", "testbench_suite", "testbench_coverage_plan"),
+        config_files=("testbench_files", "testbench_suite", "testbench_coverage_plan", "testbench_expected"),
         config_files_with_includes=("testbench_files",),
         config_prefixes=("sim_", "testbench_"),
         config_untracked=(
@@ -196,8 +213,15 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
         ),
         source_files=(
             "tools/verilator/sim.py",
+            "tools/verilator/subflow.py",
             "tools/verilator/runner.py",
             "tools/verilator/sim_settings.py",
+            "tools/verilator/riscv.py",
+            "tools/verilator/memory.py",
+            "catalog/capabilities.py",
+            "catalog/registry.py",
+            "catalog/compatibility.py",
+            "catalog/schema.py",
             "tools/verilator/programs.py",
             "tools/verilator/cases.py",
             "tools/verilator/coremark.py",
@@ -206,6 +230,11 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/verilator/build_stamp.py",
             "tools/verilator/program_build.py",
             "tools/verilator/testbench.py",
+            "tools/verilator/stimulus.py",
+            "tools/verilator/scoreboard.py",
+            "tools/verilator/feedback.py",
+            "tools/slang/discovery.py",
+            "tools/slang/runner.py",
             "tools/common/verification_suite.py",
             "tools/verilator/formal.py",
             "tools/verilator/four_state.py",
