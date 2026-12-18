@@ -1628,10 +1628,18 @@ def status(command_input: CommandInput, context: CommandContext) -> CommandResul
 def _stale_step_reasons(
     workspace: dict[str, object], steps: object
 ) -> dict[str, str]:
+    reasons, _ = _inspect_staleness(workspace, steps)
+    return reasons
+
+
+def _inspect_staleness(
+    workspace: dict[str, object], steps: object
+) -> tuple[dict[str, str], bool]:
     """Name the steps the next run will re-execute, with the reason for each.
 
     Covers results that no longer match the current inputs, configuration, or
     tools, and steps a previous run already reset for that reason. Read-only.
+    The flag distinguishes a successful inspection from unavailable evidence.
     """
     entries = [step for step in steps if isinstance(step, dict)] if isinstance(steps, list) else []
     reasons: dict[str, str] = {}
@@ -1639,15 +1647,16 @@ def _stale_step_reasons(
         info = step.get("info")
         if isinstance(info, dict) and info.get("stale") is True:
             reasons[str(step.get("name", ""))] = str(info.get("stale_reason", "stale"))
+    checked = True
     try:
         for step, reason, _ in stale_steps(workspace, entries):
             if step.get("state") == StateEnum.Success.value:
                 reasons[str(step.get("name", ""))] = reason
     except (OSError, ValueError, TypeError, KeyError):
         # Inspection must not fail because staleness cannot be evaluated.
-        pass
+        checked = False
     ordered = [str(step.get("name", "")) for step in entries]
-    return {name: reasons[name] for name in ordered if name in reasons}
+    return {name: reasons[name] for name in ordered if name in reasons}, checked
 
 
 def log(command_input: CommandInput, context: CommandContext) -> CommandResult:

@@ -1543,6 +1543,19 @@ ecc-fe report files --step lint
 不会虚构后端物理设计的面积、时序或功耗指标。`report files` 同时列出 `report/`
 与 `analysis/` 下的文件路径、相对路径、大小和格式，便于脚本继续处理。
 
+`status` 描述上次运行，`freshness` 表示结果是否仍适用于当前输入。只读查询会像
+`status` 命令一样核对指纹。`current` 表示成功运行的结果仍有效，`stale` 表示部分
+结果已过期，查看 `stale_steps` 和 `stale_reasons`，按 `resume_cmd` 重跑。
+工作区忙、运行未成功完成或缺少指纹等情况下显示 `unknown` 和 `freshness_reason`。
+历史分数和命令退出码保持原有含义。
+
+运行过 Review 后，分数下方的 `review_scope` 列出当时的 Yosys 结构预检、
+ClockCross 跨时钟域和跨复位域检查，以及 rtl-buddy-cdc 补充检查。即使评分为
+100，仍要看每项状态。`unavailable` 表示工具不可用，可按 `doctor_cmd` 检查环境。
+`skipped` 表示跳过，例如缺少 `review.sdc`。`completed` 只表示工具已执行，
+还要检查约束状态、黑盒数量和违规信息。补充检查显示 `partial` 时请复核分析盲区。
+缺少检查记录时显示 `unknown`。这些提示不改变交接要求。
+
 每个步骤有三个互相独立的结论：
 
 - **状态**（`state`）：步骤有没有跑完。

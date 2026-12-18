@@ -35,7 +35,9 @@ from fecompiler.cli.core.records import (
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.workspace_access import load_existing_workspace, read_json_object
+from fecompiler.data.step import StateEnum
 from fecompiler.utility.program import invoked
+from fecompiler.utility.workspace_lock import workspace_lock_owner
 
 _FLOW_STEPS = step_names()
 _QOR_ARTIFACTS = {
@@ -43,6 +45,59 @@ _QOR_ARTIFACTS = {
     "summary": ("qor_summary.json", 4),
     "hotspots": ("qor_hotspots.json", 3),
 }
+
+
+def _qor_freshness(workspace: dict, flow: dict, context: CommandContext) -> dict[str, object]:
+    from fecompiler.cli.commands import _inspect_staleness, _target_cmd
+
+    if workspace_lock_owner(context.workspace_dir) is not None:
+        return {"freshness": "unknown", "freshness_reason": "workspace busy"}
+    steps = flow.get("steps", [])
+    stale, checked = _inspect_staleness(workspace, steps)
+    if stale:
+        return {
+            "freshness": "stale",
+            "stale_steps": list(stale),
+            "stale_reasons": stale,
+            "resume_cmd": _target_cmd("ecc-fe run --resume", context),
+        }
+    if not checked:
+        return {"freshness": "unknown", "freshness_reason": "could not verify step inputs or outputs"}
+    if not steps or any(
+        not isinstance(step, dict) or step.get("state") != StateEnum.Success.value for step in steps
+    ):
+        return {"freshness": "unknown", "freshness_reason": "flow has unfinished or failed steps"}
+    if any(not isinstance(step.get("provenance"), dict) for step in steps):
+        return {"freshness": "unknown", "freshness_reason": "missing step provenance"}
+    return {"freshness": "current"}
+
+
+def _review_scope(context: CommandContext) -> dict[str, object]:
+    """Use the fingerprinted step report, even in workspaces without frontend_detail.json."""
+    from fecompiler.cli.commands import _target_cmd
+
+    path = _report_directory(Path(context.workspace_dir), "review") / "review.rpt"
+    try:
+        summary = read_json_object(path).get("summary")
+    except (OSError, TypeError, ValueError) as error:
+        return {"status": "unknown", "reason": f"cannot read review.rpt: {error}"}
+    if not isinstance(summary, dict):
+        return {"status": "unknown", "reason": "missing review.rpt summary"}
+
+    checks = {}
+    for name in ("yosys_precheck", "clockcross", "rtl_buddy_cdc"):
+        check = summary.get(name)
+        if (not isinstance(check, dict) or not isinstance(check.get("status"), str)
+                or not check["status"].strip()):
+            check = {"status": "unknown", "reason": "missing check result"}
+        checks[name] = check
+    status = summary.get("status") or "unknown"
+    if not isinstance(status, str) or any(check["status"] == "unknown" for check in checks.values()):
+        status = "unknown"
+    scope = {"status": status, "checks": checks}
+    if any(check["status"] == "unavailable" for check in checks.values()):
+        scope["doctor_cmd"] = _target_cmd("ecc-fe doctor --step review", context)
+    return scope
 
 
 def qor(command_input: CommandInput, context: CommandContext) -> CommandResult:
@@ -102,6 +157,7 @@ def qor(command_input: CommandInput, context: CommandContext) -> CommandResult:
         "kind": "frontend_qor",
         "report": "qor",
         "status": status,
+        **_qor_freshness(workspace, flow, context),
         "workspace": context.workspace_dir,
         "design": workspace.get("design", ""),
         "top_module": workspace.get("top_module", ""),
@@ -113,6 +169,8 @@ def qor(command_input: CommandInput, context: CommandContext) -> CommandResult:
         "qor_generated_steps": len(qor_steps),
         "total_steps": len(steps),
     }
+    if steps.get("review") in {"success", *FAILED_STATES}:
+        record["review_scope"] = _review_scope(context)
     if command_input.output_path:
         destination = Path(command_input.output_path).expanduser().resolve()
         destination.parent.mkdir(parents=True, exist_ok=True)

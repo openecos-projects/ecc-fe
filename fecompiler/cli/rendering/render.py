@@ -264,14 +264,41 @@ def _scalar(value: object) -> str:
     return str(value)
 
 
+def _render_review_scope(scope: dict, target: TextIO) -> None:
+    print(f"    review_scope: {scope['status']}", file=target)
+    if scope.get("reason"):
+        print(f"      {scope['reason']}", file=target)
+    for key, label in (
+        ("yosys_precheck", "Yosys structural precheck"),
+        ("clockcross", "ClockCross (CDC/RDC)"),
+        ("rtl_buddy_cdc", "rtl-buddy-cdc (advisory)"),
+    ):
+        check = scope.get("checks", {}).get(key)
+        if not check:
+            continue
+        details = [str(check["status"])]
+        if check.get("reason"):
+            details.append(" ".join(str(check["reason"]).split()))
+        for field in ("constraint_status", "blackbox_instances", "unwaived_errors", "advisories"):
+            if check.get(field) and check[field] != "unavailable":
+                details.append(f"{field}={check[field]}")
+        print(f"      {label}: {'  '.join(details)}", file=target)
+    if scope.get("doctor_cmd"):
+        print(f"    doctor_cmd: {scope['doctor_cmd']}", file=target)
+
+
 def _render_qor_text(report: dict[str, object], target: TextIO) -> None:
     print("[report.qor]", file=target)
-    for key in ("workspace", "design", "top_module", "status"):
+    for key in ("workspace", "design", "top_module", "status", "freshness", "freshness_reason"):
         value = report.get(key)
         if value is not None:
             print(f"  {key}: {value}", file=target)
     steps = report.get("steps", {})
     qor_steps = report.get("qor", {})
+    stale = report.get("stale_reasons", {})
+    if report.get("freshness") == "stale":
+        print("  Stale scores describe an earlier run. Recheck before handoff.", file=target)
+        print(f"  resume_cmd: {report['resume_cmd']}", file=target)
     if isinstance(steps, dict) and isinstance(qor_steps, dict):
         for step, state in steps.items():
             quality = "unavailable"
@@ -285,10 +312,15 @@ def _render_qor_text(report: dict[str, object], target: TextIO) -> None:
                     if isinstance(score, dict) and score.get("value") is not None:
                         maximum = score.get("maximum", 100)
                         score_text = f" score={score['value']}/{maximum}"
+            reason = stale.get(step) if isinstance(stale, dict) else None
+            suffix = f" [stale: {reason}]" if reason else ""
             print(
-                f"  {step}: {state} quality={quality}{score_text}",
+                f"  {step}: {state} quality={quality}{score_text}{suffix}",
                 file=target,
             )
+            scope = report.get("review_scope")
+            if step == "review" and isinstance(scope, dict):
+                _render_review_scope(scope, target)
     if report.get("path"):
         print(f"  path: {report['path']}", file=target)
 

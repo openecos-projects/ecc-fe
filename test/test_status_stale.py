@@ -135,6 +135,53 @@ def test_changed_parameter_marks_the_first_affected_step(workspace_dir, capsys) 
     assert lint["stale_reason"] == "step configuration changed"
 
 
+def test_qor_distinguishes_historical_success_from_current_inputs(workspace_dir, capsys):
+    _mark_succeeded(workspace_dir, 5)
+    args = ["report", "qor", "--workspace", str(workspace_dir)]
+    assert cli_main.run([*args, "--json"]) == 0
+    current = json.loads(capsys.readouterr().out)["records"][0]
+    assert current["freshness"] == "current"
+    assert "resume_cmd" not in current
+
+    _edit_rtl(workspace_dir)
+    stored = _flow_path(workspace_dir).read_bytes()
+    _, status = _status(capsys, workspace_dir)
+    output = workspace_dir.parent / "summary.json"
+    assert cli_main.run([*args, "--output", str(output)]) == 0
+    text = capsys.readouterr().out
+    report = json.loads(output.read_text())
+    assert report["status"] == "complete"
+    assert report["freshness"] == "stale"
+    assert report["stale_steps"] == status[0]["stale_steps"]
+    assert report["stale_reasons"]["prepare"] == "step inputs changed"
+    assert report["resume_cmd"] == status[0]["resume_cmd"]
+    assert "freshness: stale" in text and report["resume_cmd"] in text
+    assert "prepare: success" in text and "stale: step inputs changed" in text
+    assert _flow_path(workspace_dir).read_bytes() == stored
+
+
+@pytest.mark.parametrize("reason", ["busy", "legacy", "unreadable"])
+def test_qor_does_not_claim_unverified_results_are_current(workspace_dir, capsys, monkeypatch, reason):
+    _mark_succeeded(workspace_dir, 5)
+    if reason == "busy":
+        monkeypatch.setattr("fecompiler.cli.handlers.report.workspace_lock_owner", lambda _: {"pid": 1})
+    elif reason == "legacy":
+        flow = json.loads(_flow_path(workspace_dir).read_text())
+        for step in flow["steps"]:
+            del step["provenance"]
+        _flow_path(workspace_dir).write_text(json.dumps(flow))
+    else:
+        def unreadable(*args):
+            raise OSError("cannot read inputs")
+
+        monkeypatch.setattr("fecompiler.cli.commands.stale_steps", unreadable)
+    assert cli_main.run(["report", "qor", "--workspace", str(workspace_dir), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)["records"][0]
+    assert report["freshness"] == "unknown"
+    assert report["freshness_reason"]
+    assert "resume_cmd" not in report
+
+
 def test_steps_already_reset_as_stale_keep_their_reason(workspace_dir, capsys) -> None:
     _mark_succeeded(workspace_dir, 4)
     _edit_rtl(workspace_dir)
