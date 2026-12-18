@@ -22,6 +22,8 @@ from fecompiler.analysis.qor.common import (
     _records,
     _string_list,
 )
+from fecompiler.tools.common.filelist import library_files
+from fecompiler.tools.common.sv_includes import include_references
 from fecompiler.tools.verilator.sim_settings import effective_sim_cflags, sim_cpp_sources
 
 _HDL_INCLUDE_SUFFIXES = frozenset({".h", ".inc", ".orig", ".sv", ".svh", ".v", ".vh"})
@@ -1010,10 +1012,9 @@ def _prepared_input_fingerprint(
             }
             for item in sources
         ],
-        "include_dirs": [
-            _include_directory_identity(path)
-            for path in _prepared_include_directories(payload)
-        ],
+        "dependencies": _rtl_dependencies(
+            payload, [item["path"] for item in sources if item.get("path")]
+        ),
         "defines": _string_list(payload.get("defines")),
     }
     return hashlib.sha256(
@@ -1033,6 +1034,46 @@ def _file_sha256(value: Any) -> str:
     except OSError:
         return ""
     return digest.hexdigest()
+
+
+def _rtl_dependencies(payload: dict[str, Any], sources: list[str]) -> dict[str, Any]:
+    """Bind comparison to reachable HDL inputs without hashing unrelated projects."""
+    directories = _prepared_include_directories(payload)
+    headers = [Path(path) for path in _string_list(payload.get("header_files"))]
+    extensions = _string_list(payload.get("libexts"))
+    libraries = []
+    for path in _string_list(payload.get("libdirs")):
+        directory = Path(path)
+        libraries.append(library_files(directory, extensions) if directory.is_dir() else [])
+
+    # Preserve lookup order and content across checkouts, without storing
+    # absolute paths. A repeated reference need only read its target once.
+    digests: dict[Path, str] = {}
+
+    def identity(path: Path) -> tuple[str, str]:
+        if path not in digests:
+            digests[path] = _file_sha256(path)
+        return path.name, digests[path]
+
+    roots = [*sources, *headers, *(file for group in libraries for file in group)]
+    references = []
+    dynamic = False
+    for name, targets in include_references(roots, directories):
+        if name is None:
+            dynamic = True
+        else:
+            references.append((name, [identity(path) for path in targets]))
+    result = {
+        "headers": [identity(path) for path in headers],
+        "libraries": [[identity(path) for path in group] for group in libraries],
+        "extensions": extensions,
+        "includes": references,
+    }
+    # A macro can select any header. Legacy reports without source paths
+    # also lack the information needed to narrow their search directories.
+    if dynamic or not sources:
+        result["include_dirs"] = [_include_directory_identity(path) for path in directories]
+    return result
 
 
 def _include_directory_identity(value: Any) -> dict[str, Any]:
