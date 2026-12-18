@@ -470,13 +470,34 @@ def _validate_cpu_test_cases(workspace: dict[str, Any], cases: list[str]) -> Non
         raise WorkspaceCliError("run_step", "failed", f"CPU test case not found: {', '.join(missing)}")
 
 
+def preview_cpu_test_args(workspace: dict[str, Any]) -> list[str]:
+    """Resolve generated CPU test arguments as the next sim would, without writing a run."""
+    stored = [str(arg) for arg in workspace.get("sim_run_args", []) or []]
+    programs = _normalize_str_list(workspace.get("sim_program_names", []))
+    if (
+        workspace.get("test_suite_id") not in ("smoke", "cpu-tests", "cpu_tests")
+        or workspace.get("sim_images")
+        or programs == DEFAULT_FRONTEND_COREMARK_CASES
+        or not (programs or workspace.get("sim_build_all_programs"))
+    ):
+        return stored
+
+    # Leave explicit simulation arguments alone. A saved default can predate
+    # the harness or point to the fallback path used before Spike was installed.
+    root = _workspace_soc_root(workspace)
+    if root and stored in (_cpu_test_args(None), _cpu_test_args(root / "tools/riscv32-spike-so")):
+        return _default_cpu_tests_run_args(workspace)
+    return stored
+
+
 def _default_cpu_tests_run_args(workspace: dict[str, Any]) -> list[str]:
-    if not _supports_difftest(workspace):
+    soc_root = _workspace_soc_root(workspace) if _supports_difftest(workspace) else None
+    return _cpu_test_args(resolve_difftest_reference_model(soc_root) if soc_root else None)
+
+
+def _cpu_test_args(ref_so: Path | None) -> list[str]:
+    if ref_so is None:
         return ["--max-cycles", "50000000"]
-    soc_root = _workspace_soc_root(workspace)
-    if not soc_root:
-        return ["--max-cycles", "50000000"]
-    ref_so = resolve_difftest_reference_model(soc_root)
     return [
         "--max-cycles",
         "50000000",

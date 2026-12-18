@@ -15,8 +15,10 @@ from pathlib import Path
 from fecompiler.allflow.profile import flow_steps as profile_flow_steps
 from fecompiler.allflow.steps import PROGRAM_TOOLS, builds_programs, find_step_definition, step_directory, step_names
 from fecompiler.application.events import workspace_event_sink
+from fecompiler.application.sim_config import _apply_default_soc_runtime_options, preview_cpu_test_args
 from fecompiler.application.workspace_service import workspace_application
 from fecompiler.catalog import check_catalog_contracts
+from fecompiler.catalog.contract import check_workspace_contracts
 from fecompiler.cli.core.inputs import (
     CheckInput,
     CommandInput,
@@ -42,6 +44,7 @@ from fecompiler.cli.core.records import (
     normalize_state,
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult, OutputMode
+from fecompiler.cli.handlers.catalog import resource_hints
 from fecompiler.cli.handlers.handoff import clock_port_of
 from fecompiler.cli.handlers.param import check_applicability, load_parameters
 from fecompiler.cli.project.config import (
@@ -195,19 +198,28 @@ def _init_workspace(
         "next_cmd": disclosure_cmd("ecc-fe doctor", context.workspace_dir),
     }
     return (
-        CommandResult.ok([*_init_warnings(result), *notes, record])
+        CommandResult.ok([*_init_warnings(result, parameters), *notes, record])
         if result.response == "success"
         else CommandResult.err([record])
     )
 
 
-def _init_warnings(result: object) -> list[dict[str, object]]:
+def _init_warnings(result: object, parameters: dict[str, object]) -> list[dict[str, object]]:
     """What the checks of the inputs accepted but want the user to know."""
     data = getattr(result, "data", None)
     warnings = data.get("validation_warnings") if isinstance(data, dict) else None
-    if not isinstance(warnings, list):
-        return []
-    return [{"kind": "init_issue", **issue} for issue in warnings if isinstance(issue, dict)]
+    records = [
+        {"kind": "init_issue", **issue} for issue in (warnings or []) if isinstance(issue, dict)
+    ]
+    if parameters.get("frontend_design_kind") == "cpu_core":
+        contract = check_workspace_contracts(parameters, None)
+        for resource in contract.missing_resources:
+            records.append({
+                "kind": "init_issue", "severity": "warning", "code": "missing_resource",
+                "resource_id": resource, "message": f"Selected adapter needs files from {resource}.",
+                "remediation_cmd": invoked(f"ecc-fe resource install {resource}"),
+            })
+    return records
 
 
 def _init_project(command_input: InitInput) -> CommandResult:
@@ -287,7 +299,7 @@ def _init_project(command_input: InitInput) -> CommandResult:
     project_arg = name
     return CommandResult.ok(
         [
-            *_init_warnings(result),
+            *_init_warnings(result, parameters),
             *notes,
             {
                 "kind": "project_init",
@@ -1274,6 +1286,9 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
     records: list[dict[str, object]] = []
     settings = _doctor_settings(context)
     rtl = settings if settings.get("frontend_design_kind") == "generic_rtl" else {}
+    if settings and not rtl:
+        # Resolve newly installed resources on the in-memory copy only.
+        _apply_default_soc_runtime_options(settings)
     check_review = command_input.step in (None, "", "review")
     library = settings.get("review_liberty") if check_review else None
     equivalence = check_review and str(settings.get("review_equivalence")).lower() == "true"
@@ -1477,21 +1492,25 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
             }
         )
 
-    contract = check_catalog_contracts()
-    records.append(
-        {
+    if not rtl and (settings or not command_input.step):
+        contract = check_workspace_contracts(settings, command_input.step) if settings else check_catalog_contracts()
+        record = {
             "kind": "doctor_check",
             "check": "frontend_catalog",
             "label": "Frontend catalog contracts",
+            "scope": "workspace" if settings else "all",
             "status": "pass" if contract.ok else "fail",
             "required": True,
             "summary": contract.summary,
             "counts": contract.counts,
             "remediation_cmd": None
-            if contract.ok
+            if contract.ok or settings
             else invoked("ecc-fe workspace catalog-check --json"),
+            **resource_hints(contract),
         }
-    )
+        if not contract.ok:
+            record["error"] = contract.issues[0].message
+        records.append(record)
 
     diagnostic_workspace = context.workspace_dir
     if not context.workspace_mode and not all(
@@ -2300,7 +2319,7 @@ def _doctor_difftest(settings: dict[str, object]) -> list[dict[str, object]]:
     from fecompiler.tools.verilator.riscv import check_soc_driver, reference_contract
     from fecompiler.tools.verilator.sim_settings import _option_value, _sim_run_args
 
-    args = _sim_run_args(settings)
+    args = _sim_run_args({**settings, "sim_run_args": preview_cpu_test_args(settings)})
     if "--diff" not in args:
         return []
     path = _option_value(args, "--ref")

@@ -13,7 +13,9 @@ from fecompiler.application.result import WorkspaceCliError
 from fecompiler.application.sim_config import (
     _apply_default_sim_smoke_suite,
     _available_cpu_test_cases,
+    _default_cpu_tests_run_args,
     _validate_cpu_test_cases,
+    preview_cpu_test_args,
 )
 from fecompiler.engine.provenance import build_step_provenance
 from fecompiler.tools.fe.builder import build_step, build_step_space
@@ -258,6 +260,22 @@ def test_soc_preflight_uses_actual_driver_and_accepts_compatible_legacy_manifest
     with pytest.raises(ValueError, match="register round trip"):
         check_soc_driver(ws)
     assert check_soc_driver({**ws, "sim_cpp_sources": [str(tmp_path / "custom.cpp")]}) is None
+
+
+def test_cpu_test_preview_keeps_explicit_arguments_and_excluded_modes(tmp_path, differential_soc):
+    ws = {**differential_soc, "test_suite_id": "cpu-tests", "sim_program_names": ["add"]}
+    default = _default_cpu_tests_run_args(ws)
+    explicit = default.copy()
+    explicit[explicit.index("--ref") + 1] = str(tmp_path / "chosen/riscv32-spike-so")
+    for args in (explicit, [*default, "--ref", default[default.index("--ref") + 1]], ["--max-cycles", "9"]):
+        assert preview_cpu_test_args({**ws, "sim_run_args": args}) == args
+
+    stored = ["--max-cycles", "50000000"]
+    ws["sim_run_args"] = stored
+    for override in ({"cpu_supports_difftest": False}, {"soc_supports_difftest": False},
+                     {"sim_program_names": ["coremark"]}, {"sim_images": ["manual.bin"]}):
+        assert preview_cpu_test_args({**ws, **override}) == stored
+    assert preview_cpu_test_args({**ws, "sim_program_names": [], "sim_build_all_programs": True}) == default
 
 
 def test_doctor_checks_effective_difftest_inputs(tmp_path, differential_soc, model, monkeypatch, capsys):

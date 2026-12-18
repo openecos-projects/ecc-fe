@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from fecompiler.application.sim_config import _apply_default_soc_runtime_options
 from fecompiler.catalog import (
     catalog_payload,
     check_catalog_contracts,
     validate_frontend_config,
 )
+from fecompiler.catalog.contract import ContractCheckResult, check_workspace_contracts
 from fecompiler.cli.core.inputs import (
     CatalogListInput,
     CatalogShowInput,
@@ -13,6 +15,7 @@ from fecompiler.cli.core.inputs import (
 )
 from fecompiler.cli.core.records import error_record
 from fecompiler.cli.core.types import CommandContext, CommandResult
+from fecompiler.utility.program import invoked
 
 _KINDS = {
     "core": "cores",
@@ -74,6 +77,18 @@ def show_catalog(command_input: CommandInput, context: CommandContext) -> Comman
     return CommandResult.ok(records)
 
 
+def resource_hints(contract: ContractCheckResult) -> dict[str, object]:
+    resources = contract.missing_resources
+    if not resources:
+        return {}
+    commands = [invoked(f"ecc-fe resource install {resource}") for resource in resources]
+    return {
+        "missing_resources": resources,
+        "remediation_cmd": commands[0],
+        **({"remediation_cmds": commands} if len(commands) > 1 else {}),
+    }
+
+
 def check_catalog(
     command_input: CommandInput, context: CommandContext
 ) -> CommandResult:
@@ -84,6 +99,7 @@ def check_catalog(
             "status": "pass" if result.ok else "fail",
             "summary": result.summary,
             "counts": result.counts,
+            **resource_hints(result),
         }
     ]
     records.extend(
@@ -121,7 +137,19 @@ def validate_catalog(
     records.extend(
         {"kind": "catalog_issue", **issue.to_dict()} for issue in result.issues
     )
-    return CommandResult.ok(records) if result.ok else CommandResult.err(records)
+    if not result.ok:
+        return CommandResult.err(records)
+
+    # Configuration compatibility is available offline. A CLI validation also
+    # checks the selected files before claiming this installation can run it.
+    settings = dict(result.normalized)
+    _apply_default_soc_runtime_options(settings)
+    contract = check_workspace_contracts(settings, None)
+    if not contract.ok:
+        records[0].update(status="fail", summary=contract.summary, **resource_hints(contract))
+        records.extend({"kind": "catalog_issue", **issue.to_dict()} for issue in contract.issues)
+        return CommandResult.err(records)
+    return CommandResult.ok(records)
 
 
 def _selected_categories(kind: str | None) -> list[tuple[str, str]] | None:
