@@ -882,7 +882,9 @@ set_clock_groups -asynchronous -group {A} -group {B}
 执行 `ecc-fe run --run-id constrained --to review --set review.sdc=clocks.sdc`。
 Clockcross 默认将约束文件中声明的时钟视为相关时钟。为防止遗漏异步分组，
 Review 会将寄存器等使用的时钟和 `set_input_delay -clock` 直接指定的输入时钟
-一起纳入复查。这样，即使外部时钟只负责发送输入数据，也会检查它到接收端的路径。
+一起纳入复查。支持单个字面时钟名，如 `A`、`"A"`、`{A}` 和 `[get_clocks {A}]`。
+即使外部时钟只负责发送输入数据，也会检查它到接收端的路径。
+动态 Tcl 表达式需要人工复核，ECC-FE 不执行这些表达式。
 两轮都保留原文件中的互斥约束。复查结果见 `clockcross_domains.json`，两轮的问题在
 `rtl_review.json` 中合并去重。复查失败或超时会阻止 Review 通过。
 

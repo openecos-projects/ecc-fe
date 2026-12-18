@@ -124,6 +124,8 @@ always @(posedge gated_clk) q <= ~q;"""), AB),
     "div_data": (design(DIVIDER.replace("div <= ~div", "div <= d"), SINGLE), DIV),
     "div_wrong": (design(DIVIDER.replace("posedge clk_a", "posedge clk_b")), DIV + B),
     "external": (design("always @(posedge clk_b) q <= d;"), A + B),
+    "external_braced": (design("always @(posedge clk_b) q <= d;"),
+                        A.replace("-clock A", "-clock [get_clocks {A}]") + B),
     "virtual": (design("always @(posedge clk_b) q <= d;", "input clk_b, d, output reg q"),
                 A.replace(" [get_ports clk_a]", "") + B),
     "level_no_groups": (design(SYNC), A + B),
@@ -226,6 +228,7 @@ PRIMARY = {
     "div_data": {"CDC-UNSYNC"},
     "div_wrong": {"CDC-UNSYNC"},
     "external": {"CDC-UNSYNC"},
+    "external_braced": {"CDC-UNSYNC"},
     "virtual": {"CDC-UNSYNC"},
     "missing_sdc": {"CDC-UNSYNC"},
     "wrong_clock": {"CDC-UNSYNC"},
@@ -258,13 +261,14 @@ ADVISORY = {
 }
 BLOCKING = {
     "direct", "reconvergence", "reset_domains", "missing_sdc", "wrong_clock", "no_groups",
-    "div_async", "div_data", "div_wrong", "external", "virtual", "reset_other_clk",
+    "div_async", "div_data", "div_wrong", "external", "external_braced", "virtual", "reset_other_clk",
 }
 # A synchronized path can expose an omitted relationship without blocking Review.
 CONSERVATIVE_PAIRS = {
     "pulse_implicit": [["A", "B"]],
     "level_no_groups": [["A", "B"]], "no_groups": [["A", "B"]],
     "external": [["A", "B"]], "virtual": [["A", "B"]],
+    "external_braced": [["A", "B"]],
     "div_wrong": [["A", "DIV"]], "div_data": [["A", "DIV"]],
 }
 LIMITS = {

@@ -1706,7 +1706,9 @@ def test_review_clock_groups_cover_remaining_domains_and_reject_ambiguous_names(
         _clock_groups(None, [])
 
 
-@pytest.mark.parametrize("reference", ["EXT", "{EXT}", "[get_clocks EXT]"])
+@pytest.mark.parametrize("reference", [
+    "EXT", "{EXT}", '"EXT"', "[get_clocks EXT]", "[get_clocks {EXT}]", '[get_clocks "EXT"]',
+])
 def test_input_only_clock_coverage(tmp_path, reference):
     from fecompiler.tools.review.clock_constraints import constraint_coverage, read_clocks
 
@@ -1721,6 +1723,21 @@ def test_input_only_clock_coverage(tmp_path, reference):
     assert coverage["input_clocks"] == ["EXT"]
     path.write_text(path.read_text() + "create_clock -period 5 [get_ports clk_b]\n")
     assert constraint_coverage(report, {}, read_clocks(path))["status"] == "checked"
+
+
+def test_input_clock_commands_do_not_admit_dynamic_or_commented_out_groups(tmp_path):
+    from fecompiler.tools.review.clock_constraints import read_clocks
+
+    path = tmp_path / "input.sdc"
+    path.write_text("create_clock -name A -period 4; set_input_delay 1 -clock [get_clocks {A}] [get_ports d]\n"
+                    "set_input_delay -clock B 2 [get_ports e]; # ignored; set_input_delay -clock C 1 d\n")
+    clocks = read_clocks(path)
+    assert clocks.inputs == {"A", "B"} and clocks.complete
+    path.write_text('set_input_delay -clock "$external" 1 [get_ports d]\n'
+                    'set_input_delay -clock [get_clocks {A B}] 1 [get_ports e]\n'
+                    'set x {example; set_input_delay -clock C 1 d}\n')
+    clocks = read_clocks(path)
+    assert not clocks.inputs and not clocks.complete
 
 
 def test_group_divider_only_with_unambiguous_evidence(tmp_path):

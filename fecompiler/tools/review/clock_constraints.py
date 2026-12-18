@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,7 +18,26 @@ _DIVIDER = re.compile(
     rf"create_generated_clock -name ({_NAME}) -source \[get_ports ({_NAME})\] "
     rf"-divide_by 2 \[get_nets ({_NAME})\]"
 )
-_INPUT_CLOCK = re.compile(rf" -clock (?:({_NAME})|\{{({_NAME})\}}|\[get_clocks ({_NAME})\])(?= |$)")
+_LITERAL = rf'(?:({_NAME})|\{{ *({_NAME}) *\}}|"({_NAME})")'
+_INPUT_CLOCK = re.compile(rf" -clock (?:{_LITERAL}|\[ *get_clocks {_LITERAL} *\])(?= |$)")
+
+
+def _commands(text: str) -> Iterator[str]:
+    """Split simple command lists only at unquoted, top-level semicolons."""
+    for line in text.replace("\\\n", " ").splitlines():
+        rest = " ".join(line.split())
+        while rest and not rest.startswith("#"):
+            command, _, tail = rest.partition(";")
+            if (
+                "\\" in command or command.count('"') % 2
+                or command.count("{") != command.count("}")
+                or command.count("[") != command.count("]")
+            ):
+                yield rest
+                break
+            if command.strip():
+                yield command.strip()
+            rest = tail.lstrip()
 
 
 @dataclass
@@ -37,18 +57,19 @@ def read_clocks(sdc: Path) -> ClockDeclarations:
         text = sdc.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return ClockDeclarations(complete=False)
-    for line in text.replace("\\\n", " ").splitlines():
-        command = " ".join(line.split())
-        if not command or command.startswith("#"):
-            continue
-        if any(char in command for char in ';$"\\'):
+    for command in _commands(text):
+        if any(char in command for char in ";$\\"):
             clocks.complete = False
         if command.startswith("set_input_delay "):
             match = _INPUT_CLOCK.search(command)
             if match:
                 clocks.inputs.add(next(name for name in match.groups() if name))
+                if '"' in command[:match.start()] + command[match.end():]:
+                    clocks.complete = False
             else:
                 clocks.complete = False
+        elif '"' in command:
+            clocks.complete = False
         elif clock := _CLOCK.fullmatch(command):
             name, period, port = clock.groups()
             name = name or port
