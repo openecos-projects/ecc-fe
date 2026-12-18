@@ -575,7 +575,7 @@ def lint_baseline(command_input: CommandInput, context: CommandContext) -> Comma
             ]
         )
     entries = lint_baseline_entries(
-        [item for item in diagnostics if isinstance(item, dict)]
+        [item for item in diagnostics if isinstance(item, dict)], loaded[0]
     )
     base = Path(context.project_dir if not context.workspace_mode else context.workspace_dir)
     destination = Path(command_input.output_path or "lint-baseline.json").expanduser()

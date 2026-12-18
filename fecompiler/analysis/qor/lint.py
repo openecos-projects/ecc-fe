@@ -90,6 +90,13 @@ def _lint_qor(step: Any, workspace: dict[str, Any]) -> _QorResult:
             source,
         )
     )
+    baseline = _record(report.get("baseline"))
+    if baseline.get("gate") in ("passed", "failed"):
+        result.gates.append(_gate(
+            "lint_baseline", "Lint baseline accepted",
+            int(baseline["gate"] == "passed"), "==", 1,
+            _source("report/lint_summary.json", "/baseline"),
+        ))
     diagnostics = [
         (index, item)
         for index, item in enumerate(_records(report.get("diagnostics")))

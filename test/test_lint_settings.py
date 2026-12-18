@@ -184,6 +184,46 @@ def test_no_baseline_means_no_gate(tmp_path) -> None:
     assert "baseline" not in diagnostics[0]
 
 
+def test_scoped_baseline_survives_checkout_but_not_file_owner_or_top_change(tmp_path):
+    workspace = _workspace(tmp_path, lint_baseline="lint-baseline.json")
+    workspace["top_module"] = "top"
+    original = {"directory": str(tmp_path / "original")}
+    warning = _warning("W", str(tmp_path / "original/a/unit.sv"), "m")
+    payload = {
+        "schema_version": 2, "tool": "verilator", "top_module": "top",
+        "entries": lint_baseline_entries([warning], original),
+    }
+    path = tmp_path / "ws/lint-baseline.json"
+    path.write_text(json.dumps(payload))
+    same = _warning("W", str(tmp_path / "ws/a/unit.sv"), "m", line=27)
+    other = _warning("W", str(tmp_path / "ws/b/unit.sv"), "m")
+    assert apply_lint_baseline(workspace, [same])["gate"] == "passed"
+    gate = apply_lint_baseline(workspace, [other])
+    assert (gate["gate"], gate["fixed"], gate["new_actionable"]) == ("failed", 1, 1)
+    payload["entries"][0]["actionable"] = False
+    path.write_text(json.dumps(payload))
+    assert apply_lint_baseline(workspace, [same])["gate"] == "failed"
+    workspace["top_module"] = "another_top"
+    assert "top_module" in apply_lint_baseline(workspace, [])["error"]
+
+
+def test_legacy_baseline_rejects_ambiguous_source_including_clean_files(tmp_path, monkeypatch):
+    workspace = _baseline(tmp_path, [_warning("W", "/a/unit.sv", "m")])
+    monkeypatch.setattr("fecompiler.tools.verilator.lint.rtl_files", lambda _: ["/a/unit.sv", "/b/unit.sv"])
+    gate = apply_lint_baseline(workspace, [_warning("W", "/b/unit.sv", "m")])
+    assert gate["gate"] == "failed" and "ambiguous legacy filename" in gate["error"]
+
+
+@pytest.mark.parametrize("count", [True, -1, 0, "2", 1.5, None])
+def test_invalid_baseline_count_cannot_cover_a_warning(tmp_path, count):
+    workspace = _workspace(tmp_path, lint_baseline="lint-baseline.json")
+    warning = _warning("W", "top.sv", "m")
+    entry, = lint_baseline_entries([warning])
+    path = tmp_path / "ws/lint-baseline.json"
+    path.write_text(json.dumps({"schema_version": 1, "entries": [{**entry, "count": count}]}))
+    assert "positive integer" in apply_lint_baseline(workspace, [warning])["error"]
+
+
 def test_known_warnings_pass_even_when_lines_move(tmp_path) -> None:
     workspace = _baseline(tmp_path, [_warning("W", "top.sv", "m", line=3)])
     diagnostics = [_warning("W", "/other/checkout/top.sv", "m", line=40)]

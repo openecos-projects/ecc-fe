@@ -1110,7 +1110,7 @@ def test_setting_a_value_says_when_the_run_keeps_another(project, capsys) -> Non
 # --- approval ledger ---------------------------------------------------------
 
 
-def _tracked(run: Path, *, issues=()) -> None:
+def _tracked(run: Path, *, issues=(), unmatched=0, summary=None) -> None:
     workspace = load_existing_workspace(str(run))
     flow = run / "home/flow.json"
     steps = json.loads(flow.read_text())["steps"]
@@ -1119,7 +1119,10 @@ def _tracked(run: Path, *, issues=()) -> None:
         name, tool = record["name"], record["tool"]
         step = build_step(workspace=workspace, step_name=name, tool=tool)
         if name == "review":
-            review = json.dumps({"issues": issues, "waivers": {"applied": len(issues), "invalid": []}})
+            review = json.dumps({
+                "issues": issues, "summary": summary or {},
+                "waivers": {"configured": len(issues) + unmatched, "applied": len(issues), "invalid": []},
+            })
             _write(Path(step.report["dir"]) / "rtl_review.json", review)
             _write(Path(step.output["json"]), review)
         upstream = build_step_provenance(workspace, name, tool, upstream)
@@ -1267,6 +1270,38 @@ def test_approved_file_replaced_during_export_is_blocked(external, project, monk
     assert not (project / "handoff/default/handoff.json").exists()
 
 
+@pytest.mark.parametrize("target", ["ledger", "report", "expiry", "policy", "ledger_reissued"])
+def test_approval_evidence_must_still_hold_after_elaboration(external, project, monkeypatch, capsys, target):
+    from fecompiler.cli.handlers import approvals
+
+    check, path, report, ledger, data = external
+    check(code=0)
+
+    class Future(approvals.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2200, 1, 1, tzinfo=tz)
+
+    def change_after_approval(rtl, design, destination):
+        if target == "ledger":
+            ledger.write_text(json.dumps({**data, "grants": []}))
+        elif target == "report":
+            path.write_text(json.dumps({**report, "status": "fail"}))
+        elif target == "policy":
+            with (project / "ecc-fe.toml").open("a") as config:
+                config.write("require_standalone=true\n")
+        elif target == "ledger_reissued":
+            ledger.write_text(json.dumps(data, indent=4))
+        else:
+            monkeypatch.setattr(approvals, "datetime", Future)
+        return {"status": "pass"}
+
+    monkeypatch.setattr(handoff_handler, "_standalone_check", change_after_approval)
+    code, records = _call(capsys, "handoff", "--project", str(project), "--bundle")
+    assert code == 1 and "approval" in records[0]["reason"]
+    assert not (project / "handoff/default/handoff.json").exists()
+
+
 def test_external_report_fails_closed(external, tmp_path):
     check, path, report, ledger, data = external
     for field in ("binding", "status", "rule", "scope", "tool", "tool_version", "result", "rule_version"):
@@ -1301,6 +1336,27 @@ def test_expired_unauthorized_and_ambiguous_decisions_cannot_approve(external, m
     local = _write(project / "self.json", json.dumps(data))
     monkeypatch.setenv("ECOS_FE_APPROVALS", str(local))
     assert "outside the project" in check()["failures"][0]
+
+
+def test_unmatched_waiver_requires_complete_analysis_only_in_approval_mode(project, capsys):
+    run = project / "runs/default"
+    args = ("handoff", "--project", str(project))
+    _tracked(run, unmatched=1)
+    assert _call(capsys, *args)[0] == 0
+    with (project / "ecc-fe.toml").open("a") as config:
+        config.write("\n[handoff]\nrequire_approvals=true\n")
+    for status, coverage in [("unavailable", "unavailable"), ("skipped", "unknown"),
+                             ("completed", "needs_review"), ("completed", "inferred")]:
+        _tracked(run, unmatched=1, summary={
+            "yosys_precheck": {"status": "success"},
+            "clockcross": {"status": status, "constraint_status": coverage},
+        })
+        code, records = _call(capsys, *args)
+        if coverage == "inferred":
+            assert code == 0
+        else:
+            assert code == 1 and "unmatched review waivers" in records[0]["blockers"][0]["reason"]
+            assert not (project / "handoff/default/handoff.json").exists()
 
 
 def test_review_and_lint_waivers_are_individually_approved(project, capsys, monkeypatch, tmp_path):

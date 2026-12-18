@@ -878,6 +878,21 @@ def test_lint_qor_scores_generic_design_diagnostics(tmp_path: Path) -> None:
     assert summary["gates"][0]["id"] == "no_design_lint_errors"
 
 
+def test_lint_qor_reports_baseline_failure_without_verilator_errors(tmp_path):
+    workspace, step = _step(tmp_path, "lint", "verilator")
+    workspace["frontend_design_kind"] = "generic_rtl"
+    _write(Path(step.report["dir"]) / "lint_summary.json", {
+        "status": "fail", "returncode": 0, "baseline": {"gate": "failed"},
+        "summary": {"design_errors": 0, "design_warnings": 1, "warnings": 1},
+    })
+    write_step_qor(step, workspace, False)
+    summary = json.loads(Path(step.analysis["qor_summary"]).read_text())
+    assert summary["quality_status"] == "blocked"
+    assert [(gate["id"], gate["state"]) for gate in summary["gates"]] == [
+        ("no_design_lint_errors", "pass"), ("lint_baseline", "failed"),
+    ]
+
+
 def test_lint_qor_does_not_reward_failed_tool_execution(tmp_path: Path) -> None:
     workspace, step = _step(tmp_path, "lint", "verilator")
     _write(

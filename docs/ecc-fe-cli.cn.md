@@ -858,6 +858,21 @@ ecc-fe run --run-id crossings --to review
   如果存在存储位却没有任何域记录，Review 会拒绝该报告。如果工具明确报告
   `<none>` 域，检查结果标为 `needs_review`，请核对时钟引脚与常量驱动。
 
+确认某个问题在当前设计中可以接受后，使用 `rtl_review.json` 中该项的 `fingerprint`
+和具体理由。下面的 `fp` 应设为核对过的 64 位十六进制指纹。
+
+```sh
+ecc-fe run --run-id reviewed --set review.sdc=clocks.sdc \
+  --set "review.waivers=[{\"fingerprint\":\"$fp\",\"reason\":\"已核对该路径的外部同步逻辑\"}]"
+```
+
+`review.waivers` 默认为空列表。只接受 `fingerprint` 和非空字符串 `reason`，指纹不能重复。
+检查 `waivers.applied` 和具体问题的 `waived`，未匹配的配置不会生效。豁免不会跳过工具失败。
+Clockcross 发送域、接收域或严重程度变化后要重新核对。旧版跨域指纹需要更新。
+本地豁免不提供有效期。需要限期授权时启用 `handoff.require_approvals`，由外部台账提供 `expires`。
+在此审批模式下，如果存在未匹配的 Review 豁免，且 Yosys 或 Clockcross 检查不完整，
+交接会停止。指纹本身无法区分问题已修复和对应检查未运行。请补齐检查或核实后移除过时的豁免。
+
 例如，寄存器直接采样另一个异步时钟域的信号时，查 `CDC-UNSYNC`。
 两个寄存器共用时钟但发送端能够独立异步复位时，查 `RDC-CROSS`。
 ECC-FE 还会用 `RDC-RESET-LOGIC` 提醒检查直接驱动异步复位引脚的常见组合门，
@@ -2081,8 +2096,12 @@ ecc-fe param set lint.baseline lint-baseline.json
 - baseline 里有的警告标为 `known`，没有的标为 `new`。
 - 自己代码里出现 `new` 警告时 lint 失败，日志末尾会说明有几条；SoC、第三方代码里的新
   警告只报告、不拦。
-- 警告按"规则 + 文件名 + 消息"识别并计数，不看行号，所以在上面加几行代码不会让旧警告
-  变成新的；同一条警告多出现一次算新增。
+- 新写入的基线使用格式版本 2，核对顶层模块，按规则、文件相对路径、消息和是否属于
+  用户处理范围识别并计数。移动行号不影响匹配，同一条警告多出现一次算新增。
+  例如 `a/unit.sv` 的旧警告不能抵消 `b/unit.sv` 的同类新警告。
+- 版本 1 只记录文件名，无法还原原始路径或归属。当前输入中存在有歧义的同名文件时，
+  Lint 会拒绝该基线。请复核原设计的警告后用 `ecc-fe report lint-baseline` 重新生成。
+  版本 2 不兼容旧版 CLI。启用基线后，质量报告中的 `lint_baseline` 单列该项门禁。
 - 修掉的警告计入 `fixed`；想把 baseline 收紧，重新执行 `report lint-baseline` 即可。
 
 没有设置 baseline 时行为和以前一样：警告不会让 lint 失败。

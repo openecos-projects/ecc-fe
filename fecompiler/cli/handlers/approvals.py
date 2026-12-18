@@ -89,6 +89,19 @@ def _review(step: WorkspaceStep) -> list[dict]:
             })
     if len(items) != waivers["applied"]:
         raise ValueError("inconsistent review waiver count")
+    # An unmatched fingerprint does not identify its originating tool. With
+    # incomplete analysis we cannot tell a fixed issue from a skipped check.
+    if waivers.get("configured", 0) > len(items):
+        summary = report.get("summary", {})
+        crossing = summary.get("clockcross", {})
+        if (summary.get("yosys_precheck", {}).get("status") != "success"
+                or crossing.get("status") not in {"completed", "violations"}
+                or crossing.get("constraint_status") not in {"checked", "inferred", "no_clocks"}
+                or crossing.get("blackbox_instances")):
+            raise ValueError(
+                "unmatched review waivers with incomplete analysis: check Yosys and Clockcross "
+                "coverage or remove obsolete review.waivers"
+            )
     return items
 
 

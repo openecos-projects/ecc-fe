@@ -389,6 +389,21 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         }
         if policy:
             manifest["flow"]["handoff_policy"] = {"requirements": policy, "evidence": evidence}
+        if config and require_approvals and snapshot and not blockers:
+            # The ledger, merged runs and external reports can change while
+            # elaboration runs. Even an unchanged grant can expire meanwhile.
+            try:
+                current = load_project_config(str(config.path.parent))
+                if current is None or current.handoff != policy:
+                    raise ValueError("handoff policy changed")
+                verified = check_approvals(config.path.parent, workspace, flow["steps"], policy, snapshot)
+                if verified["failures"] or verified != evidence["approvals"]:
+                    raise ValueError("; ".join(verified["failures"]) or "approval evidence changed")
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                return CommandResult.err([error_record(
+                    "handoff_not_ready", reason=f"approval recheck failed during export: {error}",
+                    remediation_cmd=_target_cmd("ecc-fe handoff", context),
+                )])
         path = destination / MANIFEST_NAME
         atomic_write_json(path, manifest)
     except OSError as error:

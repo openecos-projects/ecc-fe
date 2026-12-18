@@ -118,6 +118,15 @@ PARAMETERS = (
         advanced=True,
     ),
     ParameterSchema(
+        "review.waivers",
+        "review_waivers",
+        "waiver_list",
+        [],
+        "review",
+        "Reviewed exceptions as a JSON array of objects with fingerprint and reason.",
+        advanced=True,
+    ),
+    ParameterSchema(
         "review.sdc",
         "review_sdc",
         "string",
@@ -568,11 +577,12 @@ def parse_cli_value(raw: str, schema: ParameterSchema) -> object:
             value = False
         else:
             raise ValueError("expected true or false")
-    elif schema.value_type == "string_list":
+    elif schema.value_type in {"string_list", "waiver_list"}:
         try:
             value = json.loads(raw)
         except json.JSONDecodeError as error:
-            raise ValueError("expected a JSON string array") from error
+            kind = "waiver" if schema.value_type == "waiver_list" else "string"
+            raise ValueError(f"expected a JSON {kind} array") from error
     else:
         raise ValueError(f"unsupported parameter type: {schema.value_type}")
     validate_value(value, schema)
@@ -625,6 +635,13 @@ def validate_value(value: object, schema: ParameterSchema) -> None:
         )
     elif schema.value_type == "boolean":
         valid_type = isinstance(value, bool)
+    elif schema.value_type == "waiver_list":
+        from fecompiler.tools.review.analyzer import review_waivers
+
+        _, invalid = review_waivers(value)
+        if invalid:
+            raise ValueError(invalid[0]["reason"])
+        valid_type = True
     elif schema.value_type == "string_list":
         valid_type = isinstance(value, list) and all(
             isinstance(item, str) for item in value
