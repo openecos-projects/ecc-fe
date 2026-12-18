@@ -103,7 +103,13 @@ manifest for this workspace at the selected destination. With
 `--allow-incomplete` the export records the blockers instead. Check the
 command result and `flow.status` before consuming the manifest.
 
-With `require_difftest`, every case must have a unique name, enabled comparison,
+Every CPU handoff requires a passing `cpu_tests` report with unique case names.
+For programs built from source, the recorded selection must be in `all` mode
+and match both the simulation report and the executed cases. For prebuilt
+images, the full image selection must be nonempty and match the reported
+case names and paths. These checks apply even without a project policy.
+
+With `require_difftest`, every case must also have enabled comparison,
 passed status, no first mismatch and integer counts satisfying
 `0 < compared <= commits`. The difference must equal the sum of the positive
 integer counts in `metrics.difftest.skipped`. Only boot code (`boot`) and

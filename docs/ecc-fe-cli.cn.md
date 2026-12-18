@@ -2070,6 +2070,9 @@ ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可�
 
   想让以后新建的运行都跑整套用例，用 `ecc-fe param set sim.cases all`。整套用例
   每个都写波形会占用很多磁盘（一次可达数 GB），可以同时设 `sim.dump_waveform false`。
+  即使没有配置 `[handoff]`，也会核对本次 CPU 程序选择记录与实际通过的用例，
+  拒绝单程序、漏跑、重复用例或缺少全套执行证据的报告。使用预编译映像时，
+  会核对映像路径与用例名。要求每个用例都完成差分时，请设置 `require_difftest = true`。
 - 默认还会用 slang 只凭清单内容把设计单独编译一遍，确认它离开前端环境也成立；
   不成立时报 `handoff_design_incomplete`，日志在 `standalone_check.log`。
 - `--allow-incomplete` 可以强行生成，清单里会标明 `incomplete` 和原因。

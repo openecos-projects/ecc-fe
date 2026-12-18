@@ -663,11 +663,13 @@ def test_a_cpu_is_handed_off_only_on_its_whole_test_suite() -> None:
         "reason": "ran a selection of the CPU test suite, not all of it",
     }
     assert blocker({**cpu, "sim_build_all_programs": True}, steps) is None
+    for key in ("sim_build_all_programs", "sim_all_tests"):
+        assert blocker({**cpu, key: "false"}, steps) is not None
     invalid = {**cpu, "sim_build_all_programs": True, "testbench_stimulus": "auto"}
     assert "SoC harness" in blocker(invalid, steps)["reason"]
-    # A design with its own testbench, or without simulation, has no suite.
+    # Only RTL designs may omit simulation.
     assert blocker({"frontend_design_kind": "generic_rtl"}, steps) is None
-    assert blocker(cpu, [{"step": "lint"}]) is None
+    assert blocker(cpu, [{"step": "lint"}])["step"] == "sim"
 
 
 def test_cpu_workspace_without_a_cpu_filelist_cannot_be_handed_off(tmp_path) -> None:

@@ -48,7 +48,7 @@ from fecompiler.tools.common.sv_module import (
     module_port_contract_from_files,
     strip_sv_comments,
 )
-from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path
+from fecompiler.tools.common.tool_config import config_list, config_text, resolve_config_path, tool_config
 from fecompiler.tools.slang.discovery import DiscoveryError, read_interface
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.program import invoked
@@ -172,11 +172,11 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
                     blockers.append({"step": "sim", "reason": "required reference comparison incomplete"})
             if gate and not all(_gate_passed(case) for case in cases):
                 blockers.append({"step": "sim", "reason": "required RTL-to-gate comparison incomplete"})
-    partial = None if blockers else _partial_suite_blocker(parameters, steps)
+    partial = None if blockers else _partial_suite_blocker(tool_config(workspace), steps)
     if partial is not None:
         blockers.append(partial)
     evidence = {}
-    if policy and not blockers:
+    if (policy or not rtl) and not blockers:
         policy_context = replace(context, workspace_mode=False, project_dir=parent) if parent else context
         evidence = _check_policy(policy, policy_context, workspace, flow.get("steps", []))
         blockers.extend({"step": "sim", "reason": reason} for reason in evidence["failures"])
@@ -452,7 +452,8 @@ def _check_policy(policy: dict, context: CommandContext, workspace: dict, steps:
             return {"failures": [f"coverage for {summary.get('run', 'project')}: {reason}"]}
         return {**summary, "trend": list(result.records[1:])}
     if (
-        policy.get("required_cases") or policy.get("require_strict") or policy.get("require_difftest")
+        workspace.get("frontend_design_kind") != GENERIC_RTL
+        or policy.get("required_cases") or policy.get("require_strict") or policy.get("require_difftest")
         or policy.get("require_plan") or not policy.get("allow_waivers", True)
     ):
         try:
@@ -513,10 +514,10 @@ def _partial_suite_blocker(
     if str(parameters.get("frontend_design_kind", "")).strip() == "generic_rtl":
         return None
     if not any(step["step"] == "sim" for step in steps):
-        return None
+        return {"step": "sim", "reason": "CPU simulation step missing from flow"}
     if has_testbench(parameters):
         return {"step": "sim", "reason": "CPU verification requires the SoC harness without testbench.*"}
-    if parameters.get("sim_build_all_programs") or parameters.get("sim_all_tests"):
+    if parameters.get("sim_build_all_programs") is True or parameters.get("sim_all_tests") is True:
         return None
     return {"step": "sim", "reason": "ran a selection of the CPU test suite, not all of it"}
 
