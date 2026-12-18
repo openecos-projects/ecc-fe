@@ -173,8 +173,14 @@ def finalize_review_report(
             waived_count += 1
 
     crossing = report.get("clockcross", {})
-    checked_crossings = crossing.get("status") in {"completed", "violations"}
     constraints = crossing.get("constraints", {})
+    limits = crossing.get("analysis_limits", {})
+    has_blackboxes = bool(limits.get("blackbox_instances"))
+    checked_crossings = (
+        crossing.get("status") in {"completed", "violations"}
+        and not has_blackboxes
+        and constraints.get("status") not in {"needs_review", "incomplete"}
+    )
     resolved = []
     for fingerprint, issue in previous_by_id.items():
         if fingerprint in current_ids:
@@ -202,6 +208,7 @@ def finalize_review_report(
         summary["clockcross"] = {
             "status": crossing["status"],
             "constraint_status": constraints.get("status", "unavailable"),
+            "blackbox_instances": len(limits.get("blackbox_instances", [])),
             "reason": crossing.get("reason", ""),
             "unwaived_errors": sum(
                 issue["origin"] == "clockcross" and issue["severity"] == "error"
@@ -248,7 +255,7 @@ def finalize_review_report(
         or (power and power["status"] != "estimated")
         or (timing and timing["status"] != "met")
         or (proof and proof["status"] != "proven")
-        or constraints.get("status") == "needs_review"
+        or constraints.get("status") == "needs_review" or has_blackboxes
     ):
         summary["status"] = "needs_attention"
     elif tool_limit or (crossing and not checked_crossings) or buddy_status not in {"disabled", "completed"}:

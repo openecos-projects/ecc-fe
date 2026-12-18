@@ -126,6 +126,15 @@ def _check_clockcross(
     if check["status"] in {"failed", "timeout"}:
         coverage["status"] = "incomplete"
     check["constraints"] = coverage
+    boxes = _blackbox_instances(netlist["modules"], module)
+    ignored = [
+        note for note in check["notes"]
+        if isinstance(note, str) and note.startswith("SDC:") and "were skipped" in note
+    ]
+    check["analysis_limits"] = {
+        "blackbox_instances": boxes,
+        "ignored_constraint_notes": ignored,
+    }
     issues = [_finding_issue(item, scripts) for item in findings]
     reset_logic = _reset_logic_issues(module)
     check["reset_logic_warnings"] = len(reset_logic)
@@ -134,6 +143,23 @@ def _check_clockcross(
     check["pulse_warnings"] = len(pulses)
     check["reset_bypass_warnings"] = len(bypasses)
     return check, issues + reset_logic + pulses + bypasses
+
+
+def _blackbox_instances(modules: dict, top: dict) -> list[dict]:
+    """List opaque instances retained after flattening, with source locations."""
+    types = {
+        name for name, module in modules.items()
+        if any(
+            str(module.get("attributes", {}).get(attr, 0)).lstrip("0") == "1"
+            for attr in ("blackbox", "whitebox")
+        )
+    }
+    return [
+        {"instance": name, "module": cell["type"],
+         **_source_location_from_attrs(cell.get("attributes"))}
+        for name, cell in sorted(top.get("cells", {}).items())
+        if cell.get("type") in types
+    ]
 
 
 def _clock_groups(domains: Any, related: list[str], inputs: set[str] | None = None) -> list[list[str]]:

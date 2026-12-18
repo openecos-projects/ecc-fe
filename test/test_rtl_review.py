@@ -1413,6 +1413,31 @@ def test_crossing_report_gate_waiver_and_failed_retries(tmp_path, monkeypatch):
     monkeypatch.setattr(crossings, "run_tool", lambda *a, **kw: ToolResult(124, "", timed_out=True))
     assert review(StateEnum.Incomplete)["clockcross"]["status"] == "timeout"
 
+    def probe_with_box(workspace, step, *, flat_netlist, parameters):
+        flat_netlist.write_text(json.dumps({"modules": {
+            "top": {"cells": {"u": {"type": "macro", "connections": {}}}},
+            "macro": {"attributes": {"blackbox": "1"}},
+        }}))
+        return {"status": "success", "top_module": "top"}
+
+    def clean(*args, **kwargs):
+        output = Path(args[0][args[0].index("--output") + 1])
+        output.write_text(json.dumps({
+            "tool": "clockcross", "version": "0.1.0", "top": "top", "passed": True,
+            "summary": {"error": 0, "warning": 0, "info": 0}, "stats": {}, "notes": [],
+            "findings": [],
+        }))
+        return ToolResult(0, "")
+
+    monkeypatch.setattr(crossings, "run_tool", check)
+    review(StateEnum.Success)
+    monkeypatch.setattr(crossings, "run_tool", clean)
+    monkeypatch.setattr(crossings, "run_structural_probe", probe_with_box)
+    report = review(StateEnum.Success)
+    assert report["summary"]["status"] == "needs_attention"
+    assert report["clockcross"]["analysis_limits"]["blackbox_instances"] == [{"instance": "u", "module": "macro"}]
+    assert not report["resolved_issues"]
+
 
 def test_review_checks_implicit_sdc_relations_and_keeps_explicit_errors(tmp_path, monkeypatch):
     from fecompiler.tools.common.process import ToolResult
