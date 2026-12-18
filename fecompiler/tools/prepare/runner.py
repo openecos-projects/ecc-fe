@@ -22,7 +22,8 @@ from fecompiler.tools.common.sv_module import (
 )
 from fecompiler.tools.fe.subflow import update_substep_ok
 from fecompiler.tools.prepare.subflow import PrepareSubFlowEnum, init_prepare_subflow
-from fecompiler.utility.json import json_read, json_write
+from fecompiler.utility.atomic_write import atomic_write_json
+from fecompiler.utility.json import json_read_strict
 
 
 ECOS_CPU_TOP = "cpu_top"
@@ -74,8 +75,8 @@ class PrepareStep(BaseStep):
                 outputs_persisted=True,
             ),
         }
-        json_write(step.output["json"], report)
-        json_write(step.report["step"], report)
+        atomic_write_json(step.output["json"], report)
+        atomic_write_json(step.report["step"], report)
         self._update_substep(step, PrepareSubFlowEnum.report.value, ok=True)
 
     def check_result(self, step: WorkspaceStep) -> bool:
@@ -289,8 +290,8 @@ class PrepareStep(BaseStep):
                 top_required=True,
             ),
         }
-        json_write(step.output["json"], report)
-        json_write(step.report["step"], report)
+        atomic_write_json(step.output["json"], report)
+        atomic_write_json(step.report["step"], report)
         self._update_substep(
             step,
             PrepareSubFlowEnum.collect_inputs.value,
@@ -462,8 +463,8 @@ class PrepareStep(BaseStep):
                 top_required=True,
             ),
         }
-        json_write(step.output["json"], report)
-        json_write(step.report["step"], report)
+        atomic_write_json(step.output["json"], report)
+        atomic_write_json(step.report["step"], report)
         self._update_substep(
             step,
             PrepareSubFlowEnum.collect_inputs.value,
@@ -618,7 +619,7 @@ class PrepareStep(BaseStep):
 
     def _write_prepared_manifest(self, step: WorkspaceStep, prepared: dict[str, Any]) -> Path:
         manifest_path = self._manifest_path(step)
-        json_write(manifest_path, prepared)
+        atomic_write_json(manifest_path, prepared)
         return manifest_path
 
     def _persist_workspace_input_filelist(
@@ -645,7 +646,7 @@ class PrepareStep(BaseStep):
 
         params_path = str(workspace.get("parameters_path", "")).strip()
         if params_path:
-            params = json_read(params_path)
+            params = json_read_strict(params_path)
             if replace_input:
                 params["input_filelist"] = str(merged_path)
             params["prepared_manifest"] = str(manifest_path)
@@ -655,7 +656,7 @@ class PrepareStep(BaseStep):
                 params["cpu_filelist"] = cpu_filelist
             if soc_filelist:
                 params["soc_filelist"] = soc_filelist
-            json_write(params_path, params)
+            atomic_write_json(params_path, params)
 
 
     @staticmethod

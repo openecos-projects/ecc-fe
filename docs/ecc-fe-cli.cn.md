@@ -115,11 +115,18 @@ ecc-fe run --run-id faster-sim --only sim
 这些选择器在原地继续已有的 run，不会新建；run 不存在时报 `run_not_found`。run 的参数在
 创建时就固定了，之后改 `[params]` 不会影响它，要换参数请用 `--run-id` 新建一个 run。
 
-Linux 上如果主程序被强制终止，可先用 `ecc-fe status --run-id faster-sim` 查看状态，再用 `ecc-fe run --run-id faster-sim --resume` 恢复。将示例运行名换成实际值。`status` 只读。恢复时，ECC-FE 先取得工作区锁，按步骤内的会话记录清理残留工具进程，再重跑未完成的步骤。已占用的工作区会拒绝另一次运行。清理依赖可读取的 `/proc` 与会话记录，不扫描工作区外的自定义程序构建目录。
+Linux 上如果主程序被强制终止，可先用 `ecc-fe status --run-id faster-sim` 查看状态，再用 `ecc-fe run --run-id faster-sim --resume` 恢复。将示例运行名换成实际值。`status` 只读。恢复时，ECC-FE 先取得工作区锁，按步骤内的会话记录清理残留工具进程，再重跑未完成的步骤。
+
+如果决定放弃旧结果，`run --overwrite` 和 `runs delete` 也会在移走旧目录前清理残留工具。
+工作区仍被占用时，恢复、覆盖和删除都会返回 `workspace_busy`。清理依赖可读取的 `/proc`
+与会话记录，使用会话标识和工具记录的原始目录核对进程，不扫描工作区外的自定义程序构建目录。
 
 重新仿真时会清除上一轮的当前报告，保留 CPU 已归档的历史运行。CPU 和通用 RTL 都会核对 `sim_verilator/report/sim.rpt` 里的 `cases_sha256` 与本轮 `cases.json` 的文件摘要。仅有成功日志、用例字段 `ok` 为字符串或报告内容变化时，不能据此判定通过。旧版报告缺少摘要时可用 `ecc-fe run --run-id faster-sim --from sim` 重新生成。
 
-如果 `ecc-fe report failure --run-id faster-sim --json` 显示 `io_error`，先查看错误信息里的文件路径和系统错误码。例如 `Errno 28` 表示没有可用空间。排除原因后再执行 `--resume`。若连工作区状态也无法写入，保留终端报错，恢复磁盘空间后再检查运行状态。
+重跑时，ECC-FE 在清理旧报告之前先将要重跑的步骤及其下游标记为未完成。即使清理失败，
+也不能用上一次的成功结果通过默认交接。如果 `ecc-fe report failure --run-id faster-sim --json`
+显示 `io_error`，先查看错误信息里的文件路径和系统错误码。例如 `Errno 28` 表示没有可用空间。
+排除原因后再执行 `--resume`。若连工作区状态也无法写入，保留终端报错，恢复磁盘空间后再检查运行状态。
 
 已存在的 run 默认不会被覆盖；确认替换时显式使用 `--overwrite`。覆盖前 CLI 会
 验证目标确实是 ECC-FE run，并拒绝项目根目录、`runs/` 容器、内部模板及符号链接

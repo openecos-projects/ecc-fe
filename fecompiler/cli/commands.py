@@ -1642,8 +1642,13 @@ def status(command_input: CommandInput, context: CommandContext) -> CommandResul
         state = normalize_state(step.get("state"))
         if state == "ongoing" and owner is None:
             state = "interrupted"
+            # Keep project checks and the exact run even if the working
+            # directory or the configured default changes before resuming.
             summary["resume_cmd"] = disclosure_cmd(
-                "ecc-fe run --resume", context.workspace_dir
+                "ecc-fe run --resume",
+                context.workspace_dir if context.workspace_mode else None,
+                project=context.project_dir,
+                run_id=None if context.workspace_mode else context.run_id or "default",
             )
         record: dict[str, object] = {
             "kind": "step",

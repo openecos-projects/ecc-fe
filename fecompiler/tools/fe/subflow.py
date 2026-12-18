@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from fecompiler.data.step import StateEnum
-from fecompiler.utility.json import json_read, json_write
+from fecompiler.utility.atomic_write import atomic_write_json
+from fecompiler.utility.json import json_read
 
 
 def init_subflow(workspace_step: Any) -> None:
@@ -18,14 +19,15 @@ def init_subflow(workspace_step: Any) -> None:
     else:
         workspace_step.subflow["steps"] = []
         if path:
-            json_write(path, workspace_step.subflow)
+            atomic_write_json(path, workspace_step.subflow)
 
 
 def save_subflow(workspace_step: Any) -> bool:
     """Persist workspace_step.subflow to its JSON file."""
     path = workspace_step.subflow.get("path", "")
     if path:
-        return json_write(path, workspace_step.subflow)
+        atomic_write_json(path, workspace_step.subflow)
+        return True
     return False
 
 

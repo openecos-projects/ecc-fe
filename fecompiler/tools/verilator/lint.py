@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fecompiler.data.workspace import WorkspaceStep
-from fecompiler.tools.common.process import run_tool, tool_timeout
+from fecompiler.tools.common.process import run_tool, tool_exit_reason, tool_timeout
 from fecompiler.tools.common.rtl_inputs import (
     incdirs,
     rtl_files,
@@ -36,7 +36,8 @@ from fecompiler.tools.common.tool_config import (
     design_parameter_overrides,
     tool_config,
 )
-from fecompiler.utility.json import json_read, json_write
+from fecompiler.utility.atomic_write import atomic_write_json
+from fecompiler.utility.json import json_read
 
 LINT_PROFILES = {
     # Every Verilator lint and style warning.
@@ -122,9 +123,11 @@ class VerilatorLintStep(BaseStep):
                 session_dir=Path(step.log["dir"]),
             )
             returncode = result.returncode
-            output = result.output.strip() or "lint OK"
+            output = result.output.strip()
             if result.timed_out:
                 output += f"\n%Error: verilator lint did not finish within {timeout:g}s"
+            elif not output:
+                output = f"%Error: verilator lint {tool_exit_reason(returncode)}" if returncode else "lint OK"
         except OSError as exc:
             returncode = 127
             output = f"%Error: failed to execute verilator: {exc}"
@@ -162,7 +165,7 @@ class VerilatorLintStep(BaseStep):
             log_content,
             summary_path=lint_summary_path,
         )
-        json_write(lint_summary_path, lint_summary)
+        atomic_write_json(lint_summary_path, lint_summary)
         gate = lint_summary["baseline"]
         if gate["gate"] == "failed":
             # Say why lint failed where the run output and `log` show it.
@@ -174,7 +177,7 @@ class VerilatorLintStep(BaseStep):
             with lint_path.open("a", encoding="utf-8") as stream:
                 stream.write(f"\necc-fe: lint baseline gate failed: {reason}\n")
         lint_ok = lint_summary["status"] == "pass"
-        json_write(step.report["step"], {
+        atomic_write_json(step.report["step"], {
             "lint": "pass" if lint_ok else "fail",
             "report": str(lint_path),
             "summary": str(lint_summary_path),

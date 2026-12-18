@@ -91,27 +91,26 @@ class EngineFlow:
         workspace_data.save_flow(Path(self.workspace["flow_path"]), self.flow)
 
     def clear_states(self) -> None:
-        for step in self.flow.get("steps", []):
-            self._clear_step_qor(step)
-            self._reset_step_config(step)
+        steps = self.flow.get("steps", [])
+        for step in steps:
             step["state"] = StateEnum.Unstart.value
-            step["runtime"] = ""
-            step.pop("runtime_s", None)
-            step["peak memory (mb)"] = 0
+            _forget_result(step)
             step["info"] = {}
-            step.pop("provenance", None)
         self.save()
+        self._clear_invalidated_outputs(steps)
 
     def refresh_stale_states(self) -> bool:
         """Invalidate successful steps whose inputs, config, tools, or upstream changed."""
-        changed = False
+        invalidated = []
         for step, reason, stale_from in stale_steps(
             self.workspace, self.flow.get("steps", [])
         ):
-            changed |= self._mark_step_stale(step, reason, stale_from)
-        if changed:
+            if self._mark_step_stale(step, reason, stale_from):
+                invalidated.append(step)
+        if invalidated:
             self.save()
-        return changed
+            self._clear_invalidated_outputs(invalidated)
+        return bool(invalidated)
 
     def clear_stale_ongoing_states(self) -> bool:
         changed = False
@@ -129,8 +128,7 @@ class EngineFlow:
         directory = self._step_directory(step)
         stop_step_sessions(directory)
         step["state"] = StateEnum.Incomplete.value
-        step["runtime"] = step.get("runtime") or ""
-        step.setdefault("peak memory (mb)", 0)
+        _forget_result(step)
         info = step.get("info")
         if isinstance(info, dict):
             info.pop("runtime_operation", None)
@@ -157,6 +155,8 @@ class EngineFlow:
         if step is None:
             return False
         step["state"] = state.value
+        if state == StateEnum.Incomplete:
+            step.pop("provenance", None)
         if runtime is not None:
             step["runtime"] = runtime
         if runtime_seconds is not None:
@@ -177,6 +177,7 @@ class EngineFlow:
             raise RuntimeError(f"cannot persist runtime operation marker for {step.name}({step.tool})")
         marker = getattr(observer, "runtime_operation", None)
         flow_step["state"] = StateEnum.Ongoing.value
+        _forget_result(flow_step)
         info = flow_step.get("info")
         if not isinstance(info, dict):
             info = {}
@@ -268,16 +269,30 @@ class EngineFlow:
                 on_reused(ws_step)
             return StateEnum.Success
 
-        self._mark_downstream_stale(step_name, "upstream step is being rerun")
         upstream = self._upstream_provenance(step_name)
         provenance = build_step_provenance(self.workspace, ws_step.name, ws_step.tool, upstream)
         provenance["started_at"] = _utc_now()
         self._clear_step_stale(flow_step)
+        downstream = self._mark_downstream_stale(step_name, "upstream step is being rerun")
         start = time.time()
-        self._step_usage = StepUsage()
-        initial_qor_source_revision = step_qor_source_revision(ws_step)
-        clear_step_qor(ws_step.directory)
+        # Persist the whole invalidation before removing any old reports.
+        # Even the first unlink can fail or be interrupted.
         self._start_step(ws_step, observer, start)
+        try:
+            self._clear_invalidated_outputs(downstream)
+            clear_step_qor(ws_step.directory)
+            initial_qor_source_revision = step_qor_source_revision(ws_step)
+        except BaseException as error:
+            if isinstance(error, OSError):
+                flow_step["info"]["io_error"] = str(error)
+            self.set_state(
+                name=ws_step.name,
+                tool=ws_step.tool,
+                state=StateEnum.Incomplete,
+                clear_runtime_operation=True,
+            )
+            raise
+        self._step_usage = StepUsage()
         self._flow_logger.info("[START]   %-20s  tool=%s", step_name, ws_step.tool)
         restore_signal_handlers = _install_interruption_handlers()
         from fecompiler.runtime.subflow_events import subflow_observer
@@ -296,8 +311,6 @@ class EngineFlow:
                 self._flow_logger.info("[SUCCESS] %-20s  elapsed=%s", step_name, runtime)
                 return StateEnum.Success
             self._finish_step(ws_step, StateEnum.Incomplete, runtime)
-            flow_step.pop("provenance", None)
-            self.save()
             self._flow_logger.warning("[FAILED]  %-20s  elapsed=%s", step_name, runtime)
             return StateEnum.Incomplete
         except Exception as error:
@@ -315,16 +328,12 @@ class EngineFlow:
                     logger.exception("failed to write failure QoR artifacts for step %r", step_name)
                     clear_step_qor(ws_step.directory)
             self._finish_step(ws_step, StateEnum.Incomplete, runtime)
-            flow_step.pop("provenance", None)
-            self.save()
             self._flow_logger.error("[ERROR]   %-20s  elapsed=%s", step_name, runtime)
             return StateEnum.Incomplete
         except BaseException as exc:
             runtime = _format_runtime(time.time() - start)
             clear_step_qor(ws_step.directory)
             self._finish_step(ws_step, StateEnum.Incomplete, runtime)
-            flow_step.pop("provenance", None)
-            self.save()
             if _is_interruption(exc):
                 self._flow_logger.warning("[CANCEL]  %-20s  elapsed=%s", step_name, runtime)
             else:
@@ -377,17 +386,16 @@ class EngineFlow:
                 upstream = None
         return upstream
 
-    def _mark_downstream_stale(self, step_name: str, reason: str) -> None:
+    def _mark_downstream_stale(self, step_name: str, reason: str) -> list[dict[str, Any]]:
         found = False
-        changed = False
+        invalidated = []
         for step in self.flow.get("steps", []):
             if step.get("name") == step_name:
                 found = True
                 continue
-            if found:
-                changed |= self._mark_step_stale(step, reason, step_name)
-        if changed:
-            self.save()
+            if found and self._mark_step_stale(step, reason, step_name):
+                invalidated.append(step)
+        return invalidated
 
     def _mark_step_stale(
         self, step: dict[str, Any], reason: str, stale_from: str
@@ -395,7 +403,6 @@ class EngineFlow:
         if step.get("state") == StateEnum.Ongoing.value:
             return False
         info = step.get("info") if isinstance(step.get("info"), dict) else {}
-        self._clear_step_qor(step)
         if (
             step.get("state") == StateEnum.Unstart.value
             and "provenance" not in step
@@ -411,14 +418,10 @@ class EngineFlow:
         )
         if already_stale:
             return False
-        self._reset_step_config(step)
         step["state"] = StateEnum.Unstart.value
-        step["runtime"] = ""
-        step.pop("runtime_s", None)
-        step["peak memory (mb)"] = 0
+        _forget_result(step)
         info.update({"stale": True, "stale_reason": reason, "stale_from": stale_from})
         step["info"] = info
-        step.pop("provenance", None)
         return True
 
     def _step_directory(self, step: dict[str, Any]) -> Path:
@@ -426,11 +429,11 @@ class EngineFlow:
             step["name"], step["tool"]
         )
 
-    def _reset_step_config(self, step: dict[str, Any]) -> None:
-        builder.reset_step_config(self._step_directory(step))
-
-    def _clear_step_qor(self, step: dict[str, Any]) -> None:
-        clear_step_qor(self._step_directory(step))
+    def _clear_invalidated_outputs(self, steps: list[dict[str, Any]]) -> None:
+        for step in steps:
+            directory = self._step_directory(step)
+            clear_step_qor(directory)
+            builder.reset_step_config(directory)
 
     @staticmethod
     def _clear_step_stale(step: dict[str, Any]) -> None:
@@ -438,6 +441,13 @@ class EngineFlow:
         for key in ("stale", "stale_reason", "stale_from"):
             info.pop(key, None)
         step["info"] = info
+
+
+def _forget_result(step: dict[str, Any]) -> None:
+    step["runtime"] = ""
+    step.pop("runtime_s", None)
+    step["peak memory (mb)"] = 0
+    step.pop("provenance", None)
 
 
 def stale_steps(

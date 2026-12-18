@@ -7,7 +7,9 @@ import shutil
 import uuid
 from pathlib import Path
 
+from fecompiler.allflow.steps import step_definitions
 from fecompiler.cli.workspace_access import load_existing_workspace, workspace_markers
+from fecompiler.tools.common.process import stop_step_sessions
 
 TEMPLATE_RELATIVE = Path(".ecc-fe") / "template"
 _STAGING_MARK = ".staging-"
@@ -84,6 +86,13 @@ def stage_workspace_replacement(source: str, destination: str) -> str:
     return str(staging)
 
 
+def stop_run_sessions(run_dir: Path) -> None:
+    """Under the run lock, stop abandoned tools while their original paths still exist."""
+    # Use registered locations even when flow.json is stale or incomplete.
+    for step in step_definitions():
+        stop_step_sessions(step.directory(run_dir))
+
+
 def publish_workspace_replacement(staging: str, destination: str) -> None:
     """Swap a staged workspace in for the run it replaces.
 
@@ -94,6 +103,7 @@ def publish_workspace_replacement(staging: str, destination: str) -> None:
     retired = destination_path.with_name(
         f".{destination_path.name}{_RETIRED_MARK}{uuid.uuid4().hex[:8]}"
     )
+    stop_run_sessions(destination_path)
     os.rename(destination_path, retired)
     try:
         os.rename(staging, destination_path)

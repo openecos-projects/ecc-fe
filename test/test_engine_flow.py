@@ -23,6 +23,7 @@ from fecompiler.cli.workspace import _apply_default_sim_smoke_suite, _apply_sim_
 from fecompiler.soc.registry import soc_runtime_options
 from fecompiler.allflow.builder import DEFAULT_FLOW_STEPS
 from fecompiler.allflow.profile import GENERIC_RTL
+from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.common.rtl_inputs import (
     prepared_inputs_current,
     rtl_files,
@@ -670,6 +671,45 @@ def test_run_step_interruption_clears_ongoing_state(tmp_path, monkeypatch):
     assert all(not path.exists() for path in stale_paths)
 
 
+def test_rerun_drops_previous_measurements_and_provenance_before_tool_start(tmp_path, monkeypatch):
+    engine, ws = _build_engine(tmp_path)
+    assert engine.run_step(FIRST_STEP) == StateEnum.Success
+    observed = {}
+
+    def interrupt(_step):
+        observed.update(json.loads(Path(ws["flow_path"]).read_text())["steps"][0])
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(engine, "_run_single_step", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        engine.run_step(FIRST_STEP, rerun=True)
+
+    assert observed["state"] == "Ongoing"
+    assert observed["runtime"] == "" and observed["peak memory (mb)"] == 0
+    assert "runtime_s" not in observed and "provenance" not in observed
+    stored = json.loads(Path(ws["flow_path"]).read_text())["steps"][0]
+    assert stored["state"] == "Incomplete" and "provenance" not in stored
+
+
+def test_stale_cleanup_failure_persists_invalidation_before_touching_reports(tmp_path, monkeypatch):
+    engine, ws = _build_engine(tmp_path)
+    assert engine.run_step(FIRST_STEP) == StateEnum.Success
+    source = Path(ws["origin_verilog"])
+    original = source.read_bytes()
+    source.write_bytes(original + b"// edit\n")
+
+    def fail_cleanup(_directory):
+        raise OSError("cannot clear old quality reports")
+
+    monkeypatch.setattr("fecompiler.engine.flow.clear_step_qor", fail_cleanup)
+    with pytest.raises(OSError, match="cannot clear"):
+        engine.refresh_stale_states()
+    source.write_bytes(original)
+    stored = json.loads(Path(ws["flow_path"]).read_text())["steps"][0]
+    assert stored["state"] == "Unstart" and stored["info"]["stale"] is True
+    assert "provenance" not in stored
+
+
 def test_run_step_interruption_after_qor_publication_clears_artifacts(
     tmp_path,
     monkeypatch,
@@ -813,6 +853,59 @@ def test_qor_publication_failure_cannot_finish_step_successfully(tmp_path, monke
     assert engine.get_step(FIRST_STEP, FIRST_TOOL)["state"] == StateEnum.Incomplete.value
 
 
+@pytest.mark.parametrize(("name", "relative"), [
+    ("prepare", "output/prepared_inputs.json"),
+    ("prepare", "report/prepare.rpt"),
+    ("prepare", "subflow.json"),
+    ("review", "report/rtl_review.json"),
+    ("review", "report/review.rpt"),
+    ("elab", "report/elab_summary.json"),
+    ("elab", "report/elab.rpt"),
+    ("lint", "report/lint_summary.json"),
+    ("lint", "report/lint.rpt"),
+])
+def test_failed_report_replace_cannot_reuse_previous_success(tmp_path, monkeypatch, name, relative):
+    engine, ws = _build_engine(tmp_path)
+    code = 0
+    for runner in ("slang.runner", "verilator.lint"):
+        monkeypatch.setattr(f"fecompiler.tools.{runner}.run_tool", lambda *a, **kw: ToolResult(code, ""))
+    assert engine.run_step("prepare") == StateEnum.Success
+    if name != "prepare":
+        assert engine.run_step(name) == StateEnum.Success
+    target = Path(engine.get_workspace_step(name).directory) / relative
+    assert target.is_file()
+    replace = os.replace
+
+    def disk_full(source, destination):
+        if Path(destination) == target:
+            raise OSError(28, "No space left on device", str(target))
+        return replace(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", disk_full)
+        # A failed compiler run must never inherit an older passing summary.
+        if relative.endswith("_summary.json"):
+            code = 19
+        assert engine.run_step(name, rerun=True) == StateEnum.Incomplete
+
+    step = next(s for s in json.loads(Path(ws["flow_path"]).read_text())["steps"] if s["name"] == name)
+    assert step["state"] == "Incomplete" and "provenance" not in step
+    assert str(target) in step["info"]["io_error"]
+    code = 0
+    assert engine.run_step(name) == StateEnum.Success
+    assert "io_error" not in engine.get_step(name, step["tool"])["info"]
+
+
+def test_prepare_does_not_replace_damaged_parameters_after_loading(tmp_path):
+    engine, ws = _build_engine(tmp_path)
+    parameters = Path(ws["parameters_path"])
+    damaged = b'{"Design":"chip","Top module":'
+    parameters.write_bytes(damaged)
+
+    assert engine.run_step("prepare") == StateEnum.Incomplete
+    assert parameters.read_bytes() == damaged
+
+
 def test_run_step_persists_and_clears_runtime_operation_marker(tmp_path, monkeypatch):
     engine, ws = _build_engine(tmp_path)
     observed_marker = None
@@ -849,14 +942,21 @@ def test_clear_stale_ongoing_states_marks_incomplete(tmp_path):
     stale_detail = Path(workspace_step.report["dir"]) / "frontend_detail.json"
     stale_qor.write_text('{"generation":"stale"}', encoding="utf-8")
     stale_detail.write_text('{"qor":{"generation":"stale"}}', encoding="utf-8")
-    engine.set_state(name=FIRST_STEP, tool=FIRST_TOOL, state=StateEnum.Ongoing)
+    engine.set_state(
+        name=FIRST_STEP, tool=FIRST_TOOL, state=StateEnum.Ongoing,
+        runtime="00:00:42", runtime_seconds=42.1, peak_memory=50.0,
+    )
+    engine.get_step(FIRST_STEP, FIRST_TOOL)["provenance"] = {"signature": "previous run"}
     engine.get_step(FIRST_STEP, FIRST_TOOL).setdefault("info", {})["runtime_operation"] = {
         "schema": 1,
     }
     engine.save()
 
     assert engine.clear_stale_ongoing_states() is True
-    assert engine.get_step(FIRST_STEP, FIRST_TOOL)["state"] == "Incomplete"
+    recovered = engine.get_step(FIRST_STEP, FIRST_TOOL)
+    assert recovered["state"] == "Incomplete"
+    assert recovered["runtime"] == "" and recovered["peak memory (mb)"] == 0
+    assert "runtime_s" not in recovered and "provenance" not in recovered
     assert "runtime_operation" not in engine.get_step(FIRST_STEP, FIRST_TOOL)["info"]
     assert not stale_qor.exists()
     assert not stale_detail.exists()
@@ -3390,6 +3490,29 @@ def test_build_all_programs_emit_separate_case_images(tmp_path, monkeypatch):
     cases = _sim_cases_from_images(images, ["--diff"])
     assert [case["name"] for case in cases] == ["add.soc", "bit.soc"]
     assert all("--timeout-ok" not in case["args"] for case in cases)
+
+
+@pytest.mark.parametrize(("step", "runner", "success_text"), [
+    ("elab", "fecompiler.tools.slang.runner", "Build succeeded"),
+    ("lint", "fecompiler.tools.verilator.lint", "lint OK"),
+])
+@pytest.mark.parametrize(("code", "reason"), [(19, "code 19"), (-15, "signal 15"), (0, "")])
+def test_quiet_tool_exit_reports_its_actual_outcome(
+    tmp_path, monkeypatch, step, runner, success_text, code, reason
+):
+    engine, _ = _build_engine(tmp_path)
+    monkeypatch.setattr(f"{runner}.run_tool", lambda *a, **kw: ToolResult(code, "  \n"))
+    state = engine.run_step(step)
+    report = Path(engine.get_workspace_step(step).report["dir"])
+    output = (report / "log.txt").read_text()
+    summary = json.loads((report / f"{step}_summary.json").read_text())
+    if code == 0:
+        assert state == StateEnum.Success and success_text in output
+    else:
+        assert state == StateEnum.Incomplete
+        assert success_text not in output and reason in output
+        assert summary["summary"]["errors"] > 0
+        assert reason in summary["diagnostics"][0]["message"]
 
 
 def test_elab_check_result_rejects_20_errors_log(tmp_path):

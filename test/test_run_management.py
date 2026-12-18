@@ -6,6 +6,10 @@ import hashlib
 import json
 import os
 import shlex
+import signal
+import subprocess
+import sys
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -124,6 +128,24 @@ def test_runs_list_on_a_new_project_is_empty_and_says_what_to_do(project, capsys
     assert records[0]["next_cmd"].startswith("ecc-fe run")
 
 
+@pytest.mark.parametrize("name", ["default", "experiment"])
+def test_interrupted_status_resumes_the_same_project_run(project, capsys, monkeypatch, name):
+    run = _create_run(capsys, project, name)
+    _set_states(run, prepare=StateEnum.Ongoing)
+    flow = run / "home/flow.json"
+    stored = flow.read_bytes()
+    monkeypatch.chdir(project)
+    selector = [] if name == "default" else ["--project", str(project), "--run-id", name]
+    code, records = _call(capsys, "status", *selector)
+    assert code == 0 and records[0]["state"] == "interrupted"
+    command = shlex.split(records[0]["resume_cmd"])
+    assert command == ["ecc-fe", "run", "--resume", "--project", str(project), "--run-id", name]
+    assert flow.read_bytes() == stored
+    monkeypatch.chdir(project.parent)
+    code, resumed = _call(capsys, *command[1:])
+    assert code == 0 and resumed[-1]["workspace"] == str(run)
+
+
 def test_runs_list_marks_a_broken_run_instead_of_failing(project, capsys) -> None:
     run_dir = _create_run(capsys, project, "default")
     (run_dir / "home" / "flow.json").write_text("{", encoding="utf-8")
@@ -134,7 +156,8 @@ def test_runs_list_marks_a_broken_run_instead_of_failing(project, capsys) -> Non
     assert records[1]["state"] == "unreadable"
 
 
-def test_runs_commands_need_a_project(tmp_path, capsys) -> None:
+def test_runs_commands_need_a_project(tmp_path, capsys, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     exit_code, records = _call(capsys, "runs", "list", "--project", str(tmp_path))
 
     assert exit_code == 1
@@ -152,6 +175,40 @@ def test_runs_delete_removes_the_run_and_its_lock_file(project, capsys) -> None:
     assert sorted(path.name for path in (project / "runs").iterdir() if "old" in path.name) == []
     assert keep.is_dir()
     assert (project / ".ecc-fe" / "template").is_dir()
+
+
+@pytest.mark.parametrize("action", ["overwrite", "delete"])
+def test_retiring_an_interrupted_run_stops_only_its_tools(project, capsys, action):
+    run = _create_run(capsys, project, "old")
+    other = _create_run(capsys, project, "other")
+    _set_states(run, sim=StateEnum.Ongoing)
+    token = uuid.uuid4().hex
+    session = step_directory(run, "sim") / "log/case-sessions/1"
+    session.mkdir(parents=True, exist_ok=True)
+    (session / ".tool-session").write_text(token)
+    # A copied run can contain the same marker as the original.
+    original = step_directory(other, "sim") / "log/case-sessions/1"
+    original.mkdir(parents=True, exist_ok=True)
+    (original / ".tool-session").write_text(token)
+
+    def start(directory):
+        env = dict(os.environ, ECOS_FE_TOOL_SESSION=token, ECOS_FE_TOOL_SESSION_DIR=str(directory))
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env=env)
+
+    with start(session) as abandoned, start(original) as live:
+        try:
+            if action == "overwrite":
+                code, records = _call(capsys, "run", "--project", str(project), "--run-id", "old", "--overwrite")
+            else:
+                code, records = _call(capsys, "runs", "delete", "old", "--project", str(project))
+            assert code == 0, records
+            assert abandoned.wait(timeout=3) == -signal.SIGKILL
+            assert live.poll() is None
+            assert (original / ".tool-session").read_text() == token
+        finally:
+            for process in (abandoned, live):
+                if process.poll() is None:
+                    process.kill()
 
 
 def test_runs_delete_reports_each_run_and_fails_if_any_is_missing(project, capsys) -> None:

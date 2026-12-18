@@ -12,7 +12,8 @@ from fecompiler.tools.review.analyzer import build_rtl_review, finalize_review_r
 from fecompiler.tools.review.crossings import run_review_probes
 from fecompiler.tools.review.mapping import run_mapping
 from fecompiler.tools.review.subflow import ReviewSubFlowEnum, init_review_subflow
-from fecompiler.utility.json import json_read, json_write
+from fecompiler.utility.atomic_write import atomic_write_json
+from fecompiler.utility.json import json_read
 
 
 class RtlReviewStep(BaseStep):
@@ -88,17 +89,17 @@ class RtlReviewStep(BaseStep):
         output_path = Path(step.output["json"])
         log_path = Path(step.log["file"])
 
-        json_write(review_path, report)
-        json_write(output_path, report)
+        atomic_write_json(review_path, report)
+        atomic_write_json(output_path, report)
         summary_md_path.write_text(_format_summary_markdown(report), encoding="utf-8")
         status = "Success" if _review_passed(report) else "Incomplete"
-        json_write(metrics_path, {
+        atomic_write_json(metrics_path, {
             "step": step.name,
             "status": status,
             "summary": report.get("summary", {}),
             "metrics": report.get("metrics", {}),
         })
-        json_write(summary_path, {
+        atomic_write_json(summary_path, {
             "review": "pass" if status == "Success" else "fail",
             "report": str(review_path),
             "summary": report.get("summary", {}),

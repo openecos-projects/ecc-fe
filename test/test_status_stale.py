@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from fecompiler.analysis import write_step_qor
 from fecompiler.cli import main as cli_main
 from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, load_workspace
 from fecompiler.engine.flow import EngineFlow, stale_steps, step_output_fingerprint
@@ -69,6 +70,62 @@ def test_up_to_date_results_are_not_stale(workspace_dir, capsys) -> None:
     assert "stale_steps" not in records[0]
     assert "resume_cmd" not in records[0]
     assert all("stale" not in record for record in records[1:])
+
+
+@pytest.mark.parametrize(("selector", "blocked", "restart"), [
+    (["--only", "lint", "--force"], "lint_verilator/analysis/qor_metrics.json", "lint"),
+    (["--only", "lint", "--force"], "lint_verilator/report/frontend_detail.json", "lint"),
+    (["--from", "elab"], "lint_verilator/analysis/qor_metrics.json", "elab"),
+    (["--rerun"], "prepare_fe/analysis/qor_metrics.json", "prepare"),
+])
+def test_cleanup_failure_cannot_hand_off_the_previous_success(
+    tmp_path, monkeypatch, capsys, selector, blocked, restart
+):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    project = tmp_path / "project"
+    rtl = tmp_path / "top.v"
+    rtl.write_text("module top(input clk); endmodule\n")
+    run = project / "runs/default"
+    target = run / blocked
+
+    def call(*args, code=0):
+        assert cli_main.run([*args, "--json"]) == code
+        return json.loads(capsys.readouterr().out)["records"]
+
+    call("init", str(project), "--kind", "rtl", "--top", "top", "--clock", "clk", "--rtl", str(rtl))
+    args = ["--project", str(project)]
+    call("run", *args, "--to", "prepare")
+    workspace = load_workspace(str(run))
+    lint = build_step(workspace=workspace, step_name="lint", tool="verilator")
+    write_step_qor(lint, workspace, True)
+    if target.name == "frontend_detail.json":
+        target.write_text('{"state":"Success"}')
+    _mark_succeeded(run, 4)
+    assert call("report", "qor", *args)[0]["freshness"] == "current"
+    call("handoff", *args, "--no-check")
+    manifest = project / "handoff/default/handoff.json"
+    assert manifest.is_file()
+
+    unlink = Path.unlink
+
+    def deny_cleanup(path, *args, **kwargs):
+        if path == target:
+            raise PermissionError("cannot remove old report")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", deny_cleanup)
+    call("run", *args, *selector, code=1)
+    disk = json.loads(_flow_path(run).read_text())["steps"]
+    step = next(s for s in disk if s["name"] == restart)
+    reset = selector == ["--rerun"]
+    assert step["state"] == ("Unstart" if reset else "Incomplete")
+    if not reset:
+        assert "cannot remove old report" in step["info"]["io_error"]
+    assert "provenance" not in step
+    report, = call("report", "qor", *args, code=0 if reset else 1)
+    assert report["freshness"] != "current"
+    assert call("handoff", *args, "--no-check", code=1)[0]["error"] == "handoff_not_ready"
+    assert not manifest.exists()
 
 
 @pytest.mark.parametrize(("variable", "expected"), [

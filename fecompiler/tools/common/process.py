@@ -58,6 +58,13 @@ class ToolResult:
     truncated: bool = False
 
 
+def tool_exit_reason(returncode: int) -> str:
+    """Describe a silent tool exit using the subprocess return code convention."""
+    if returncode < 0:
+        return f"terminated by signal {-returncode}"
+    return f"exited with code {returncode}"
+
+
 def tool_timeout(kind: str) -> float | None:
     """Return the wall-clock limit for one kind of tool call, or None for no limit."""
     default = _DEFAULT_TIMEOUT_SECONDS[kind]
@@ -270,4 +277,7 @@ def _process_ids() -> list[int]:
     return [int(name) for name in names if name.isdigit() and int(name) != os.getpid()]
 
 
-__all__ = ["TIMEOUT_RETURNCODE", "ToolResult", "run_tool", "stop_session", "stop_step_sessions", "tool_timeout"]
+__all__ = [
+    "TIMEOUT_RETURNCODE", "ToolResult", "run_tool", "stop_session", "stop_step_sessions",
+    "tool_exit_reason", "tool_timeout",
+]

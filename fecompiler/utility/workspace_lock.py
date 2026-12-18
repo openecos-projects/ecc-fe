@@ -136,6 +136,9 @@ def discard_workspace_lock(directory: str | Path) -> bool:
         return False
     try:
         with workspace_lock(path):
+            # Another command may have created the workspace since our probe.
+            if path.exists():
+                return False
             workspace_lock_path(path).unlink(missing_ok=True)
     except (WorkspaceBusyError, OSError):
         return False
@@ -149,19 +152,24 @@ def _resolved(directory: str | Path) -> Path:
 def _acquire(path: Path) -> int | None:
     if fcntl is None:
         return None
-    descriptor = _open_lock_file(path)
-    if descriptor is None:
-        return None
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as error:
-        owner = _read_owner(descriptor)
+    while (descriptor := _open_lock_file(path)) is not None:
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                if error.errno in {errno.EAGAIN, errno.EACCES}:
+                    raise WorkspaceBusyError(path, _read_owner(descriptor)) from None
+                raise
+            # A delete or orphan sweep can unlink the file between open and
+            # flock. Only a lock still reachable by other commands protects us.
+            if os.fstat(descriptor).st_nlink:
+                _write_owner(descriptor)
+                return descriptor
+        except BaseException:
+            os.close(descriptor)
+            raise
         os.close(descriptor)
-        if error.errno in {errno.EAGAIN, errno.EACCES}:
-            raise WorkspaceBusyError(path, owner) from None
-        raise
-    _write_owner(descriptor)
-    return descriptor
+    return None
 
 
 def _open_lock_file(path: Path) -> int | None:
