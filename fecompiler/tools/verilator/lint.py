@@ -12,6 +12,7 @@ from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.common.rtl_inputs import (
     incdirs,
     rtl_files,
+    rtl_source_key,
     verilator_incdir_args,
     verilator_library_args,
     verilator_lint_define_args,
@@ -33,6 +34,7 @@ from fecompiler.tools.common.tool_config import (
     config_paths,
     config_text,
     design_parameter_overrides,
+    tool_config,
 )
 from fecompiler.utility.json import json_read, json_write
 
@@ -42,7 +44,7 @@ LINT_PROFILES = {
     # Verilator's default set: the warnings it considers likely bugs.
     "basic": (),
 }
-BASELINE_SCHEMA_VERSION = 1
+BASELINE_SCHEMA_VERSION = 2
 _RULE_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 
 _VERILATOR_DIAGNOSTIC_RE = re.compile(
@@ -561,31 +563,68 @@ def _lint_settings(workspace: dict[str, Any]) -> dict[str, Any]:
 # ── baseline ──────────────────────────────────────────────────────────────────
 
 
-def diagnostic_fingerprint(diagnostic: dict[str, Any]) -> tuple[str, str, str]:
-    """Identify a diagnostic by rule, file name, and message.
-
-    Line and column are left out so that editing code above a known warning
-    does not turn it into a new one, and only the file name is used so a
-    baseline stays valid when the design is checked out elsewhere.
-    """
-    return (
-        str(diagnostic.get("code", "")),
-        Path(str(diagnostic.get("source", "") or "")).name,
-        str(diagnostic.get("message", "")),
-    )
+def diagnostic_fingerprint(diagnostic: dict[str, Any], workspace: dict | None = None) -> tuple:
+    """Ignore line moves. Only legacy baselines use a bare filename."""
+    source = str(diagnostic.get("source") or "")
+    file = Path(source).name if workspace is None else rtl_source_key(source, workspace)
+    key = (str(diagnostic.get("code", "")), file, str(diagnostic.get("message", "")))
+    return key if workspace is None else (*key, diagnostic.get("actionable") is True)
 
 
-def lint_baseline_entries(diagnostics: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def lint_baseline_entries(diagnostics: list[dict[str, Any]], workspace: dict | None = None) -> list[dict[str, Any]]:
     """Return baseline entries: each fingerprint with how often it occurs."""
     counts = Counter(
-        diagnostic_fingerprint(item)
+        diagnostic_fingerprint(item, workspace)
         for item in diagnostics
         if item.get("severity") == "warning"
     )
-    return [
-        {"code": code, "file": name, "message": message, "count": count}
-        for (code, name, message), count in sorted(counts.items())
-    ]
+    entries = []
+    for key, count in sorted(counts.items()):
+        code, name, message = key[:3]
+        entry = {"code": code, "file": name, "message": message, "count": count}
+        if workspace is not None:
+            entry["actionable"] = key[3]
+        entries.append(entry)
+    return entries
+
+
+def _baseline_counts(payload: dict, workspace: dict, diagnostics: list[dict]) -> Counter:
+    version = payload.get("schema_version")
+    if (type(version) is not int or version not in (1, BASELINE_SCHEMA_VERSION)
+            or not isinstance(payload.get("entries"), list)):
+        raise ValueError("not a lint baseline written by `ecc-fe report lint-baseline`")
+    legacy = version == 1
+    top = workspace.get("top_module") or tool_config(workspace).get("Top module")
+    if payload.get("tool", "verilator" if legacy else None) != "verilator":
+        raise ValueError("expected a Verilator baseline")
+    if top and payload.get("top_module", top if legacy else None) != top:
+        raise ValueError(f"baseline top_module does not match {top}")
+    ambiguous = set()
+    if legacy:
+        # Include clean files too. The warning may have disappeared from
+        # one of them and appeared in a different file of the same name.
+        sources = set(rtl_files(workspace))
+        sources.update(str(item.get("source") or "") for item in diagnostics)
+        names = Counter(Path(path).name for path in sources if path)
+        ambiguous = {name for name, count in names.items() if count > 1}
+    counts = Counter()
+    for entry in payload["entries"]:
+        if not isinstance(entry, dict):
+            raise ValueError("expected a baseline entry object")
+        key = (entry["code"], entry["file"], entry["message"])
+        if not all(isinstance(item, str) for item in key):
+            raise ValueError("invalid baseline rule, file or message")
+        if legacy and entry["file"] in ambiguous:
+            raise ValueError(f"ambiguous legacy filename {entry['file']}, regenerate with ecc-fe report lint-baseline")
+        if not legacy:
+            if type(entry.get("actionable")) is not bool:
+                raise ValueError("expected boolean actionable in baseline")
+            key = (*key, entry["actionable"])
+        count = entry.get("count")
+        if type(count) is not int or count < 1 or key in counts:
+            raise ValueError("expected unique baseline entries with positive integer counts")
+        counts[key] = count
+    return counts
 
 
 def apply_lint_baseline(
@@ -610,17 +649,9 @@ def apply_lint_baseline(
         return result
     try:
         payload = json_read(str(configured[0]))
-        entries = payload.get("entries") if isinstance(payload, dict) else None
-        if (
-            not isinstance(payload, dict)
-            or payload.get("schema_version") != BASELINE_SCHEMA_VERSION
-            or not isinstance(entries, list)
-        ):
-            raise ValueError("not a lint baseline written by `ecc-fe report lint-baseline`")
-        remaining = Counter({
-            (str(entry["code"]), str(entry["file"]), str(entry["message"])): int(entry.get("count", 1))
-            for entry in entries
-        })
+        if not isinstance(payload, dict):
+            raise ValueError("expected a lint baseline object")
+        remaining = _baseline_counts(payload, workspace, diagnostics)
     except (OSError, ValueError, KeyError, TypeError) as error:
         # A baseline that cannot be read must not let everything through.
         result.update(
@@ -633,7 +664,7 @@ def apply_lint_baseline(
     for diagnostic in diagnostics:
         if diagnostic.get("severity") != "warning":
             continue
-        fingerprint = diagnostic_fingerprint(diagnostic)
+        fingerprint = diagnostic_fingerprint(diagnostic, None if payload["schema_version"] == 1 else workspace)
         if remaining[fingerprint] > 0:
             remaining[fingerprint] -= 1
             diagnostic["baseline"] = "known"
