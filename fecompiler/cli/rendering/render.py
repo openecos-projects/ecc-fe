@@ -266,12 +266,16 @@ def _scalar(value: object) -> str:
 
 def _render_qor_text(report: dict[str, object], target: TextIO) -> None:
     print("[report.qor]", file=target)
-    for key in ("workspace", "design", "top_module", "status"):
+    for key in ("workspace", "design", "top_module", "status", "freshness", "freshness_reason"):
         value = report.get(key)
         if value is not None:
             print(f"  {key}: {value}", file=target)
     steps = report.get("steps", {})
     qor_steps = report.get("qor", {})
+    stale = report.get("stale_reasons", {})
+    if report.get("freshness") == "stale":
+        print("  Stale scores describe an earlier run. Recheck before handoff.", file=target)
+        print(f"  resume_cmd: {report['resume_cmd']}", file=target)
     if isinstance(steps, dict) and isinstance(qor_steps, dict):
         for step, state in steps.items():
             quality = "unavailable"
@@ -285,8 +289,10 @@ def _render_qor_text(report: dict[str, object], target: TextIO) -> None:
                     if isinstance(score, dict) and score.get("value") is not None:
                         maximum = score.get("maximum", 100)
                         score_text = f" score={score['value']}/{maximum}"
+            reason = stale.get(step) if isinstance(stale, dict) else None
+            suffix = f" [stale: {reason}]" if reason else ""
             print(
-                f"  {step}: {state} quality={quality}{score_text}",
+                f"  {step}: {state} quality={quality}{score_text}{suffix}",
                 file=target,
             )
     if report.get("path"):

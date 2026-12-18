@@ -1543,6 +1543,12 @@ ecc-fe report files --step lint
 不会虚构后端物理设计的面积、时序或功耗指标。`report files` 同时列出 `report/`
 与 `analysis/` 下的文件路径、相对路径、大小和格式，便于脚本继续处理。
 
+`status` 描述上次运行，`freshness` 表示结果是否仍适用于当前输入。只读查询会像
+`status` 命令一样核对指纹。`current` 表示成功运行的结果仍有效，`stale` 表示部分
+结果已过期，查看 `stale_steps` 和 `stale_reasons`，按 `resume_cmd` 重跑。
+工作区忙、运行未成功完成或缺少指纹等情况下显示 `unknown` 和 `freshness_reason`。
+历史分数和命令退出码保持原有含义。
+
 每个步骤有三个互相独立的结论：
 
 - **状态**（`state`）：步骤有没有跑完。

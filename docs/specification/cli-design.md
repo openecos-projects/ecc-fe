@@ -979,6 +979,12 @@ hotspots, but does not synthesize an undefined cross-step total or backend
 physical-design area, timing, and power metrics. `--output` writes the aggregate
 as JSON.
 
+`status` describes the recorded run. `freshness` is a read-only check against
+the current workspace. It is `current` for a verified successful flow, `stale`
+with ordered `stale_steps`, `stale_reasons` and a targeted `resume_cmd`, or
+`unknown` with `freshness_reason` when verification is unavailable (including
+busy, incomplete or legacy runs). This does not change scores or exit codes.
+
 How state, quality and score relate, and how each score is put together, is
 specified in [quality-scoring.md](quality-scoring.md).
 
