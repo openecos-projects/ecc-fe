@@ -128,6 +128,7 @@ def sample(root, name, rtl, bench, fault, parameters, *, bad=False):
     assert case["design_parameters"] == {"applied": parameters or [], "not_applied": []}
     sdc = data["constraints"]["sdc"]
     if timing:
+        assert not any(row.get("code", "").startswith("ecc_") for row in records), records
         assert (manifest.parent / sdc["path"]).read_bytes() == timing.read_bytes()
         assert sdc["sha256"] == hashlib.sha256(timing.read_bytes()).hexdigest()
     else:
@@ -208,6 +209,7 @@ def import_sample(ecc, root, manifest):
     sdc = data["constraints"]["sdc"]
     if sdc:
         assert (backend / design["sdc"]).read_bytes() == (manifest.parent / sdc["path"]).read_bytes()
+        assert "frequency_mhz=100.0" in result.stdout, result
     else:
         assert "no_clock=true" in result.stdout and "sdc" not in design
 
@@ -221,6 +223,20 @@ def import_sample(ecc, root, manifest):
     assert rejected.returncode != 0 and "error=fe_handoff_file_changed" in rejected.stdout, rejected
     assert (backend / "rtl" / original.name).read_bytes() == original.read_bytes()
     print(name, "ECC import accepted; changed RTL refused", backend, flush=True)
+
+    if sdc:
+        # Compare the warning with ECC's effective frequency, not the fallback
+        # frequency stored in ecc.toml alongside the timing file.
+        fast = root / "fast.toml"
+        fast.write_text((manifest.parent / sdc["path"]).read_text().replace("-period 10 ", "-period 5 "))
+        records = cli("handoff", "--project", str(root / name), "--run-id", "check",
+                      "--sdc", str(fast), "--bundle", "--output", str(root / "fast"))
+        issue, = (row for row in records if row.get("code") == "ecc_clock_mismatch")
+        assert (issue["frequency_mhz"], issue["constrained_frequency_mhz"]) == (100, 200)
+        imported = subprocess.run([*command[:-2], records[-1]["path"], "--plain", "--force"],
+                                  check=True, text=True, capture_output=True)
+        assert f"frequency_mhz={issue['constrained_frequency_mhz']}" in imported.stdout, imported
+        print(name, "ECC effective frequency verified", imported.stdout, flush=True)
 
 
 def main():

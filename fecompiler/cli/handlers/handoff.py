@@ -38,6 +38,7 @@ from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.core.version_info import ecc_fe_version
 from fecompiler.cli.handlers.approvals import check_approvals
 from fecompiler.cli.handlers.coverage_history import _passing_cases, check_verification, coverage_history
+from fecompiler.cli.handlers.handoff_timing import timing_notes
 from fecompiler.cli.project.config import load_project_config, run_setting_differences
 from fecompiler.cli.project.layout import enclosing_project
 from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing_workspace, read_json_object
@@ -327,6 +328,8 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
             )
         if check["status"] == "fail":
             blockers.append({"step": "handoff", "reason": "standalone elaboration failed"})
+        sdc = handed_constraints["sdc"]
+        timing_issues = timing_notes(destination / sdc["path"], design) if sdc else []
         if snapshot and not blockers:
             # The workspace lock cannot prevent an editor changing external RTL
             # or a file in the bundle during copying or standalone elaboration.
@@ -385,6 +388,7 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         [
             *_setting_notes(context),
             *_clock_notes(clock, top),
+            *timing_issues,
             {
                 "kind": "handoff",
                 "status": manifest["flow"]["status"],
@@ -765,7 +769,7 @@ def _constraints_file(command_input: HandoffInput, workspace: dict[str, Any]) ->
 def _handed_off_constraints(
     constraints: Path | None, destination: Path, *, bundle: bool
 ) -> dict[str, str] | None:
-    """Describe the constraints file; the flow passes it on without reading it."""
+    """Describe the constraints file and pass it on unchanged."""
     directory = destination / CONSTRAINTS_DIR
     if directory.exists():
         shutil.rmtree(directory)

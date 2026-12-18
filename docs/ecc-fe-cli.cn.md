@@ -739,7 +739,7 @@ cat runs/timed/review_fe/report/timing.json
   多时钟、变量、任意 Tcl、路径例外及其他未支持命令均会阻止本项通过。
 - `review.sdc` 决定本次分析的周期。请自行对齐 `design.frequency_mhz` 和交接用的
   `design.sdc`。预检不会改写交接配置。此处假设理想时钟，未提取布线寄生参数，也未加外部负载。
-  ECC `a440541e` 只接收五个 TOML 字符串字段组成的时序文件。通过 `handoff --sdc`
+  导入回归使用的 ECC `46c3985e` 只接收五个 TOML 字符串字段组成的时序文件。通过 `handoff --sdc`
   附带普通 SDC 时，后端会提示 `fe_handoff_sdc_not_imported`，保留原有约束。
   可将 ECC 模板的 `primary_clocks` 和 `io_constraints` 填好，保留另外三个字段，
   把该文件交给 `design.sdc`。导入后核对 `ecc.toml` 中的 `design.sdc` 和实际延时设置。
@@ -2082,8 +2082,18 @@ ECC 导入时从 JSON 重建文件列表，无需再次传入这些参数。
   是否有其他程序同时写入。确认输入稳定后，重新运行受影响的步骤并交接。
 - 时序约束：`ecc-fe handoff --sdc ./constraints/top.sdc` 把一份 SDC 随设计一起交接，
   也可以事先用 `ecc-fe param set design.sdc <文件>` 记在工程里（对之后新建的 run
-  生效）。前端流程不读取它，只在清单的 `constraints.sdc` 里记下路径和哈希，
+  生效）。交接在清单的 `constraints.sdc` 里记下路径和哈希，
   `--bundle` 时复制到 `constraints/` 下。文件不存在时报 `handoff_sdc_not_found`。
+  交接命令会按 [ECC 时序模板](../test/riscv/ysyx-timing.toml) 检查文件内容，不执行 Tcl。
+  以下 `handoff_issue` 警告不改写文件，也不改变交接状态。使用 `--json` 时，最后一条记录是交接结果。
+  - `ecc_timing_format` 表示文件不符合 ECC 要求的五个顶层 TOML 字符串字段。
+    普通 SDC 也可以随包交付，ECC 导入时会保留后端原有约束。
+  - `ecc_clock_mismatch` 表示模板中第一个主时钟与交接设计的端口或频率不同。
+    例如前端设为 100 MHz，模板中周期为 5 ns，ECC 导入该模板后采用 200 MHz。
+    请核对 `primary_clocks` 和 `ecc rtl import --plain` 输出的 `frequency_mhz`。
+  - `ecc_clock_unverified` 表示无法核对全部主时钟。交接只识别模板形式的
+    `create_clock -name CLK_clk -period 10 [get_ports clk]`，每行一个时钟。
+    使用其他形式时，请在 ECC 导入后核对实际生效的约束。
 - 时钟：清单的 `design.clock_port` 按和 `init` 相同的规则确定。没有时钟的设计写成
   `clock_port: null`、`clock_port_source: "none"`，命令输出里同样有 `no_clock_port`
   提醒。要改用别的端口，或者 init 时没有指明，用 `ecc-fe handoff --clock <端口>`，

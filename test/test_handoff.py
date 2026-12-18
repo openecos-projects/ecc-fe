@@ -13,6 +13,7 @@ import pytest
 from fecompiler.cli import commands as cli_commands
 from fecompiler.cli import main as cli_main
 from fecompiler.cli.handlers import handoff as handoff_handler
+from fecompiler.cli.handlers.handoff_timing import timing_notes
 from fecompiler.cli.handlers.handoff import (
     HANDOFF_KIND,
     HANDOFF_SCHEMA_VERSION,
@@ -844,7 +845,8 @@ def test_constraints_named_at_handoff_are_described_by_reference(project, tmp_pa
     exit_code, records = _call(capsys, "handoff", "--project", str(project), "--sdc", str(sdc))
 
     assert exit_code == 0
-    assert records[0]["sdc"] == str(sdc)
+    assert records[0]["code"] == "ecc_timing_format"
+    assert records[-1]["sdc"] == str(sdc)
     described = _manifest(project, "handoff", "default")["constraints"]["sdc"]
     assert described["path"] == str(sdc)
     assert len(described["sha256"]) == 64
@@ -863,7 +865,8 @@ def test_a_bundle_takes_the_constraints_along(project, tmp_path, capsys) -> None
     )
 
     assert exit_code == 0
-    assert records[0]["sdc"] == "constraints/design.sdc"
+    assert records[0]["code"] == "ecc_timing_format"
+    assert records[-1]["sdc"] == "constraints/design.sdc"
     described = json.loads((out / "handoff.json").read_text(encoding="utf-8"))["constraints"]["sdc"]
     assert described["path"] == "constraints/design.sdc"
     assert (out / "constraints" / "design.sdc").read_text(encoding="utf-8") == sdc.read_text(encoding="utf-8")
@@ -885,13 +888,58 @@ def test_the_runs_own_setting_is_used_and_resolved_from_the_project(project, tmp
 
     assert exit_code == 0
     # The run's setting is not the project's, which the handoff also says.
-    assert [record["kind"] for record in records] == ["handoff_issue", "handoff"]
+    assert [record["code"] for record in records[:-1]] == ["run_settings_differ", "ecc_timing_format"]
+    assert records[-1]["kind"] == "handoff"
     assert records[-1]["sdc"] == str(sdc)
 
     # The option given now wins over the setting.
     other = _sdc(tmp_path, "create_clock -period 2 [get_ports clk]\n")
     _, records = _call(capsys, "handoff", "--project", str(project), "--sdc", str(other))
     assert records[-1]["sdc"] == str(other)
+
+
+@pytest.mark.parametrize(("primary", "expected"), [
+    ("create_clock -name main -period 10 [get_ports clk]", None),
+    ("create_clock -name main -period 5 [get_ports clk]", "ecc_clock_mismatch"),
+    ("create_clock -name main -period 10 [get_ports d]", "ecc_clock_mismatch"),
+    ("create_clock -name main -period $T [get_ports clk]", "ecc_clock_unverified"),
+    ("create_clock -name main -period 0 [get_ports clk]", "ecc_clock_unverified"),
+    ("", "ecc_clock_unverified"),
+])
+def test_ecc_timing_advice_preserves_handoff(project, tmp_path, capsys, primary, expected):
+    # Detect the five fields by content, even with an .sdc suffix.
+    sdc = _sdc(tmp_path, f'primary_clocks = "{primary}"\n'
+               'generated_clocks = ""\nclock_groups = ""\nio_constraints = ""\ntiming_exceptions = ""\n')
+    code, records = _call(capsys, "handoff", "--project", str(project), "--bundle", "--sdc", str(sdc))
+    assert code == 0 and records[-1]["status"] == "complete"
+    assert [row["code"] for row in records[:-1]] == ([expected] if expected else [])
+    if expected:
+        assert (records[0]["kind"], records[0]["severity"]) == ("handoff_issue", "warning")
+    manifest = _manifest(project, "handoff/default")
+    assert manifest["design"]["frequency_mhz"] == 100 and manifest["design"]["clock_port"] == "clk"
+    assert (project / "handoff/default" / manifest["constraints"]["sdc"]["path"]).read_bytes() == sdc.read_bytes()
+
+
+def test_ecc_primary_clock_requires_consistent_literal_declarations(tmp_path):
+    template = (Path(__file__).parent / "riscv/ysyx-timing.toml").read_text()
+    design = {"clock_port": "clk", "clock_port_source": "parameter", "frequency_mhz": 100}
+    first = "create_clock -name fast -period 5 [get_ports clk]"
+    second = "create_clock -name slow -period 10 [get_ports aux]"
+
+    def notes(text):
+        path = _sdc(tmp_path, template.replace(template.splitlines()[0], "primary_clocks = " + json.dumps(text)))
+        return timing_notes(path, design)
+
+    issue, = notes(f"# primary\n{first}\n{second}")
+    assert issue["code"] == "ecc_clock_mismatch"
+    assert (issue["frequency_mhz"], issue["constrained_frequency_mhz"]) == (100, 200)
+    assert (issue["clock_port"], issue["constrained_port"]) == ("clk", "clk")
+    for tail in (first, second.replace("aux", "clk"), "set invalid 1"):
+        assert notes(f"{first}\n{tail}")[0]["code"] == "ecc_clock_unverified"
+    design.update(clock_port=None, clock_port_source="none")
+    assert notes(second)[0]["code"] == "ecc_clock_mismatch"
+    for invalid in (template + "unknown = 1\n", template.replace('io_constraints = ""', 'io_constraints = 1')):
+        assert timing_notes(_sdc(tmp_path, invalid), design)[0]["code"] == "ecc_timing_format"
 
 
 def test_missing_constraints_are_refused_before_anything_is_written(project, tmp_path, capsys) -> None:
