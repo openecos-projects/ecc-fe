@@ -23,7 +23,8 @@ from fecompiler.tools.common.rtl_inputs import (
 from fecompiler.tools.common.rtl_ownership import rtl_ownership_map, rtl_source_ownership
 from fecompiler.tools.fe.subflow import update_substep_ok
 from fecompiler.tools.slang.subflow import SlangSubFlowEnum, init_slang_subflow
-from fecompiler.utility.json import json_read, json_write
+from fecompiler.utility.atomic_write import atomic_write_json
+from fecompiler.utility.json import json_read
 
 
 # ── slang binary location ─────────────────────────────────────────────────────
@@ -247,10 +248,10 @@ class SlangElabStep(BaseStep):
             content,
             summary_path=summary_path,
         )
-        json_write(summary_path, elab_summary)
+        atomic_write_json(summary_path, elab_summary)
         ok = elab_summary["status"] == "pass" and self._is_elab_log_ok(content)
 
-        json_write(step.report["step"], {
+        atomic_write_json(step.report["step"], {
             "elaborate": "pass" if ok else "fail",
             "report":    str(log_path),
             "summary":   str(summary_path),

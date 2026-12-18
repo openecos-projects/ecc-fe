@@ -853,6 +853,59 @@ def test_qor_publication_failure_cannot_finish_step_successfully(tmp_path, monke
     assert engine.get_step(FIRST_STEP, FIRST_TOOL)["state"] == StateEnum.Incomplete.value
 
 
+@pytest.mark.parametrize(("name", "relative"), [
+    ("prepare", "output/prepared_inputs.json"),
+    ("prepare", "report/prepare.rpt"),
+    ("prepare", "subflow.json"),
+    ("review", "report/rtl_review.json"),
+    ("review", "report/review.rpt"),
+    ("elab", "report/elab_summary.json"),
+    ("elab", "report/elab.rpt"),
+    ("lint", "report/lint_summary.json"),
+    ("lint", "report/lint.rpt"),
+])
+def test_failed_report_replace_cannot_reuse_previous_success(tmp_path, monkeypatch, name, relative):
+    engine, ws = _build_engine(tmp_path)
+    code = 0
+    for runner in ("slang.runner", "verilator.lint"):
+        monkeypatch.setattr(f"fecompiler.tools.{runner}.run_tool", lambda *a, **kw: ToolResult(code, ""))
+    assert engine.run_step("prepare") == StateEnum.Success
+    if name != "prepare":
+        assert engine.run_step(name) == StateEnum.Success
+    target = Path(engine.get_workspace_step(name).directory) / relative
+    assert target.is_file()
+    replace = os.replace
+
+    def disk_full(source, destination):
+        if Path(destination) == target:
+            raise OSError(28, "No space left on device", str(target))
+        return replace(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", disk_full)
+        # A failed compiler run must never inherit an older passing summary.
+        if relative.endswith("_summary.json"):
+            code = 19
+        assert engine.run_step(name, rerun=True) == StateEnum.Incomplete
+
+    step = next(s for s in json.loads(Path(ws["flow_path"]).read_text())["steps"] if s["name"] == name)
+    assert step["state"] == "Incomplete" and "provenance" not in step
+    assert str(target) in step["info"]["io_error"]
+    code = 0
+    assert engine.run_step(name) == StateEnum.Success
+    assert "io_error" not in engine.get_step(name, step["tool"])["info"]
+
+
+def test_prepare_does_not_replace_damaged_parameters_after_loading(tmp_path):
+    engine, ws = _build_engine(tmp_path)
+    parameters = Path(ws["parameters_path"])
+    damaged = b'{"Design":"chip","Top module":'
+    parameters.write_bytes(damaged)
+
+    assert engine.run_step("prepare") == StateEnum.Incomplete
+    assert parameters.read_bytes() == damaged
+
+
 def test_run_step_persists_and_clears_runtime_operation_marker(tmp_path, monkeypatch):
     engine, ws = _build_engine(tmp_path)
     observed_marker = None
