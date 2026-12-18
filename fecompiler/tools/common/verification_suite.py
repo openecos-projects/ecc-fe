@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from fecompiler.tools.common.sv_includes import included_files
 from fecompiler.tools.common.tool_config import validate_design_parameters
 
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -199,20 +200,29 @@ def suite_tools(suite: dict[str, list[dict[str, Any]]]) -> tuple[str, ...]:
     return (*tools, "yosys", "sby") if suite["formal"] else tools
 
 
-def suite_sources(suite: dict[str, list[dict[str, Any]]]) -> list[Path]:
-    """Track explicit sources and ordinary SBY [files] entries, including renames."""
-    paths = [Path(src) for case in suite["cases"] for src in case.get("files", [])]
+def testbench_includes(files: list[Path], design_dirs: list[str]) -> list[Path]:
+    """Match the design-first search path of one Verilator or Icarus invocation."""
+    directories = [*design_dirs, *dict.fromkeys(path.parent for path in files)]
+    return included_files(files, directories, local_first_only=False, track_dynamic=True)
+
+
+def suite_sources(suite: dict[str, list[dict[str, Any]]], design_dirs: list[str]) -> list[Path]:
+    """Track each compilation separately so one case cannot shadow another's headers."""
+    groups = []
     for case in suite["cases"]:
+        paths = [Path(src) for src in case.get("files", [])]
         if "cocotb" in case:
             spec = case["cocotb"]
             paths.append(Path(spec["file"]))
             paths.extend(Path(src) for src in spec["inputs"])
+        groups.append(paths)
     for job in suite["formal"]:
         config = Path(job["config"])
-        paths.append(config)
-        paths.extend(Path(src) for src in job.get("inputs", []))
+        paths = [config, *(Path(src) for src in job.get("inputs", []))]
+        groups.append(paths)
         if not config.is_file():
             continue
+        # Track ordinary SBY [files] entries, including renames.
         in_files = False
         for line in config.read_text(encoding="utf-8").splitlines():
             line = line.partition("#")[0].strip()
@@ -220,4 +230,8 @@ def suite_sources(suite: dict[str, list[dict[str, Any]]]) -> list[Path]:
                 in_files = line == "[files]"
             elif in_files and line and not line.endswith(":"):
                 paths.append((config.parent / line.split()[-1]).resolve())
-    return paths
+    sources = []
+    for paths in groups:
+        sources.extend(paths)
+        sources.extend(testbench_includes(paths, design_dirs))
+    return list(dict.fromkeys(sources))

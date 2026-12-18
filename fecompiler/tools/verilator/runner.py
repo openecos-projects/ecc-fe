@@ -11,8 +11,12 @@ from typing import Any
 from fecompiler.catalog.capabilities import difftest_unavailable_reason
 from fecompiler.data.workspace import WorkspaceStep
 from fecompiler.tools.common.build_policy import clean_build_requested
+from fecompiler.tools.common.filelist import library_files
 from fecompiler.tools.common.process import run_tool, tool_timeout
 from fecompiler.tools.common.rtl_inputs import (
+    incdirs,
+    library_dirs,
+    library_extensions,
     rtl_files,
     verilator_define_args,
     verilator_incdir_args,
@@ -22,6 +26,7 @@ from fecompiler.tools.common.rtl_ownership import (
     rtl_ownership_map,
     rtl_source_ownership,
 )
+from fecompiler.tools.common.sv_includes import included_files
 from fecompiler.tools.common.tool_config import tool_config
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.fe.subflow import update_substep_ok
@@ -88,6 +93,19 @@ from fecompiler.tools.verilator.subflow import (
 )
 from fecompiler.utility.atomic_write import atomic_write_json
 from fecompiler.utility.json import json_read
+
+
+def _rtl_build_inputs(workspace: dict[str, Any], files: list[str]) -> list[str]:
+    """A previous dependency file cannot name a new, higher-priority search hit."""
+    sources = [Path(path) for path in files]
+    directories = library_dirs(workspace)
+    if directories:
+        extensions = library_extensions(workspace)
+        for directory in map(Path, directories):
+            if directory.is_dir():
+                sources.extend(library_files(directory, extensions))
+    headers = included_files(sources, incdirs(workspace), local_first_only=False, track_dynamic=True)
+    return [str(path) for path in (*sources, *headers)]
 
 
 def _run_sim_process(
@@ -201,7 +219,7 @@ class VerilatorSimStep(BaseStep):
             "--Mdir", str(obj_dir),
             "-o", str(sim_bin),
         ] + files + cpp_sources
-        build_inputs = [*files, *cpp_sources]
+        build_inputs = [*_rtl_build_inputs(workspace, files), *cpp_sources]
 
         rebuild_note = ""
         incremental = False

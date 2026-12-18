@@ -21,6 +21,7 @@ from fecompiler.cli import commands as cli_commands
 from fecompiler.cli.handlers import param as param_handler
 from fecompiler.cli.handlers import report as report_handler
 from fecompiler.engine import provenance
+from fecompiler.tools.common import tool_identity
 from fecompiler.tools.fe import BaseStep, get_step_registry
 
 _PACKAGE_ROOT = Path(fecompiler.__file__).resolve().parent
@@ -185,9 +186,27 @@ def test_tool_replacement_with_same_size_and_mtime_is_stale(tmp_path, monkeypatc
 
     before = identity()
     assert identity() == before
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns - 10_000_000_000))
+    assert identity() == before
     target.write_text("new")
     os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     assert identity() != before
+
+
+def test_unreadable_tool_preserves_timestamp_as_fallback(tmp_path, monkeypatch):
+    tool = tmp_path / "tool"
+    tool.write_text("payload")
+    tool.chmod(0o111)
+
+    def unreadable(*_):
+        raise PermissionError("execute-only tool")
+
+    monkeypatch.setattr(tool_identity, "_digest", unreadable)
+    before = tool_identity.file_identity(tool)
+    assert before["sha256"] is None
+    assert before["size"] == tool.stat().st_size
+    os.utime(tool, ns=(tool.stat().st_atime_ns, before["mtime_ns"] - 10_000_000_000))
+    assert tool_identity.file_identity(tool) != before
 
 
 def test_tool_identity_follows_the_registry() -> None:

@@ -257,6 +257,63 @@ def test_origin_verilog_fingerprint_tracks_local_include(tmp_path):
     assert workspace_input_fingerprint(workspace) != missing
 
 
+@pytest.mark.parametrize("option", ["+incdir+", "-y "])
+def test_fingerprint_tracks_resolved_directory_changes_in_nested_lists(tmp_path, monkeypatch, option):
+    filelist = _write(tmp_path / "top.f", "-f sub.f\ntop.sv\n")
+    _write(tmp_path / "sub.f", f"{option}$HDL_SEARCH\n")
+    _write(tmp_path / "top.sv")
+    workspace = {"frontend_design_kind": "generic_rtl", "input_filelist": str(filelist)}
+    monkeypatch.setenv("HDL_SEARCH", "first")
+    missing = workspace_input_fingerprint(workspace)
+    (tmp_path / "first").mkdir()
+    before = workspace_input_fingerprint(workspace)
+    assert before != missing
+    _write(tmp_path / "first/README.md")
+    monkeypatch.setenv("HDL_SEARCH", "./first")
+    assert workspace_input_fingerprint(workspace) == before
+    (tmp_path / "next").mkdir()
+    monkeypatch.setenv("HDL_SEARCH", "next")
+    assert workspace_input_fingerprint(workspace) != before
+
+
+@pytest.mark.parametrize("source,other", [("cpu", "soc"), ("soc", "cpu")])
+def test_fingerprint_follows_includes_across_merged_filelists(tmp_path, source, other):
+    workspace = {
+        f"{source}_filelist": str(_write(tmp_path / "one.f", "src/top.sv\n")),
+        f"{other}_filelist": str(_write(tmp_path / "two.f", "+incdir+inc\nrtl/helper.sv\n")),
+    }
+    _write(tmp_path / "src/top.sv", '`include "setup.svh"\n')
+    _write(tmp_path / "inc/setup.svh", '`include "value.svh"\n')
+    _write(tmp_path / "rtl/helper.sv")
+    header = _write(tmp_path / "rtl/value.svh", "`define VALUE 1\n")
+    before = workspace_input_fingerprint(workspace)
+    _write(tmp_path / "inc/unrelated.svh")
+    assert workspace_input_fingerprint(workspace) == before
+    header.write_text("`define VALUE 2\n")
+    assert workspace_input_fingerprint(workspace) != before
+
+
+def test_library_extensions_apply_across_merged_filelists(tmp_path):
+    workspace = {
+        "cpu_filelist": str(_write(tmp_path / "one.f", "-y lib\ntop.sv\n")),
+        "soc_filelist": str(_write(tmp_path / "two.f", "+libext+.rtl\nhelper.sv\n")),
+    }
+    _write(tmp_path / "top.sv")
+    _write(tmp_path / "helper.sv")
+    cell = _write(tmp_path / "lib/cell.rtl")
+    before = workspace_input_fingerprint(workspace)
+    cell.write_text("module cell; endmodule\n")
+    assert workspace_input_fingerprint(workspace) != before
+
+
+def test_single_input_filelist_is_tracked_without_explicit_design_kind(tmp_path):
+    workspace = {"input_filelist": str(_write(tmp_path / "one.f", "top.sv\n"))}
+    rtl = _write(tmp_path / "top.sv")
+    before = workspace_input_fingerprint(workspace)
+    rtl.write_text("module top; endmodule\n")
+    assert workspace_input_fingerprint(workspace) != before
+
+
 def test_workspace_creation_keeps_incdirs_defines_and_colliding_names(tmp_path) -> None:
     source = tmp_path / "src"
     _write(source / "a" / "core.sv", "module core_a; endmodule\n")

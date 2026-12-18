@@ -9,7 +9,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from fecompiler.tools.common.filelist import include_dirs, library_files, parse_filelist
+from fecompiler.tools.common.filelist import Filelist, include_dirs, library_files, parse_filelist
 from fecompiler.tools.common.sv_includes import included_files
 from fecompiler.tools.common.tool_config import config_base_dir
 from fecompiler.utility.json import json_read
@@ -55,36 +55,44 @@ def rtl_source_key(source: str, workspace: dict[str, Any]) -> str:
 def workspace_input_fingerprint(workspace: dict[str, Any]) -> dict[str, str]:
     fingerprint: dict[str, str] = {}
     path_fields = list(_FINGERPRINT_SOURCE_PATH_FIELDS)
-    if str(workspace.get("frontend_design_kind", "")).strip() == "generic_rtl":
+    # A CPU/SoC run replaces input_filelist with an output of prepare.
+    # In a single-list workspace it is an original input, even on legacy runs.
+    if not _uses_explicit_frontend_inputs(workspace):
         path_fields.append("input_filelist")
+    lists = {}
     for field in path_fields:
         path = _normalized_path_text(workspace.get(field, ""))
         fingerprint[field] = path
-        fingerprint[f"{field}_content_sha256"] = _input_content_sha256(field, path)
+        if path and field != "origin_verilog":
+            lists[field] = parse_filelist(path)
+        else:
+            fingerprint[f"{field}_content_sha256"] = _rtl_content_sha256(Path(path)) if path else ""
+    merged = tuple(lists[key] for key in ("cpu_filelist", "soc_filelist") if key in lists)
+    for field, parsed in lists.items():
+        group = merged if field in ("cpu_filelist", "soc_filelist") else (parsed,)
+        fingerprint[f"{field}_content_sha256"] = _filelist_tree_sha256(parsed, group)
     for field in _FINGERPRINT_TEXT_FIELDS:
         fingerprint[field] = str(workspace.get(field, "") or "").strip()
     return fingerprint
 
 
-def _input_content_sha256(field: str, path_text: str) -> str:
-    if not path_text:
-        return ""
-    path = Path(path_text)
-    if field in {"cpu_filelist", "soc_filelist", "input_filelist", "filelist"}:
-        return _filelist_tree_sha256(path)
+def _rtl_content_sha256(path: Path) -> str:
     headers = included_files([path], [path.parent], local_first_only=False, track_dynamic=True)
     return _files_sha256([path, *headers])
 
 
-def _filelist_tree_sha256(root: Path) -> str:
+def _filelist_tree_sha256(parsed: Filelist, group: tuple[Filelist, ...]) -> str:
     """Track explicit files and implicit library and include dependencies."""
-    parsed = parse_filelist(root)
     sources = list(parsed.files)
+    extensions = [ext for item in group for ext in item.libexts]
     for directory in parsed.libdirs:
         if directory.is_dir():
-            sources.extend(library_files(directory, parsed.libexts))
+            sources.extend(library_files(directory, extensions))
     headers = included_files(sources, include_dirs(parsed), local_first_only=False, track_dynamic=True)
-    return _files_sha256([*parsed.filelists, *sources, *parsed.missing, *headers])
+    if len(group) > 1:
+        # Standalone export and merged compilation can resolve different headers.
+        headers.extend(included_files(sources, include_dirs(*group), local_first_only=False, track_dynamic=True))
+    return _files_sha256([*parsed.filelists, *sources, *parsed.missing, *headers], parsed)
 
 
 def rtl_sources_provide_difftest_adapter(sources: list[str | Path]) -> bool:
@@ -132,8 +140,14 @@ def write_generated_rtl_filelist(
     return filelist_path.resolve()
 
 
-def _files_sha256(paths: list[Path]) -> str:
+def _files_sha256(paths: list[Path], parsed: Filelist | None = None) -> str:
     digest = hashlib.sha256()
+    if parsed is not None:
+        # prepare persists expanded paths. A variable or symlink can redirect
+        # a search directory without changing the filelist or its current RTL.
+        for kind, directories in (("include", parsed.incdirs), ("library", parsed.libdirs)):
+            for directory in directories:
+                digest.update(f"{kind}\0{directory}\0{directory.is_dir()}\0".encode("utf-8"))
     seen: set[Path] = set()
     for raw_path in paths:
         path = raw_path.expanduser().resolve()

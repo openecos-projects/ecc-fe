@@ -95,12 +95,15 @@ class Filelist:
         )
 
 
-def include_dirs(parsed: Filelist) -> list[Path]:
-    """Include explicit directories, then those of listed headers and sources."""
-    return list(dict.fromkeys([
-        *parsed.incdirs, *(path.parent for path in parsed.headers),
-        *(path.parent for path in parsed.sources),
-    ]))
+def include_dirs(parsed: Filelist, *others: Filelist) -> list[Path]:
+    """Match prepare's per-list include/header directories, then all source parents."""
+    lists = (parsed, *others)
+    directories = []
+    for item in lists:
+        directories.extend(item.incdirs)
+        directories.extend(path.parent for path in item.headers)
+    directories.extend(path.parent for item in lists for path in item.sources)
+    return list(dict.fromkeys(directories))
 
 
 def library_files(directory: Path, extensions: Sequence[str]) -> list[Path]:

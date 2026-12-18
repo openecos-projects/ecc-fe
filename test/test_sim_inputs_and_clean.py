@@ -187,6 +187,42 @@ def test_sim_signature_tracks_search_header_even_when_local_exists(tmp_path, mon
     assert _signature(workspace) != before
 
 
+@pytest.mark.parametrize("listed", ["helper.sv", "defs.svh"])
+def test_sim_tracks_nested_headers_from_all_testbench_directories(tmp_path, listed):
+    helper = tmp_path / "shared"
+    helper.mkdir()
+    bench = tmp_path / "tb.sv"
+    bench.write_text('`include "setup.svh"\nmodule tb; endmodule\n')
+    (helper / listed).write_text("// testbench helper\n")
+    (helper / "setup.svh").write_text('`include "expected.svh"\n')
+    expected = helper / "expected.svh"
+    expected.write_text("`define Y 1\n")
+    workspace = _workspace(tmp_path, [bench, helper / listed])
+    before = _signature(workspace)
+    (helper / "unused.svh").write_text("// not included\n")
+    assert _signature(workspace) == before
+    expected.write_text("`define Y 0\n")
+    assert _signature(workspace) != before
+    expected.unlink()
+    assert _signature(workspace) != before
+
+
+def test_sim_resolves_same_named_headers_separately_for_each_suite_case(tmp_path):
+    (tmp_path / "tb.sv").write_text('`include "expected.svh"\nmodule tb; endmodule\n')
+    cases = []
+    for name in ("first", "second"):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "defs.svh").write_text("// shared search path\n")
+        (directory / "expected.svh").write_text("`define Y 1\n")
+        cases.append({"name": name, "files": ["tb.sv", f"{name}/defs.svh"]})
+    (tmp_path / "suite.json").write_text(json.dumps({"cases": cases}))
+    workspace = _workspace(tmp_path, [], testbench_suite="../suite.json")
+    before = _signature(workspace)
+    (tmp_path / "second/expected.svh").write_text("`define Y 0\n")
+    assert _signature(workspace) != before
+
+
 def test_a_testbench_without_includes_keeps_its_signature_inputs(tmp_path) -> None:
     bench = tmp_path / "tb.sv"
     bench.write_text("module tb; endmodule\n")
