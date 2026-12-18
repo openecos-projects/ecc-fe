@@ -260,6 +260,39 @@ def test_soc_preflight_uses_actual_driver_and_accepts_compatible_legacy_manifest
     assert check_soc_driver({**ws, "sim_cpp_sources": [str(tmp_path / "custom.cpp")]}) is None
 
 
+def test_doctor_checks_effective_difftest_inputs(tmp_path, differential_soc, model, monkeypatch, capsys):
+    from fecompiler.cli import main as cli_main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr("fecompiler.cli.commands._doctor_settings", lambda context: differential_soc)
+
+    def checks(step):
+        cli_main.run(["doctor", "--step", step, "--json"])
+        return {r["check"]: r for r in json.loads(capsys.readouterr().out)["records"]
+                if r.get("check", "").startswith("difftest.")}
+
+    good = checks("sim")
+    assert good["difftest.reference"]["abi"] == REFERENCE_ABI
+    assert good["difftest.reference"]["path"] == str(model)
+    assert good["difftest.driver"]["status"] == "pass"
+    differential_soc["sim_compile_march"] = "rv32imc_zicsr"
+    invalid = checks("sim")["difftest.reference"]
+    assert invalid["status"] == "fail" and "lacks c" in invalid["error"]
+    model.unlink()
+    driver = Path(differential_soc["sim_cpp_sources"][0])
+    driver.write_text("/* legacy */")
+    broken = checks("sim")
+    assert all(check["status"] == "fail" and check["required"] for check in broken.values())
+    assert "missing difftest reference" in broken["difftest.reference"]["error"]
+    assert "ecc-fe resource update ecc-fe-soc-ysyx-am" == broken["difftest.driver"]["remediation_cmd"]
+    assert not checks("review")
+    differential_soc["cpu_supports_difftest"] = False
+    assert not checks("sim")
+    differential_soc.update(cpu_supports_difftest=True, frontend_design_kind="generic_rtl")
+    assert not checks("sim")
+
+
 @pytest.mark.parametrize("damage, reason", [
     ("legacy", "register round trip"), ("missing", "difftest.cpp"),
     ("abi", "ABI"), ("disabled", "supports_difftest"), ("invalid", "valid JSON"),

@@ -1334,6 +1334,8 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         )
     if rtl:
         relevant = tuple(item for item in relevant if item[0] != "riscv")
+    elif command_input.step in (None, "", "sim") and settings.get("sim_run_args"):
+        records.extend(_doctor_difftest(settings))
     if rtl.get("testbench_suite") and command_input.step in (None, "", "sim"):
         try:
             manifest = resolve_config_path(rtl, str(rtl["testbench_suite"]))
@@ -2291,6 +2293,52 @@ def _flow_step_names(context: CommandContext) -> tuple[str, ...]:
         if names:
             return names
     return tuple(_FLOW_STEPS)
+
+
+def _doctor_difftest(settings: dict[str, object]) -> list[dict[str, object]]:
+    """Check the configured comparison without loading a library or running RTL."""
+    from fecompiler.tools.verilator.riscv import check_soc_driver, reference_contract
+    from fecompiler.tools.verilator.sim_settings import _option_value, _sim_run_args
+
+    args = _sim_run_args(settings)
+    if "--diff" not in args:
+        return []
+    path = _option_value(args, "--ref")
+    reference: dict[str, object] = {
+        "kind": "doctor_check", "check": "difftest.reference", "required": True,
+        "label": "Difftest reference library and target", "path": path,
+    }
+    try:
+        contract = reference_contract(settings, args)
+    except (OSError, ValueError, RuntimeError) as error:
+        reference.update(
+            status="fail", error=str(error),
+            remediation="Check --ref, its SHA-256 and ABI, and sim.compile_march / sim.compile_mabi.",
+        )
+        if Path(path).name == "riscv32-spike-so" and not Path(path).is_file():
+            reference["remediation_cmd"] = invoked("ecc-fe resource install ecc-fe-difftest-ref")
+    else:
+        reference.update(status="pass", **contract)
+
+    driver: dict[str, object] = {
+        "kind": "doctor_check", "check": "difftest.driver", "required": True,
+        "label": "SoC difftest driver compatibility",
+    }
+    try:
+        source = check_soc_driver(settings)
+    except (OSError, ValueError) as error:
+        driver.update(
+            status="fail", error=str(error),
+            remediation="Update the SoC resource or correct the project's selected driver and manifest.",
+            remediation_cmd=invoked("ecc-fe resource update ecc-fe-soc-ysyx-am"),
+        )
+    else:
+        if source is None:
+            driver.update(status="attention", required=False,
+                          remediation="Custom driver. Verify the register round trip during simulation.")
+        else:
+            driver.update(status="pass", path=str(source))
+    return [reference, driver]
 
 
 def _doctor_settings(context: CommandContext) -> dict[str, object]:

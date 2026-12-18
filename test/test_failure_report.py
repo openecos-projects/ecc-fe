@@ -269,6 +269,16 @@ def test_prepare_names_the_inputs_that_are_not_usable() -> None:
 # --- sim --------------------------------------------------------------------
 
 
+def test_sim_preflight_cause_precedes_the_empty_case_gate() -> None:
+    error = "expected SoC difftest ABI in manifest.json"
+    result = diagnose({
+        "step": "sim", "state": "Incomplete", "cases": [], "sim": {"preflight_error": error},
+        "qor": {"summary": {"gates": [{"id": "simulation_cases_present", "state": "failed"}]}},
+    })
+    assert _categories(result) == ["sim_preflight", "gate"]
+    assert result["causes"][0]["message"] == error
+
+
 def test_sim_lists_the_failed_cases_with_their_evidence() -> None:
     result = diagnose(
         {
