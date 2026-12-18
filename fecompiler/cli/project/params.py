@@ -698,18 +698,15 @@ def parameter_records(
             value = configured_overrides[schema.param]
             source = "ecc-fe.toml"
         elif parameters.get(schema.parameter_key) in (None, ""):
-            # Stored empty means "not set": the baseline applies.
-            value = default
-            source = "default"
-        elif schema.parameter_key in parameters:
+            # A sparse snapshot cannot inherit a later edit to the project baseline.
+            value = schema.default
+            source = "workspace" if value != default else "default"
+        else:
             try:
                 value = normalize_stored_value(parameters[schema.parameter_key], schema)
             except (TypeError, ValueError):
                 value = parameters[schema.parameter_key]
             source = "workspace" if value != default else "default"
-        else:
-            value = default
-            source = "default"
         records.append(
             {
                 "kind": "param",

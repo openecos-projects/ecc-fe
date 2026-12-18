@@ -1042,15 +1042,15 @@ def _run_project(command_input: RunInput, context: CommandContext) -> CommandRes
         if isinstance(loaded, CommandResult):
             return loaded
         _, parameters, _ = loaded
-        for key, value in {**config.overrides, **overrides}.items():
+        for key in {**config.overrides, **overrides}:
             schema = lookup_parameter(key)
             assert schema is not None  # Both sources have already been parsed.
             refused = check_applicability(schema, parameters)
             if refused is not None:
                 return refused
-            parameters[schema.parameter_key] = value
         # A new run can gain or lose sim through project settings or --set.
         if selection.to_step:
+            parameters = next_run_parameters(parameters, config, overrides)
             try:
                 steps = tuple(name for name, _ in profile_flow_steps(parameters))
             except ValueError as error:

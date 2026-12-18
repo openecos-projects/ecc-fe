@@ -24,6 +24,7 @@ from fecompiler.cli.project.config import (
     ensure_project_config,
     load_project_config,
     load_run_parameter_overrides,
+    next_run_parameters,
     run_setting_differences,
     set_workspace_parameter,
     write_parameter_override,
@@ -381,13 +382,15 @@ def _parameter_view(
     * a direct workspace: the values stored in it;
     * a project with ``--run-id``: the values that run was created with;
     * a project otherwise: the values the next new run will get, which are the
-      template's values with the project's ``[params]`` applied.
+      project's baseline with ``[params]`` applied.
     """
     of_run = not context.workspace_mode and command_input.run_id is not None
     loaded = _load(context, of_run=of_run)
     if isinstance(loaded, CommandResult):
         return loaded
     _, parameters, config = loaded
+    if not context.workspace_mode and not of_run:
+        parameters = next_run_parameters(parameters, config)
     defaults = config.defaults if config else None
     hidden = _groups_outside_flow(parameters)
     if context.workspace_mode:

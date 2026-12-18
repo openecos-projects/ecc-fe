@@ -12,6 +12,7 @@ from fecompiler.allflow.profile import parameter_groups_outside
 from fecompiler.cli.project.params import (
     DEFAULT_RTL_BUDDY_CDC,
     PARAMETERS,
+    ParameterSchema,
     effective_default,
     lookup_parameter,
     normalize_stored_value,
@@ -39,8 +40,8 @@ _CONFIG_HEADER = (
     "#",
     "# [params] holds the settings new runs are created with; edit it here or",
     "# with `ecc-fe param set`. [flow].run is the run used without --run-id.",
-    "# [design], [frontend] and [defaults] record how the project was created.",
-    "# They are not read back: the inputs themselves are in .ecc-fe/template.",
+    "# [defaults] is the parameter baseline. [design] and [frontend] describe",
+    "# the original inputs, which are kept in .ecc-fe/template.",
     "",
 )
 
@@ -250,40 +251,27 @@ def apply_project_overrides(
     config_directory: str | None = None,
     extra_overrides: dict[str, object] | None = None,
 ) -> tuple[ProjectConfig | None, list[str]]:
-    config, parameters, changed = _project_override_state(
-        directory,
-        config_directory=config_directory,
-        extra_overrides=extra_overrides,
-    )
-    if config is None or not changed:
-        return config, changed
-    parameters_path = (
-        Path(directory).expanduser().resolve() / "home" / "parameters.json"
-    )
-    for key in changed:
-        schema = lookup_parameter(key)
-        assert schema is not None
-        overrides = extra_overrides or {}
-        parameters[schema.parameter_key] = overrides.get(
-            key,
-            config.overrides.get(key, config.defaults.get(key, schema.default)),
-        )
-    atomic_write_json(parameters_path, parameters)
-    return config, changed
+    config = load_project_config(config_directory or directory)
+    if config is None:
+        return None, []
+    parameters_path = Path(directory).expanduser().resolve() / "home" / "parameters.json"
+    parameters = read_json_object(parameters_path)
+    updates = _parameter_updates(parameters, config, extra_overrides)
+    if updates:
+        parameters.update({schema.parameter_key: value for schema, value in updates})
+        atomic_write_json(parameters_path, parameters)
+    return config, [schema.param for schema, _ in updates]
 
 
 def next_run_parameters(
-    parameters: dict[str, object], config: "ProjectConfig | None"
+    parameters: dict[str, object],
+    config: ProjectConfig | None,
+    extra_overrides: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    """Return the stored parameters a new run of the project would get.
-
-    These are the template's values with the project's ``[params]`` applied,
-    which is what creating a run does.
-    """
+    """Preview the same changes that creating a new run will write."""
     effective = dict(parameters)
-    for key, value in (config.overrides if config else {}).items():
-        schema = lookup_parameter(key)
-        if schema is not None:
+    if config is not None:
+        for schema, value in _parameter_updates(parameters, config, extra_overrides):
             effective[schema.parameter_key] = value
     return effective
 
@@ -291,70 +279,59 @@ def next_run_parameters(
 def run_setting_differences(
     run_dir: str, *, config_directory: str
 ) -> list[dict[str, object]]:
-    """Return the settings the project has changed since a run was created.
-
-    A run keeps the parameters it was created with, so each entry gives the
-    run's value and the one a new run would get. Values the run was given
-    with ``run --set`` are its own and are left out.
-    """
-    config, parameters, changed = _project_override_state(
-        run_dir, config_directory=config_directory
-    )
-    if config is None or not changed:
+    """Compare a saved run to new project settings, excluding its own --set values."""
+    config = load_project_config(config_directory)
+    if config is None:
+        return []
+    parameters = read_json_object(Path(run_dir) / "home" / "parameters.json")
+    updates = _parameter_updates(parameters, config)
+    if not updates:
         return []
     given = load_run_parameter_overrides(run_dir)
-    differences: list[dict[str, object]] = []
-    for key in changed:
-        schema = lookup_parameter(key)
-        assert schema is not None
-        if key in given:
-            continue
-        differences.append(
-            {
-                "param": key,
-                "run": parameters.get(schema.parameter_key),
-                "project": config.overrides.get(
-                    key, config.defaults.get(key, schema.default)
-                ),
-            }
-        )
-    return differences
+    return [
+        {
+            "param": schema.param,
+            "run": parameters.get(schema.parameter_key, schema.default),
+            "project": value,
+        }
+        for schema, value in updates
+        if schema.param not in given
+        and parameters.get(schema.parameter_key, schema.default) != value
+    ]
 
 
-def _project_override_state(
-    directory: str,
-    *,
-    config_directory: str | None = None,
+def _parameter_updates(
+    parameters: dict[str, object],
+    config: ProjectConfig,
     extra_overrides: dict[str, object] | None = None,
-) -> tuple[ProjectConfig | None, dict[str, Any], list[str]]:
-    config = load_project_config(config_directory or directory)
-    parameters_path = (
-        Path(directory).expanduser().resolve() / "home" / "parameters.json"
-    )
-    parameters = read_json_object(parameters_path)
-    if config is None:
-        return config, parameters, []
-    changed: list[str] = []
+) -> list[tuple[ParameterSchema, object]]:
+    """Resolve run-local > project > baseline, keeping implicit defaults sparse."""
+    changed = []
+    runtime_overrides = extra_overrides or {}
+    try:
+        absent = parameter_groups_outside(parameters)
+    except ValueError:
+        absent = frozenset()
     for schema in PARAMETERS:
         key = schema.param
-        runtime_overrides = extra_overrides or {}
-        if (
-            key not in runtime_overrides
-            and key not in config.overrides
-            and schema.parameter_key not in parameters
-        ):
-            continue
         value = runtime_overrides.get(
             key, config.overrides.get(key, config.defaults.get(key, schema.default))
         )
+        if (
+            schema.parameter_key not in parameters
+            and key not in runtime_overrides
+            and key not in config.overrides
+            and (value == schema.default or schema.group in absent)
+        ):
+            continue
         current = parameters.get(schema.parameter_key)
         try:
             normalized_current = normalize_stored_value(current, schema)
         except (TypeError, ValueError):
             normalized_current = current
         if normalized_current != value:
-            changed.append(key)
-    return config, parameters, changed
+            changed.append((schema, value))
+    return changed
 
 
 def restore_parameter_default(directory: str, config: ProjectConfig, key: str) -> bool:

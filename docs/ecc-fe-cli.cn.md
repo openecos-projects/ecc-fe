@@ -1418,8 +1418,9 @@ ecc-fe config --resolved --run-id faster-sim
 
 参数只有一个来源，按模式区分：
 
-- **工程模式**：`ecc-fe.toml` 是唯一来源。新建 run 时用 `[defaults]` 加 `[params]`
-  的值；run 建好后它的 `home/parameters.json` 只是记录，不会再被改写。
+- **工程模式**下，新建 run 时先取 `ecc-fe.toml` 的 `[defaults]` 基线，再应用 `[params]`，
+  最后应用本次 `run --set`。`param show` 和 `flow list` 不带 `--run-id` 时预览前两层。
+  带上 `--run-id` 可查看该次运行保存的参数和步骤。修改工程配置不会改变已有 run。
 - **直接工作区模式**：`home/parameters.json` 是唯一来源，桌面端和 RPC 改的也是它。
   `param set` 直接写这个文件并重置旧流程状态；`ecc-fe run --workspace ...` 按工作区
   现状运行，不会再用 `ecc-fe.toml` 里的值去覆盖它。此时 `ecc-fe.toml` 只保存
