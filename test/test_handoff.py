@@ -546,6 +546,24 @@ def test_invalid_policy_cannot_silently_disable_handoff_checks(project, capsys, 
     assert code == 1 and records[0]["error"] == "invalid_project_config"
 
 
+@pytest.mark.parametrize(("setting", "keep"), [
+    ('run_id = "fast"', True),
+    ('run = "default"\n[handoff]\nmin_lines=95', False),
+])
+def test_invalid_config_retires_only_a_known_handoff_target(project, capsys, setting, keep):
+    args = ["handoff", "--project", str(project)]
+    assert _call(capsys, *args)[0] == 0
+    path = project / "ecc-fe.toml"
+    manifest = project / "handoff/default/handoff.json"
+    before = manifest.read_bytes()
+    path.write_text(path.read_text().replace('run = "default"', setting))
+    assert _call(capsys, *args)[1][0]["error"] == "invalid_project_config"
+    if keep:
+        assert manifest.read_bytes() == before
+    else:
+        assert not manifest.exists()
+
+
 @pytest.mark.parametrize("options", [[], ["--no-check"]])
 def test_project_requires_standalone_check_even_when_skipped(project, capsys, options):
     with (project / "ecc-fe.toml").open("a") as stream:

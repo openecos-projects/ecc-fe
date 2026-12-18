@@ -1424,6 +1424,8 @@ ecc-fe config --resolved --run-id faster-sim
 - **工程模式**下，新建 run 时先取 `ecc-fe.toml` 的 `[defaults]` 基线，再应用 `[params]`，
   最后应用本次 `run --set`。`param show` 和 `flow list` 不带 `--run-id` 时预览前两层。
   带上 `--run-id` 可查看该次运行保存的参数和步骤。修改工程配置不会改变已有 run。
+  默认运行名在 `[flow]` 下用 `run = "default"` 指定。`[params]` 和 `[defaults]` 下的键
+  要用引号包住整个参数名，如 `"design.frequency_mhz" = 150`，引号内首尾不能有空格。
 - **直接工作区模式**：`home/parameters.json` 是唯一来源，桌面端和 RPC 改的也是它。
   `param set` 直接写这个文件并重置旧流程状态；`ecc-fe run --workspace ...` 按工作区
   现状运行，不会再用 `ecc-fe.toml` 里的值去覆盖它。此时 `ecc-fe.toml` 只保存

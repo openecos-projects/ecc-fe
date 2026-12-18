@@ -62,10 +62,7 @@ class ProjectConfig:
 
     @property
     def run_id(self) -> str:
-        value = self.flow.get("run", "default")
-        if not isinstance(value, str) or not is_valid_run_id(value):
-            raise ProjectConfigError(f"Unsupported flow.run {value!r}: {RUN_ID_RULE}")
-        return value
+        return _flow_run_id(self.flow)
 
     @property
     def uses_project_layout(self) -> bool:
@@ -76,16 +73,23 @@ def project_config_path(directory: str) -> Path:
     return Path(directory).expanduser().resolve() / CONFIG_FILENAME
 
 
-def load_project_config(directory: str) -> ProjectConfig | None:
-    path = project_config_path(directory)
+def _flow_run_id(flow: dict[str, object]) -> str:
+    value = flow.get("run", "default")
+    if not isinstance(value, str) or not is_valid_run_id(value):
+        raise ProjectConfigError(f"Unsupported flow.run {value!r}: {RUN_ID_RULE}")
+    return value
+
+
+def _read_project(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
         with path.open("rb") as stream:
             raw = tomllib.load(stream)
-    except (OSError, tomllib.TOMLDecodeError) as error:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ProjectConfigError(f"Unable to read {path}: {error}") from error
-    if raw.get("schema_version") != CONFIG_SCHEMA_VERSION:
+    version = raw.get("schema_version")
+    if type(version) is not int or version != CONFIG_SCHEMA_VERSION:
         raise ProjectConfigError(
             f"Unsupported {CONFIG_FILENAME} schema_version: {raw.get('schema_version')}"
         )
@@ -94,9 +98,40 @@ def load_project_config(directory: str) -> ProjectConfig | None:
         raise ProjectConfigError(
             f"Unknown top-level key in {path}: {', '.join(unknown_keys)}"
         )
+    return raw
+
+
+def _project_flow(raw: dict[str, Any], path: Path) -> dict[str, object]:
+    flow = _table(raw, "flow", path)
+    unknown_flow = sorted(set(flow) - {"run"})
+    if unknown_flow:
+        raise ProjectConfigError(
+            f"Unknown [flow] key in {path}: {', '.join(unknown_flow)}. "
+            'Set flow.run with run = "default" under [flow].'
+        )
+    return flow
+
+
+def handoff_run_id(directory: str) -> str | None:
+    """Select the target before checking policy under its workspace lock.
+
+    Even invalid policy must retire the selected run's previous manifest.
+    An invalid selector must never retire another run's manifest.
+    """
+    path = project_config_path(directory)
+    raw = _read_project(path)
+    flow = _project_flow(raw, path) if raw is not None else {}
+    return _flow_run_id(flow) if flow else None
+
+
+def load_project_config(directory: str) -> ProjectConfig | None:
+    path = project_config_path(directory)
+    raw = _read_project(path)
+    if raw is None:
+        return None
     design = _table(raw, "design", path)
     frontend = _table(raw, "frontend", path)
-    flow = _table(raw, "flow", path)
+    flow = _project_flow(raw, path)
     defaults = _validated_parameter_table(raw, "defaults", path)
     # Early projects recorded false here even when no user preference existed.
     # Use the schema default for this switch and retain explicit [params] values.
@@ -149,6 +184,10 @@ def _validated_parameter_table(
         schema = lookup_parameter(param)
         if schema is None:
             raise ProjectConfigError(f"Unknown parameter in {path}: {param}")
+        if schema.param != param:
+            raise ProjectConfigError(
+                f'Invalid parameter {param!r} in [{key}] in {path}. Use "{schema.param}".'
+            )
         try:
             normalized[param] = normalize_stored_value(value, schema)
         except (TypeError, ValueError) as error:
@@ -379,7 +418,7 @@ def _parameter_table(raw: dict[str, Any], key: str, path: Path) -> dict[str, obj
     value = _table(raw, key, path)
     if any(isinstance(item, dict) for item in value.values()):
         raise ProjectConfigError(
-            f"[{key}] in {path} must use quoted flat parameter names"
+            f'[{key}] in {path} must use quoted flat parameter names, e.g. "design.frequency_mhz" = 150'
         )
     return value
 
