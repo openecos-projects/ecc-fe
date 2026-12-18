@@ -594,6 +594,9 @@ def parse_cli_overrides(
         if schema is None:
             errors.append(f"unknown parameter: {key}")
             continue
+        if schema.param in overrides:
+            errors.append(f"duplicate --set parameter: {schema.param}. Supply each key once.")
+            continue
         # A generated replay must be able to restore an absent optional input
         # even if a project default has been added since the original run.
         if raw == "" and schema.param in {"testbench.reset", "testbench.expected", "testbench.fail_pattern"}:
@@ -630,6 +633,10 @@ def validate_value(value: object, schema: ParameterSchema) -> None:
         valid_type = False
     if not valid_type:
         raise ValueError(f"expected {schema.value_type}")
+    if schema.param == "design.parameters" and isinstance(value, list):
+        from fecompiler.tools.common.tool_config import validate_design_parameters
+
+        validate_design_parameters(value)
     if schema.param in {"sim.cpu_fetch_ranges", "sim.cpu_data_ranges"}:
         from fecompiler.tools.verilator.memory import parse_ranges
 
@@ -698,18 +705,15 @@ def parameter_records(
             value = configured_overrides[schema.param]
             source = "ecc-fe.toml"
         elif parameters.get(schema.parameter_key) in (None, ""):
-            # Stored empty means "not set": the baseline applies.
-            value = default
-            source = "default"
-        elif schema.parameter_key in parameters:
+            # A sparse snapshot cannot inherit a later edit to the project baseline.
+            value = schema.default
+            source = "workspace" if value != default else "default"
+        else:
             try:
                 value = normalize_stored_value(parameters[schema.parameter_key], schema)
             except (TypeError, ValueError):
                 value = parameters[schema.parameter_key]
             source = "workspace" if value != default else "default"
-        else:
-            value = default
-            source = "default"
         records.append(
             {
                 "kind": "param",

@@ -1393,6 +1393,9 @@ JSON 字符串数组。以 `-` 开头的值使用 `--value=<值>`，避免被命
 选项。在工程模式中，每次有效变更只更新工程配置，供后续新 run 使用；已存在的
 run 保持可复现。单次实验使用可重复的 `ecc-fe run --set key=value`，覆盖会写入
 该 run 的 `home/cli-param-overrides.json`，不会写回工程配置。
+一次命令可用多个 `--set` 设置不同的键，每个键只能出现一次。多个 RTL 顶层参数应放在
+同一个列表中，例如 `--set 'design.parameters=["WIDTH=8","DEPTH=16"]'`。
+每项都要写成 `NAME=value`，名称区分大小写，同名重复赋值会在替换旧 run 之前报错。
 
 查看某个 run 实际使用的参数（而不是工程当前的设置）：
 
@@ -1418,8 +1421,11 @@ ecc-fe config --resolved --run-id faster-sim
 
 参数只有一个来源，按模式区分：
 
-- **工程模式**：`ecc-fe.toml` 是唯一来源。新建 run 时用 `[defaults]` 加 `[params]`
-  的值；run 建好后它的 `home/parameters.json` 只是记录，不会再被改写。
+- **工程模式**下，新建 run 时先取 `ecc-fe.toml` 的 `[defaults]` 基线，再应用 `[params]`，
+  最后应用本次 `run --set`。`param show` 和 `flow list` 不带 `--run-id` 时预览前两层。
+  带上 `--run-id` 可查看该次运行保存的参数和步骤。修改工程配置不会改变已有 run。
+  默认运行名在 `[flow]` 下用 `run = "default"` 指定。`[params]` 和 `[defaults]` 下的键
+  要用引号包住整个参数名，如 `"design.frequency_mhz" = 150`，引号内首尾不能有空格。
 - **直接工作区模式**：`home/parameters.json` 是唯一来源，桌面端和 RPC 改的也是它。
   `param set` 直接写这个文件并重置旧流程状态；`ecc-fe run --workspace ...` 按工作区
   现状运行，不会再用 `ecc-fe.toml` 里的值去覆盖它。此时 `ecc-fe.toml` 只保存

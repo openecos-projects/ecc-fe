@@ -24,6 +24,7 @@ from fecompiler.cli.project.config import (
     ensure_project_config,
     load_project_config,
     load_run_parameter_overrides,
+    next_run_parameters,
     run_setting_differences,
     set_workspace_parameter,
     write_parameter_override,
@@ -94,7 +95,7 @@ def show_parameter(
     selected.update(
         {
             "inspect_cmd": _target_cmd(
-                f"ecc-fe param show {schema.param}", context
+                f"ecc-fe param show {schema.param}", context, run_id=command_input.run_id
             ),
             "set_cmd": _target_cmd(
                 f"ecc-fe param set {schema.param} <value>", context
@@ -381,13 +382,15 @@ def _parameter_view(
     * a direct workspace: the values stored in it;
     * a project with ``--run-id``: the values that run was created with;
     * a project otherwise: the values the next new run will get, which are the
-      template's values with the project's ``[params]`` applied.
+      project's baseline with ``[params]`` applied.
     """
     of_run = not context.workspace_mode and command_input.run_id is not None
     loaded = _load(context, of_run=of_run)
     if isinstance(loaded, CommandResult):
         return loaded
     _, parameters, config = loaded
+    if not context.workspace_mode and not of_run:
+        parameters = next_run_parameters(parameters, config)
     defaults = config.defaults if config else None
     hidden = _groups_outside_flow(parameters)
     if context.workspace_mode:
@@ -533,11 +536,12 @@ def _reset_flow(directory: str) -> CommandResult | None:
     )
 
 
-def _target_cmd(command: str, context: CommandContext) -> str:
+def _target_cmd(command: str, context: CommandContext, *, run_id: str | None = None) -> str:
     return disclosure_cmd(
         command,
         context.workspace_dir if context.workspace_mode else None,
         project=context.project,
+        run_id=run_id,
     )
 
 

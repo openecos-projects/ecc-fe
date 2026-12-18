@@ -116,3 +116,21 @@ def test_configured_flow_run_must_be_a_plain_name(project) -> None:
 
     with pytest.raises(ProjectConfigError, match="Unsupported flow.run"):
         load_project_config(str(project))
+
+
+@pytest.mark.parametrize(("original", "replacement", "hint"), [
+    ('run = "default"', 'run_id = "fast"', "flow.run"),
+    ('run = "default"', 'run = "../escape"', "flow.run"),
+    ("schema_version = 1", "schema_version = true", "schema_version"),
+    ("schema_version = 1", "schema_version = 1.0", "schema_version"),
+    ("[params]\n", '[params]\n" design.frequency_mhz" = 224\n', "design.frequency_mhz"),
+    ("[params]\n", '[params]\ndesign.frequency_mhz = 224\n', '"design.frequency_mhz"'),
+])
+def test_invalid_project_settings_do_not_select_default(project, capsys, original, replacement, hint):
+    path = project / "ecc-fe.toml"
+    path.write_text(path.read_text().replace(original, replacement))
+    for command in [("status",), ("run", "--overwrite", "--to", "prepare"), ("runs", "list")]:
+        code, payload = _json_call(capsys, *command, "--project", str(project))
+        assert code == 1 and payload["records"][0]["error"] == "invalid_project_config", payload
+        assert hint in str(payload["records"][0])
+    assert not (project / "runs/default").exists()

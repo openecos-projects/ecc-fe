@@ -182,6 +182,45 @@ def _make_run(project: Path, name: str = "default") -> Path:
     return run
 
 
+def test_project_preview_creation_and_historical_run_use_consistent_values(project, capsys):
+    old = _make_run(project, "old") / "home/parameters.json"
+    before = old.read_bytes()
+    config = project / "ecc-fe.toml"
+    config.write_text(config.read_text().replace(
+        '"design.frequency_mhz" = 100.0', '"design.frequency_mhz" = 150.0'
+    ).replace(
+        '"testbench.stimulus" = "off"', '"testbench.stimulus" = "auto"'
+    ).replace(
+        '"design.parameters" = []', '"design.parameters" = ["WIDTH=5"]'
+    ))
+    target = ("--project", str(project))
+
+    def show(key, *args):
+        code, records, _ = _call(capsys, "param", "show", key, *target, *args)
+        assert code == 0, records
+        return records[0]["value"], records[0]["source"]
+
+    assert show("design.frequency_mhz") == (150, "default")
+    assert show("testbench.stimulus") == ("auto", "default")
+    assert _flow(capsys, project)[-1] == "sim"
+    assert show("testbench.stimulus", "--run-id", "old") == ("off", "run")
+    assert _flow(capsys, project, "--run-id", "old")[-1] == "lint"
+    assert _call(capsys, "param", "set", "design.frequency_mhz", "175", *target)[0] == 0
+    assert show("design.frequency_mhz") == (175, "ecc-fe.toml")
+    code, records, _ = _call(capsys, "run", *target, "--run-id", "new", "--to", "prepare",
+                             "--set", "design.frequency_mhz=200")
+    assert code == 0, records
+    params = json.loads((project / "runs/new/home/parameters.json").read_text())
+    assert params["Frequency max [MHz]"] == 200
+    assert params["testbench_stimulus"] == "auto"
+    assert params["design_parameters"] == ["WIDTH=5"]
+    assert _flow(capsys, project, "--run-id", "new")[-1] == "sim"
+    assert show("design.frequency_mhz", "--run-id", "new") == (200, "cli")
+    assert _call(capsys, "param", "unset", "design.frequency_mhz", *target)[0] == 0
+    assert show("design.frequency_mhz") == (150, "default")
+    assert old.read_bytes() == before
+
+
 def test_a_run_made_before_the_testbench_says_a_new_run_has_the_step(project, tmp_path, capsys) -> None:
     _make_run(project)
     _name_testbench(capsys, project, tmp_path)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -103,6 +104,9 @@ def test_param_commands_with_run_id_describe_that_run(project, capsys) -> None:
     exit_code, shown = _json_call(capsys, "param", "show", "sim.compile_preset", *target)
     assert exit_code == 0
     assert (shown[0]["value"], shown[0]["source"]) == ("speed", "cli")
+    followup = shlex.split(shown[0]["inspect_cmd"])
+    assert _json_call(capsys, *followup[1:]) == (0, shown)
+    assert "--run-id" not in shown[0]["set_cmd"]
 
     exit_code, diff = _json_call(capsys, "param", "diff", *target)
     assert exit_code == 0

@@ -11,7 +11,7 @@ import typer
 from fecompiler.cli.core.inputs import CommandInput
 from fecompiler.cli.core.records import error_record, failure_record
 from fecompiler.cli.core.types import CommandContext, CommandResult
-from fecompiler.cli.project.config import ProjectConfigError, load_project_config
+from fecompiler.cli.project.config import ProjectConfigError, handoff_run_id, load_project_config
 from fecompiler.cli.project.layout import (
     RUN_ID_RULE,
     is_valid_run_id,
@@ -77,25 +77,36 @@ def execute_command(
         project_dir = workspace_dir
         config_dir = workspace_dir
     else:
-        config = None
+        configured = None
         try:
-            config = load_project_config(project_dir)
-        except ProjectConfigError:
-            pass
+            if command == "handoff":
+                configured = handoff_run_id(project_dir)
+            else:
+                config = load_project_config(project_dir)
+                if config is not None and config.uses_project_layout:
+                    configured = config.run_id
+        except ProjectConfigError as error:
+            # Never guess runs/default when the configured run cannot be determined.
+            # Explicit run ids and commands unrelated to this project need no selection.
+            if (
+                selected_run_id is None
+                and command != "init"
+                and not command.startswith(("resource.", "catalog.", "soc."))
+                and (project is not None or (Path(project_dir) / ".ecc-fe" / "template").is_dir())
+            ):
+                result = CommandResult.err([error_record("invalid_project_config", reason=str(error))])
+                render_result(command, result, command_input.output_mode)
+                raise typer.Exit(code=result.exit_code) from error
         project_layout = bool(
             command_input.run_id is not None
-            or (config is not None and config.uses_project_layout)
+            or configured is not None
             or (Path(project_dir) / ".ecc-fe" / "template").is_dir()
         )
         if is_workspace(project_dir) and not project_layout:
             workspace_dir = project_dir
             workspace_mode = True
         elif project_layout or project is not None:
-            if selected_run_id is None and config is not None:
-                try:
-                    configured = config.run_id
-                except ProjectConfigError:
-                    configured = "default"
+            if selected_run_id is None:
                 selected_run_id = None if configured == "default" else configured
             workspace_dir, selected_run_id = resolve_run_dir(
                 project_dir, selected_run_id

@@ -112,9 +112,18 @@ PATTERN_OFF = "none"
 def design_parameter_overrides(workspace: dict[str, Any]) -> list[str]:
     """Return ``NAME=value`` top-level parameter overrides, validated."""
     overrides = config_list(workspace, "design_parameters")
-    invalid = [item for item in overrides if not _PARAMETER_ASSIGNMENT.fullmatch(item)]
-    if invalid:
-        raise ValueError(
-            "design.parameters entries must look like NAME=value: " + ", ".join(invalid)
-        )
+    validate_design_parameters(overrides)
     return overrides
+
+
+def validate_design_parameters(overrides: list[str]) -> None:
+    """Require one assignment per case-sensitive RTL parameter name."""
+    seen: set[str] = set()
+    for entry in overrides:
+        item = entry.strip()
+        if not _PARAMETER_ASSIGNMENT.fullmatch(item):
+            raise ValueError(f"design.parameters entries must look like NAME=value: {entry!r}")
+        name = item.partition("=")[0]
+        if name in seen:
+            raise ValueError(f"design.parameters duplicate parameter name: {name}")
+        seen.add(name)
