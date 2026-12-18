@@ -95,7 +95,7 @@ def show_parameter(
     selected.update(
         {
             "inspect_cmd": _target_cmd(
-                f"ecc-fe param show {schema.param}", context
+                f"ecc-fe param show {schema.param}", context, run_id=command_input.run_id
             ),
             "set_cmd": _target_cmd(
                 f"ecc-fe param set {schema.param} <value>", context
@@ -536,11 +536,12 @@ def _reset_flow(directory: str) -> CommandResult | None:
     )
 
 
-def _target_cmd(command: str, context: CommandContext) -> str:
+def _target_cmd(command: str, context: CommandContext, *, run_id: str | None = None) -> str:
     return disclosure_cmd(
         command,
         context.workspace_dir if context.workspace_mode else None,
         project=context.project,
+        run_id=run_id,
     )
 
 
