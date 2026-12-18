@@ -16,6 +16,7 @@ from fecompiler.application.workspace_service import workspace_application
 from fecompiler.cli import main as cli_main
 from fecompiler.data.workspace import CreateWorkspaceData, create_workspace
 from fecompiler.runtime.recovery import recover_interrupted_operations
+from fecompiler.utility import workspace_lock as locks
 from fecompiler.utility.workspace_lock import (
     WorkspaceBusyError,
     workspace_is_busy,
@@ -118,6 +119,54 @@ def test_lock_is_released_when_its_owner_is_killed(tmp_path) -> None:
         assert workspace_is_busy(directory) is False
 
 
+@pytest.mark.parametrize("failure", [OSError(28, "disk full"), KeyboardInterrupt()])
+def test_failed_owner_write_releases_the_lock(tmp_path, monkeypatch, failure):
+    directory = tmp_path / "workspace"
+
+    def fail_write(*args):
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "pwrite", fail_write)
+        with pytest.raises(type(failure)):
+            with workspace_lock(directory):
+                pytest.fail("entered despite failing to write the owner")
+
+    assert workspace_lock_owner(directory) is None
+    with workspace_lock(directory):
+        assert json.loads(workspace_lock_path(directory).read_text())["pid"] == os.getpid()
+
+
+def test_acquire_reopens_a_lock_discarded_between_open_and_flock(tmp_path, monkeypatch):
+    directory = tmp_path / "workspace"
+    lock = workspace_lock_path(directory)
+    original = locks._open_lock_file
+
+    def open_then_discard(path):
+        descriptor = original(path)
+        lock.unlink()
+        monkeypatch.setattr(locks, "_open_lock_file", original)
+        return descriptor
+
+    monkeypatch.setattr(locks, "_open_lock_file", open_then_discard)
+    with workspace_lock(directory):
+        assert lock.exists()
+        assert json.loads(lock.read_text())["pid"] == os.getpid()
+
+
+def test_orphan_sweep_rechecks_workspace_after_acquiring_the_lock(tmp_path, monkeypatch):
+    directory = tmp_path / "workspace"
+    original = locks._open_lock_file
+
+    def create_before_lock(path):
+        directory.mkdir()
+        return original(path)
+
+    monkeypatch.setattr(locks, "_open_lock_file", create_before_lock)
+    assert locks.discard_workspace_lock(directory) is False
+    assert workspace_lock_path(directory).exists()
+
+
 def test_lock_excludes_other_threads_of_the_same_process(tmp_path) -> None:
     directory = tmp_path / "workspace"
     outcome: list[str] = []
@@ -191,7 +240,8 @@ def test_cli_run_reports_busy_workspace_without_touching_it(
     assert list(directory.iterdir()) == []
 
 
-def test_handoff_does_not_publish_or_retire_while_run_is_busy(tmp_path, capsys):
+def test_handoff_does_not_publish_or_retire_while_run_is_busy(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     directory = _workspace(tmp_path)
     _mark_first_step_ongoing(directory)
     manifest = directory / "handoff/handoff.json"

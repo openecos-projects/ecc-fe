@@ -134,7 +134,8 @@ def test_runs_list_marks_a_broken_run_instead_of_failing(project, capsys) -> Non
     assert records[1]["state"] == "unreadable"
 
 
-def test_runs_commands_need_a_project(tmp_path, capsys) -> None:
+def test_runs_commands_need_a_project(tmp_path, capsys, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     exit_code, records = _call(capsys, "runs", "list", "--project", str(tmp_path))
 
     assert exit_code == 1
