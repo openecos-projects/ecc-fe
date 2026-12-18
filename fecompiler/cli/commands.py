@@ -1381,6 +1381,10 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         if check_id == "yosys":
             required = required or bool(library or equivalence or timing or power or gate)
             candidates = (tool_executable("yosys") or "",)
+        elif check_id == "riscv":
+            candidates = (compiler_name(os.environ),)
+        elif not candidates:
+            candidates = (tool_command(check_id),)
         path = _find_executable(candidates)
         version = _tool_version(path, check_id) if path else None
         if check_id == "sta" and not version:
@@ -2359,29 +2363,15 @@ def _doctor_requirements(
     flow_steps: tuple[str, ...] | None = None,
 ) -> tuple[tuple[str, str, tuple[str, ...], bool], ...]:
     checks = {
-        "slang": (
-            "slang",
-            "Slang",
-            (tool_command("slang"),),
-            True,
-        ),
-        "verilator": (
-            "verilator",
-            "Verilator",
-            (tool_command("verilator"),),
-            True,
-        ),
+        # Resolve tool overrides only after filtering by design and step.
+        "slang": ("slang", "Slang", (), True),
+        "verilator": ("verilator", "Verilator", (), True),
         "cxx": ("cxx", "Host C++ compiler", ("c++", "g++", "clang++"), True),
         "make": ("make", "Make", ("make",), True),
-        "riscv": ("riscv", "RISC-V GCC", (compiler_name(os.environ),), True),
+        "riscv": ("riscv", "RISC-V GCC", (), True),
         "yosys": ("yosys", "Yosys", ("yosys",), False),
-        "rtl-buddy-cdc": (
-            "rtl-buddy-cdc", "rtl-buddy-cdc (advisory)",
-            (tool_command("rtl-buddy-cdc"),), False,
-        ),
-        "clockcross": (
-            "clockcross", "Clockcross CDC/RDC", (tool_command("clockcross"),), False,
-        ),
+        "rtl-buddy-cdc": ("rtl-buddy-cdc", "rtl-buddy-cdc (advisory)", (), False),
+        "clockcross": ("clockcross", "Clockcross CDC/RDC", (), False),
     }
     definition = find_step_definition(step)
     if definition is not None:

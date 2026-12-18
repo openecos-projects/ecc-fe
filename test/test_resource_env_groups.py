@@ -98,6 +98,16 @@ def test_doctor_checks_the_exact_runner_selection(tmp_path, monkeypatch, capsys,
     assert command() == str(tmp_path / "missing")
 
 
+@pytest.mark.parametrize("step", ["review", "elab", "lint"])
+def test_static_checks_do_not_probe_the_cpu_compiler(tmp_path, monkeypatch, capsys, step):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr("fecompiler.cli.commands.compiler_name", lambda env: pytest.fail("CPU probe"))
+    cli_main.run(["doctor", "--step", step, "--json"])
+    checks = {r.get("check") for r in json.loads(capsys.readouterr().out)["records"]}
+    assert "riscv" not in checks and checks & {"yosys", "slang", "verilator"}
+
+
 def test_cpu_doctor_uses_the_build_prefix_and_requires_companion_tools(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
