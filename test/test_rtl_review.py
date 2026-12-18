@@ -18,11 +18,11 @@ from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, loa
 from fecompiler.engine.flow import EngineFlow
 from fecompiler.engine.provenance import _step_configuration
 from fecompiler.tools.common.tool_config import resolve_liberty
-from fecompiler.tools.review.equivalence import _verdict
+from fecompiler.tools.review.equivalence import _verdict, run_equivalence
 from fecompiler.tools.review.power import _model_gaps, _watts, run_power
 from fecompiler.tools.review.mapping import summarize
 from fecompiler.tools.review.structural_probe import run_structural_probe
-from fecompiler.tools.review.timing import _constraints, _read_corner
+from fecompiler.tools.review.timing import _constraints, _read_corner, run_timing
 
 
 @pytest.fixture(autouse=True)
@@ -149,6 +149,8 @@ def test_rtl_review_uses_design_scope_for_generic_rtl(tmp_path: Path, monkeypatc
     assert report["structural_probe"]["mode"] == "design_yosys_precheck"
     assert report["clockcross"]["status"] == "unavailable"
     assert "mapping" not in report
+    for name in ("mapping", "equivalence", "timing", "power"):
+        assert report["summary"][name]["status"] == "not_requested"
     assert all(issue["ownership"] == "design" for issue in report["issues"])
     assert report["summary"]["actionable_issues"] == len(report["issues"])
 
@@ -484,6 +486,28 @@ def test_power_requires_models_per_used_cell_not_library_defaults(tmp_path):
 def test_power_rejects_invalid_totals(row):
     with pytest.raises(ValueError):
         _watts(f"Power (Watts)\nTotal  {row}\n")
+
+
+def test_missing_analysis_executables_are_distinct_from_tool_failures(tmp_path, monkeypatch):
+    step = SimpleNamespace(report={"dir": tmp_path}, script={"dir": tmp_path})
+    (tmp_path / "cells.lib").write_text(
+        'cell(BUF) {cell_leakage_power: 1; internal_power() {rise_power(t) {values("1");}}}'
+    )
+    (tmp_path / "mapped.v").write_text("module demo; endmodule")
+    (tmp_path / "clk.sdc").write_text("create_clock -period 5 [get_ports clk]\n")
+    settings = {"directory": str(tmp_path), "review_power": True, "review_timing": True,
+                "review_sdc": "clk.sdc"}
+    mapping = {"status": "complete", "top": "demo", "netlist": tmp_path / "mapped.v",
+               "cells_by_type": {"BUF": 1}}
+    for module in ("equivalence", "timing", "power"):
+        monkeypatch.setattr(f"fecompiler.tools.review.{module}.tool_executable", lambda _: None)
+    proof = run_equivalence(step, {"top_module": "demo"}, mapping, tmp_path)
+    assert proof["status"] == "tool_error" and proof["missing_tool"] == "eqy"
+    for run in (run_timing, run_power):
+        result = run(settings, step, mapping, tmp_path)
+        assert result["status"] == "tool_error" and result["missing_tool"] == "sta"
+        invalid = run(dict(settings, review_sdc="missing.sdc"), step, mapping, tmp_path)
+        assert invalid["status"] == "tool_error" and "missing_tool" not in invalid
 
 
 def test_power_vcd_scope_and_annotation_are_independent_checks(tmp_path, monkeypatch):

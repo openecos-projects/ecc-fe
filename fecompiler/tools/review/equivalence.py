@@ -118,6 +118,7 @@ def run_equivalence(step: Any, probe: dict, mapping: dict, work: Path) -> dict:
         try:
             executable = tool_executable("eqy")
             if not executable:
+                result["missing_tool"] = "eqy"
                 raise ValueError("EQY executable not found on PATH")
             result["outputs"] = _outputs(probe)
             mapped = work / "mapped.v"

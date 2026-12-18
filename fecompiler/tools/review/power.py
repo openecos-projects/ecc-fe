@@ -170,6 +170,7 @@ def _analyze(workspace: dict, step: Any, mapping: dict, work: Path, result: dict
         return
     executable = tool_executable("sta")
     if not executable:
+        result["missing_tool"] = "sta"
         raise ValueError("OpenSTA executable sta not found on PATH")
     tcl = _SCRIPT.replace("ACTIVITY", script).replace("TOP", top, 1)
     (work / "power.tcl").write_text(tcl, encoding="utf-8")
