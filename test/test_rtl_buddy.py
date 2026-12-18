@@ -46,6 +46,8 @@ def test_skipped_or_disabled_analysis_clears_prior_evidence(review, tmp_path):
     workspace["review_rtl_buddy_cdc"] = True
     workspace["design_parameters"] = ['MODE="test"']
     assert run()["status"] == "skipped"
+    assert not (tmp_path / "clockcross_netlist.json").exists()
+    assert not list(tmp_path.glob("rtl_buddy_cdc.*"))
     workspace.pop("design_parameters")
     tools.clear()
     assert run()["status"] == "unavailable"

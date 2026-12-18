@@ -19,6 +19,7 @@ from fecompiler.tools.review.netlist_graph import (
     _source_location_from_attrs,
     _with_absolute_sources,
 )
+from fecompiler.tools.review.probe_script import INTEGER_PARAMETER
 from fecompiler.tools.review.rtl_buddy import run_rtl_buddy
 from fecompiler.tools.review.structural_probe import run_structural_probe
 
@@ -37,15 +38,19 @@ def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict,
 
     executable = tool_executable("clockcross")
     overrides = tuple(config_list(workspace, "design_parameters"))
+    supported = all(INTEGER_PARAMETER.fullmatch(value) for value in overrides)
     sdc = config_text(workspace, "review_sdc")
     requested = config_text(workspace, "review_rtl_buddy_cdc", "true").lower() == "true"
     buddy = tool_executable("rtl-buddy-cdc") if requested and sdc else None
+    enabled = supported and bool(executable or buddy)
     probe = run_structural_probe(
-        workspace, step, flat_netlist=flat if executable or buddy else None, parameters=overrides,
+        workspace, step, flat_netlist=flat if enabled else None, parameters=overrides,
     )
     skip_reason = ""
-    if probe["status"] != "success":
-        skip_reason = f"Yosys precheck: {probe.get('reason') or probe['status']}"
+    if not supported:
+        skip_reason = "Only integer parameter overrides are supported"
+    elif probe["status"] != "success":
+        skip_reason = f"Yosys precheck: {probe['status']}"
 
     top = probe.get("top_module")
     constraints = resolve_config_path(workspace, sdc) if sdc else None
