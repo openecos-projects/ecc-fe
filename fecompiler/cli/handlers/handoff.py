@@ -44,6 +44,7 @@ from fecompiler.cli.project.layout import enclosing_project
 from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing_workspace, read_json_object
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.filelist import Filelist, include_dirs, library_files, parse_filelist
+from fecompiler.tools.common.sv_includes import include_targets
 from fecompiler.tools.common.sv_module import (
     macro_names,
     module_port_contract_from_files,
@@ -708,17 +709,7 @@ def _include_closure(
         except OSError:
             continue
         for name in _INCLUDE.findall(text):
-            # Slang checks beside the includer first. Verilator searches
-            # +incdir in order. Neither tool needs later directory hits.
-            local = current.parent / name
-            targets = [local.resolve()] if local.is_file() else []
-            for base in incdirs:
-                candidate = base / name
-                if candidate.is_file():
-                    resolved = candidate.resolve()
-                    if resolved not in targets:
-                        targets.append(resolved)
-                    break
+            targets = include_targets(name, current.parent, incdirs)
             if not targets:
                 unresolved.append({"include": name, "from": str(current)})
             # For CPU/SoC overlap checks, include both possible dependencies

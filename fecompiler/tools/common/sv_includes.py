@@ -12,12 +12,14 @@ _INCLUDE = re.compile(r'`include\b(?:\s*"([^"\n]+)")?')
 
 
 def included_files(
-    files: Iterable[str | Path], search_dirs: Iterable[str | Path] = ()
+    files: Iterable[str | Path], search_dirs: Iterable[str | Path] = (), *,
+    local_first_only: bool = True,
 ) -> list[Path]:
     """Return every file *files* include, directly or through another include.
 
     A name is looked up beside the file that includes it, then in
-    *search_dirs*, following local-first lookup. Missing names are left out:
+    *search_dirs*. Set local_first_only=False for signatures shared by tools
+    with different search orders. Missing names are left out:
     the tool that compiles the sources reports them. Includes in every
     `` `ifdef `` branch are followed, so the result may name more files than
     one particular build reads, never fewer.
@@ -25,7 +27,7 @@ def included_files(
     roots = [Path(path).resolve() for path in files]
     seen = set(roots)
     found = []
-    for _, targets in include_references(roots, search_dirs, local_first_only=True):
+    for _, targets in include_references(roots, search_dirs, local_first_only=local_first_only):
         for target in targets:
             if target not in seen:
                 seen.add(target)
