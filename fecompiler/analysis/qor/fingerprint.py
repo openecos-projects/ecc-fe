@@ -22,9 +22,9 @@ from fecompiler.analysis.qor.common import (
     _records,
     _string_list,
 )
+from fecompiler.tools.common.filelist import library_files
+from fecompiler.tools.common.sv_includes import header_candidates, include_references
 from fecompiler.tools.verilator.sim_settings import effective_sim_cflags, sim_cpp_sources
-
-_HDL_INCLUDE_SUFFIXES = frozenset({".h", ".inc", ".orig", ".sv", ".svh", ".v", ".vh"})
 
 
 _CPP_INCLUDE_RE = re.compile(
@@ -1010,10 +1010,9 @@ def _prepared_input_fingerprint(
             }
             for item in sources
         ],
-        "include_dirs": [
-            _include_directory_identity(path)
-            for path in _prepared_include_directories(payload)
-        ],
+        "dependencies": _rtl_dependencies(
+            payload, [item["path"] for item in sources if item.get("path")]
+        ),
         "defines": _string_list(payload.get("defines")),
     }
     return hashlib.sha256(
@@ -1035,46 +1034,55 @@ def _file_sha256(value: Any) -> str:
     return digest.hexdigest()
 
 
+def _rtl_dependencies(payload: dict[str, Any], sources: list[str]) -> dict[str, Any]:
+    """Bind comparison to reachable HDL inputs without hashing unrelated projects."""
+    directories = _prepared_include_directories(payload)
+    headers = [Path(path) for path in _string_list(payload.get("header_files"))]
+    extensions = _string_list(payload.get("libexts"))
+    libraries = []
+    for path in _string_list(payload.get("libdirs")):
+        directory = Path(path)
+        libraries.append(library_files(directory, extensions) if directory.is_dir() else [])
+
+    # Preserve lookup order and content across checkouts, without storing
+    # absolute paths. A repeated reference need only read its target once.
+    digests: dict[Path, str] = {}
+
+    def identity(path: Path) -> tuple[str, str]:
+        if path not in digests:
+            digests[path] = _file_sha256(path)
+        return path.name, digests[path]
+
+    roots = [*sources, *headers, *(file for group in libraries for file in group)]
+    references = []
+    dynamic = False
+    for name, targets in include_references(roots, directories):
+        if name is None:
+            dynamic = True
+        else:
+            references.append((name, [identity(path) for path in targets]))
+    result = {
+        "headers": [identity(path) for path in headers],
+        "libraries": [[identity(path) for path in group] for group in libraries],
+        "extensions": extensions,
+        "includes": references,
+    }
+    # A macro can select any header. Legacy reports without source paths
+    # also lack the information needed to narrow their search directories.
+    if dynamic or not sources:
+        result["include_dirs"] = [_include_directory_identity(path) for path in directories]
+    return result
+
+
 def _include_directory_identity(value: Any) -> dict[str, Any]:
     root = Path(str(value or "")).expanduser().resolve()
     if not root.is_dir():
         return {"status": "missing", "headers": []}
 
     headers: list[dict[str, str]] = []
-    visited_directories: set[tuple[int, int]] = set()
     walk_errors: list[OSError] = []
-    for directory, child_directories, filenames in os.walk(
-        root,
-        followlinks=True,
-        onerror=walk_errors.append,
-    ):
-        current = Path(directory)
-        try:
-            directory_stat = current.stat()
-        except OSError as exc:
-            walk_errors.append(exc)
-            child_directories.clear()
-            continue
-        directory_identity = (directory_stat.st_dev, directory_stat.st_ino)
-        if directory_identity in visited_directories:
-            child_directories.clear()
-            continue
-        visited_directories.add(directory_identity)
-        child_directories.sort()
-
-        for filename in sorted(filenames):
-            path = current / filename
-            if path.suffix and path.suffix.lower() not in _HDL_INCLUDE_SUFFIXES:
-                continue
-            try:
-                if not path.is_file():
-                    continue
-                relative_path = path.relative_to(root).as_posix()
-            except (OSError, ValueError):
-                continue
-            headers.append(
-                {"path": relative_path, "sha256": _file_sha256(path)}
-            )
+    for path in header_candidates(root, walk_errors):
+        headers.append({"path": path.relative_to(root).as_posix(), "sha256": _file_sha256(path)})
     headers.sort(key=lambda item: (item["path"], item["sha256"]))
     return {
         "status": "unreadable" if walk_errors else "available",

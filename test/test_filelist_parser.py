@@ -214,6 +214,41 @@ def test_fingerprint_follows_unlisted_headers_and_library_files(tmp_path, field)
         assert fingerprint() == baseline
 
 
+@pytest.mark.parametrize("field", ["input_filelist", "cpu_filelist", "soc_filelist"])
+def test_fingerprint_tracks_both_include_lookups_but_not_later_matches(tmp_path, field):
+    filelist = _write(tmp_path / "top.f", "+incdir+first+last\nrtl/top.sv\n")
+    _write(tmp_path / "rtl/top.sv", '`include "width.svh"\n')
+    local = _write(tmp_path / "rtl/width.svh", "`define W 8\n")
+    _write(tmp_path / "first/width.svh", '`include "config.svh"\n')
+    nested = _write(tmp_path / "first/config.svh", "`define W 3\n")
+    last = _write(tmp_path / "last/width.svh", "`define W 16\n")
+    workspace = {"frontend_design_kind": "generic_rtl", field: str(filelist)}
+    baseline = workspace_input_fingerprint(workspace)
+    last.write_text("`define W 32\n")
+    assert workspace_input_fingerprint(workspace) == baseline
+    for path in (nested, local):
+        original = path.read_text()
+        path.write_text("`define W 6\n")
+        assert workspace_input_fingerprint(workspace) != baseline, path
+        path.write_text(original)
+    nested.unlink()
+    assert workspace_input_fingerprint(workspace) != baseline
+
+
+def test_macro_include_tracks_candidates_only_in_search_directories(tmp_path):
+    filelist = _write(tmp_path / "top.f", "+incdir+inc\nrtl/top.sv\n")
+    _write(tmp_path / "rtl/top.sv", '`include "pick.svh"\n')
+    _write(tmp_path / "inc/pick.svh", '`define HEADER "sub/config.svh"\n`include `HEADER\n')
+    header = _write(tmp_path / "inc/sub/config.svh", "`define W 3\n")
+    workspace = {"frontend_design_kind": "generic_rtl", "input_filelist": str(filelist)}
+    baseline = workspace_input_fingerprint(workspace)
+    _write(tmp_path / "other/config.svh")
+    _write(tmp_path / "inc/README.md")
+    assert workspace_input_fingerprint(workspace) == baseline
+    header.write_text("`define W 4\n")
+    assert workspace_input_fingerprint(workspace) != baseline
+
+
 def test_origin_verilog_fingerprint_tracks_local_include(tmp_path):
     source = _write(tmp_path / "top.sv", '`include "defs.svh"\n')
     workspace = {"origin_verilog": str(source)}

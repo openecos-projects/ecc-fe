@@ -172,6 +172,21 @@ def test_editing_a_header_the_testbench_includes_changes_the_signature(tmp_path)
     assert _signature(workspace) != before
 
 
+def test_sim_signature_tracks_search_header_even_when_local_exists(tmp_path, monkeypatch):
+    bench = tmp_path / "tb.sv"
+    bench.write_text('`include "checks.svh"\nmodule tb; endmodule\n')
+    (tmp_path / "checks.svh").write_text("`define LIMIT 4\n")
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    header = inc / "checks.svh"
+    header.write_text("`define LIMIT 5\n")
+    monkeypatch.setattr("fecompiler.engine.provenance.incdirs", lambda _: [str(inc)])
+    workspace = _workspace(tmp_path, [bench])
+    before = _signature(workspace)
+    header.write_text("`define LIMIT 6\n")
+    assert _signature(workspace) != before
+
+
 def test_a_testbench_without_includes_keeps_its_signature_inputs(tmp_path) -> None:
     bench = tmp_path / "tb.sv"
     bench.write_text("module tb; endmodule\n")

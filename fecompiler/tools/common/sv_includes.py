@@ -2,34 +2,71 @@
 
 from __future__ import annotations
 
+import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from fecompiler.tools.common.sv_module import strip_sv_comments
 
-_INCLUDE = re.compile(r'`include\s+"([^"\n]+)"')
-# Far more than a real design nests; stops a pathological include tree.
-_MAX_FILES = 2000
+_HDL_INCLUDE_SUFFIXES = frozenset({".h", ".inc", ".orig", ".sv", ".svh", ".v", ".vh"})
+_INCLUDE = re.compile(r'`include\b(?:\s*"([^"\n]+)")?')
 
 
 def included_files(
-    files: Iterable[str | Path], search_dirs: Iterable[str | Path] = ()
+    files: Iterable[str | Path], search_dirs: Iterable[str | Path] = (), *,
+    local_first_only: bool = True, track_dynamic: bool = False,
 ) -> list[Path]:
     """Return every file *files* include, directly or through another include.
 
     A name is looked up beside the file that includes it, then in
-    *search_dirs*, as the tools do. Names that cannot be found are left out:
+    *search_dirs*. Set local_first_only=False for signatures shared by tools
+    with different search orders. With track_dynamic, a macro include also
+    binds the signature to candidate headers in the search directories.
+    Missing literal names are left out:
     the tool that compiles the sources reports them. Includes in every
     `` `ifdef `` branch are followed, so the result may name more files than
     one particular build reads, never fewer.
     """
-    directories = [Path(directory) for directory in search_dirs]
     roots = [Path(path).resolve() for path in files]
-    seen: set[Path] = set(roots)
-    found: list[Path] = []
-    pending = list(reversed(roots))
-    while pending and len(found) < _MAX_FILES:
+    directories = [Path(path) for path in search_dirs]
+    seen = set(roots)
+    found = []
+    dynamic = False
+    for name, targets in include_references(roots, directories, local_first_only=local_first_only):
+        if name is None:
+            dynamic = True
+        for target in targets:
+            if target not in seen:
+                seen.add(target)
+                found.append(target)
+    if dynamic and track_dynamic:
+        locations = [*directories, *(file.parent for file in roots)]
+        for directory in dict.fromkeys(locations):
+            if directory.is_dir():
+                errors: list[OSError] = []
+                for path in header_candidates(directory, errors):
+                    if path not in seen:
+                        seen.add(path)
+                        found.append(path)
+                if errors:
+                    raise errors[0]
+    return found
+
+
+def include_references(
+    files: Iterable[str | Path], search_dirs: Iterable[str | Path], *, local_first_only: bool = False,
+) -> Iterator[tuple[str | None, tuple[Path, ...]]]:
+    """Walk literal includes, reporting a missing target as () and a dynamic name as None.
+
+    By default track both the local match (Slang) and the first search-path
+    match (Verilator). Visit each file once, but retain every lookup in order.
+    """
+    directories = [Path(directory) for directory in search_dirs]
+    pending = [Path(path).resolve() for path in files]
+    pending.reverse()
+    seen = set(pending)
+    while pending:
         current = pending.pop()
         try:
             text = current.read_text(encoding="utf-8", errors="ignore")
@@ -37,24 +74,62 @@ def included_files(
             continue
         if "`include" not in text:
             continue
-        for name in _INCLUDE.findall(strip_sv_comments(text)):
-            target = _resolve(name.strip(), current.parent, directories)
-            if target is not None and target not in seen:
-                seen.add(target)
-                found.append(target)
-                pending.append(target)
-    return found
+        for match in _INCLUDE.finditer(strip_sv_comments(text)):
+            name = match.group(1)
+            if name is None:
+                yield None, ()
+                continue
+            targets = include_targets(name, current.parent, directories, local_first_only=local_first_only)
+            yield name, targets
+            for target in targets:
+                if target not in seen:
+                    seen.add(target)
+                    pending.append(target)
 
 
-def _resolve(name: str, beside: Path, directories: list[Path]) -> Path | None:
-    candidate = Path(name)
-    if candidate.is_absolute():
-        return candidate.resolve() if candidate.is_file() else None
-    for directory in (beside, *directories):
-        path = directory / candidate
+def include_targets(
+    name: str, beside: Path, directories: list[Path], *, local_first_only: bool = False,
+) -> tuple[Path, ...]:
+    local = beside / name
+    targets = (local.resolve(),) if local.is_file() else ()
+    if targets and local_first_only:
+        return targets
+    for directory in directories:
+        path = directory / name
         if path.is_file():
-            return path.resolve()
-    return None
+            resolved = path.resolve()
+            return targets if resolved in targets else (*targets, resolved)
+    return targets
 
 
-__all__ = ["included_files"]
+def header_candidates(root: Path, walk_errors: list[OSError]) -> Iterator[Path]:
+    """Conservative fallback for dynamic include names, following symlinks once."""
+    visited_directories: set[tuple[int, int]] = set()
+    for directory, child_directories, filenames in os.walk(
+        root,
+        followlinks=True,
+        onerror=walk_errors.append,
+    ):
+        current = Path(directory)
+        try:
+            directory_stat = current.stat()
+        except OSError as exc:
+            walk_errors.append(exc)
+            child_directories.clear()
+            continue
+        directory_identity = (directory_stat.st_dev, directory_stat.st_ino)
+        if directory_identity in visited_directories:
+            child_directories.clear()
+            continue
+        visited_directories.add(directory_identity)
+        child_directories.sort()
+
+        for filename in sorted(filenames):
+            path = current / filename
+            if path.suffix and path.suffix.lower() not in _HDL_INCLUDE_SUFFIXES:
+                continue
+            if path.is_file():
+                yield path
+
+
+__all__ = ["header_candidates", "include_references", "include_targets", "included_files"]

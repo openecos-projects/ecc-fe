@@ -56,7 +56,8 @@ def _input_content_sha256(field: str, path_text: str) -> str:
     path = Path(path_text)
     if field in {"cpu_filelist", "soc_filelist", "input_filelist", "filelist"}:
         return _filelist_tree_sha256(path)
-    return _files_sha256([path, *included_files([path])])
+    headers = included_files([path], [path.parent], local_first_only=False, track_dynamic=True)
+    return _files_sha256([path, *headers])
 
 
 def _filelist_tree_sha256(root: Path) -> str:
@@ -66,7 +67,7 @@ def _filelist_tree_sha256(root: Path) -> str:
     for directory in parsed.libdirs:
         if directory.is_dir():
             sources.extend(library_files(directory, parsed.libexts))
-    headers = included_files(sources, include_dirs(parsed))
+    headers = included_files(sources, include_dirs(parsed), local_first_only=False, track_dynamic=True)
     return _files_sha256([*parsed.filelists, *sources, *parsed.missing, *headers])
 
 

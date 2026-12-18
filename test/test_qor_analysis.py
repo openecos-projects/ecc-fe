@@ -8,6 +8,7 @@ import pytest
 
 import fecompiler.analysis.qor as qor
 from fecompiler.analysis.qor import write_step_qor
+from fecompiler.analysis.qor.fingerprint import _prepared_input_fingerprint
 from fecompiler.application import workspace_service
 from fecompiler.tools.fe.builder import build_step, build_step_space
 
@@ -3062,6 +3063,76 @@ def test_comparison_fingerprint_preserves_rtl_and_define_order(tmp_path: Path) -
         Path(step.analysis["qor_summary"]).read_text(encoding="utf-8")
     )["context"]["comparison"]["fingerprint"]
     assert defines_reordered != first
+
+
+def test_rtl_comparison_only_reads_reachable_headers(tmp_path, monkeypatch):
+    source = tmp_path / "top.sv"
+    source.write_text('// `include "unused.svh"\n`include "outer.svh"\nmodule top; endmodule\n')
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    (inc / "outer.svh").write_text('`include "nested.config"\n')
+    nested = inc / "nested.config"
+    nested.write_text("original")
+    payload = {"rtl_files": [str(source)], "incdirs": [str(inc)]}
+
+    def fingerprint():
+        return _prepared_input_fingerprint(None, payload)
+
+    def unexpected_walk(*args, **kwargs):
+        pytest.fail("literal RTL includes must not walk a directory tree")
+
+    monkeypatch.setattr("fecompiler.analysis.qor.fingerprint.os.walk", unexpected_walk)
+    baseline = fingerprint()
+    (inc / "unused.svh").write_text("not referenced")
+    (tmp_path / "other.sv").write_text("module unrelated; endmodule")
+    assert fingerprint() == baseline
+    nested.write_text("edited")
+    edited = fingerprint()
+    nested.unlink()
+    assert len({baseline, edited, fingerprint()}) == 3
+
+
+def test_rtl_comparison_tracks_search_hits_and_explicit_inputs(tmp_path):
+    source = tmp_path / "top.sv"
+    source.write_text('`include "defs.svh"\n')
+    inc = tmp_path / "inc"
+    inc.mkdir()
+    local = tmp_path / "defs.svh"
+    local.write_text("local")
+    listed = inc / "listed.vh"
+    listed.write_text("listed")
+    library = tmp_path / "lib"
+    library.mkdir()
+    cell = library / "cell.rtl"
+    cell.write_text('`include "cell.svh"\n')
+    leaf = inc / "cell.svh"
+    leaf.write_text("cell header")
+    payload = {"rtl_files": [str(source)], "incdirs": [str(inc)],
+               "header_files": [str(listed)], "libdirs": [str(library)], "libexts": [".rtl"]}
+
+    def fingerprint():
+        return _prepared_input_fingerprint(None, payload)
+
+    original = fingerprint()
+    earlier = inc / "defs.svh"
+    earlier.write_text("search path")
+    baseline = fingerprint()
+    assert original != baseline
+    for path in (earlier, local, listed, cell, leaf):
+        text = path.read_text()
+        path.write_text(text + " edited")
+        assert fingerprint() != baseline, path
+        path.write_text(text)
+        assert fingerprint() == baseline
+
+
+def test_rtl_comparison_retains_conservative_macro_include_tracking(tmp_path):
+    source = tmp_path / "top.sv"
+    source.write_text('`include `HEADER_NAME\n')
+    payload = {"rtl_files": [str(source)]}
+    baseline = _prepared_input_fingerprint(None, payload)
+    (tmp_path / "defs.svh").write_text("new")
+    assert _prepared_input_fingerprint(None, payload) != baseline
 
 
 def test_comparison_fingerprint_tracks_implicit_rtl_include_directories(

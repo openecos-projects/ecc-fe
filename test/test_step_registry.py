@@ -175,6 +175,8 @@ def test_tool_identity_follows_the_registry() -> None:
                 "analysis/qor/store.py",
                 "analysis/scoring.py",
                 "analysis/scoring_policy.json",
+                "tools/common/rtl_inputs.py",
+                "tools/common/sv_includes.py",
             )
         }
 
