@@ -175,6 +175,52 @@ def test_qor_reports_recorded_review_and_changes_to_project_rtl(tmp_path, monkey
     assert scope["checks"]["clockcross"]["status"] == "unavailable"
     assert scope["checks"]["rtl_buddy_cdc"]["status"] == "skipped"
     assert scope["doctor_cmd"] == f"ecc-fe doctor --step review --project '{project}' --run-id probe"
+    assert scope["outcomes"] == {
+        "yosys_precheck": "passed", "clockcross": "unavailable", "rtl_buddy_cdc": "skipped",
+        "mapping": "not_requested", "equivalence": "not_requested",
+        "timing": "not_requested", "power": "not_requested",
+    }
+
+
+@pytest.mark.parametrize("name,status,extra,expected", [
+    ("yosys_precheck", "tool_limited", {}, "partial"),
+    ("yosys_precheck", "success", {"gate": "failed"}, "violations"),
+    ("clockcross", "completed", {"constraint_status": "checked"}, "passed"),
+    ("clockcross", "completed", {"constraint_status": "inferred"}, "passed"),
+    ("clockcross", "completed", {"constraint_status": "no_clocks"}, "passed"),
+    ("clockcross", "completed", {}, "unknown"),
+    ("clockcross", "completed", {"constraint_status": "needs_review"}, "partial"),
+    ("clockcross", "completed", {"blackbox_instances": 1}, "partial"),
+    ("clockcross", "completed", {"ignored_constraints": 1}, "partial"),
+    ("clockcross", "violations", {"blackbox_instances": 1}, "violations"),
+    ("clockcross", "completed", {"unwaived_errors": 1}, "violations"),
+    ("rtl_buddy_cdc", "disabled", {}, "not_requested"),
+    ("rtl_buddy_cdc", "partial", {"advisories": 1}, "partial"),
+    ("rtl_buddy_cdc", "violations", {}, "violations"),
+    ("mapping", "complete", {}, "passed"),
+    ("mapping", "partial", {}, "partial"),
+    ("mapping", "failed", {}, "failed"),
+    ("equivalence", "proven", {}, "passed"),
+    ("equivalence", "counterexample", {}, "violations"),
+    ("equivalence", "unknown", {}, "unknown"),
+    ("equivalence", "tool_error", {"missing_tool": "eqy"}, "unavailable"),
+    ("timing", "met", {}, "passed"),
+    ("timing", "violated", {}, "violations"),
+    ("timing", "timeout", {}, "timeout"),
+    ("timing", "not_run", {}, "skipped"),
+    ("power", "estimated", {}, "passed"),
+    ("power", "incomplete", {}, "partial"),
+    ("power", "tool_error", {}, "failed"),
+    ("power", "tool_error", {"missing_tool": "sta"}, "unavailable"),
+    ("power", "met", {}, "unknown"),
+    ("power", "new_status", {}, "unknown"),
+])
+def test_review_check_outcomes_preserve_native_status(name, status, extra, expected):
+    from fecompiler.analysis.review_checks import review_outcome
+
+    check = {"status": status, **extra}
+    assert review_outcome(name, check) == expected
+    assert check == {"status": status, **extra}
 
 
 def _hierarchical_stats(kind="LAT", area=2):

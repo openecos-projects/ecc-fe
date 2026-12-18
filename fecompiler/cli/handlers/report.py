@@ -10,6 +10,7 @@ from pathlib import Path
 from fecompiler.allflow.steps import step_directory, step_names
 from fecompiler.analysis.ci_export import exported_diagnostics, junit_xml, sarif_log
 from fecompiler.analysis.failure import FAILED_STATES, diagnose
+from fecompiler.analysis.review_checks import CORE_CHECKS, OPTIONAL_CHECKS, review_outcome
 from fecompiler.cli.handlers.coverage_history import coverage_history
 from fecompiler.cli.core.inputs import (
     CommandInput,
@@ -77,25 +78,28 @@ def _review_scope(context: CommandContext) -> dict[str, object]:
     from fecompiler.cli.commands import _target_cmd
 
     path = _report_directory(Path(context.workspace_dir), "review") / "review.rpt"
+    names = CORE_CHECKS + OPTIONAL_CHECKS
+    unknown = {"status": "unknown", "outcomes": dict.fromkeys(names, "unknown")}
     try:
         summary = read_json_object(path).get("summary")
     except (OSError, TypeError, ValueError) as error:
-        return {"status": "unknown", "reason": f"cannot read review.rpt: {error}"}
+        return {**unknown, "reason": f"cannot read review.rpt: {error}"}
     if not isinstance(summary, dict):
-        return {"status": "unknown", "reason": "missing review.rpt summary"}
+        return {**unknown, "reason": "missing review.rpt summary"}
 
     checks = {}
-    for name in ("yosys_precheck", "clockcross", "rtl_buddy_cdc"):
+    for name in names:
         check = summary.get(name)
         if (not isinstance(check, dict) or not isinstance(check.get("status"), str)
                 or not check["status"].strip()):
             check = {"status": "unknown", "reason": "missing check result"}
         checks[name] = check
     status = summary.get("status") or "unknown"
-    if not isinstance(status, str) or any(check["status"] == "unknown" for check in checks.values()):
+    if not isinstance(status, str) or any(checks[name]["status"] == "unknown" for name in CORE_CHECKS):
         status = "unknown"
-    scope = {"status": status, "checks": checks}
-    if any(check["status"] == "unavailable" for check in checks.values()):
+    outcomes = {name: review_outcome(name, check) for name, check in checks.items()}
+    scope = {"status": status, "checks": checks, "outcomes": outcomes}
+    if "unavailable" in outcomes.values():
         scope["doctor_cmd"] = _target_cmd("ecc-fe doctor --step review", context)
     return scope
 

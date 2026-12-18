@@ -629,6 +629,7 @@ def test_qor_reports_tool_limits_beside_full_score(monkeypatch, tmp_path, capsys
     scope = payload["records"][0]["review_scope"]
     assert scope["checks"]["clockcross"] == summary["clockcross"]
     assert scope["doctor_cmd"] in text
+    assert scope["outcomes"]["power"] == "unknown"  # legacy summary, no opt-out evidence
 
     summary.update({
         "status": "needs_attention",
@@ -655,6 +656,38 @@ def test_qor_reports_tool_limits_beside_full_score(monkeypatch, tmp_path, capsys
     code, payload = _json_call(capsys, *args)
     assert code == 0
     assert payload["records"][0]["review_scope"]["status"] == "unknown"
+    assert set(payload["records"][0]["review_scope"]["outcomes"].values()) == {"unknown"}
+
+
+def test_qor_failed_review_keeps_native_results_and_explains_missing_sta(monkeypatch, tmp_path, capsys):
+    workspace = _init_workspace(monkeypatch, tmp_path, capsys)
+    flow_path = workspace / "home" / "flow.json"
+    flow = _read_json(flow_path)
+    next(step for step in flow["steps"] if step["name"] == "review")["state"] = "Incomplete"
+    flow_path.write_text(json.dumps(flow))
+    path = workspace / "review_fe" / "report" / "review.rpt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    summary = {
+        "status": "needs_attention",
+        "yosys_precheck": {"status": "success"},
+        "clockcross": {"status": "completed", "constraint_status": "checked"},
+        "rtl_buddy_cdc": {"status": "disabled"},
+        "mapping": {"status": "complete", "area": 3.5},
+        "equivalence": {"status": "proven"},
+        "timing": {"status": "tool_error", "missing_tool": "sta", "reason": "sta missing"},
+        "power": {"status": "not_run", "reason": "missing constraint"},
+    }
+    path.write_text(json.dumps({"summary": summary}))
+    destination = tmp_path / "failed.json"
+    assert cli_main.run(["report", "qor", "--workspace", str(workspace), "--output", str(destination)]) == 1
+    scope = _read_json(destination)["review_scope"]
+    assert scope["checks"]["timing"] == summary["timing"]
+    assert scope["outcomes"]["timing"] == "unavailable"
+    assert scope["outcomes"]["power"] == "skipped"
+    assert scope["outcomes"]["equivalence"] == "passed"
+    text = capsys.readouterr().out
+    assert "area=3.5" in text and "sta missing" in text and "missing constraint" in text
+    assert "outcome=unavailable" in text and scope["doctor_cmd"] in text
 
 
 def test_report_qor_rejects_malformed_frontend_detail(

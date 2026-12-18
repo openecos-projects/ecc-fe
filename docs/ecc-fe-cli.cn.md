@@ -1549,12 +1549,24 @@ ecc-fe report files --step lint
 工作区忙、运行未成功完成或缺少指纹等情况下显示 `unknown` 和 `freshness_reason`。
 历史分数和命令退出码保持原有含义。
 
-运行过 Review 后，分数下方的 `review_scope` 列出当时的 Yosys 结构预检、
-ClockCross 跨时钟域和跨复位域检查，以及 rtl-buddy-cdc 补充检查。即使评分为
-100，仍要看每项状态。`unavailable` 表示工具不可用，可按 `doctor_cmd` 检查环境。
-`skipped` 表示跳过，例如缺少 `review.sdc`。`completed` 只表示工具已执行，
-还要检查约束状态、黑盒数量和违规信息。补充检查显示 `partial` 时请复核分析盲区。
-缺少检查记录时显示 `unknown`。这些提示不改变交接要求。
+运行过 Review 后，分数下方的 `review_scope` 列出 Yosys 结构预检、ClockCross
+跨时钟域和跨复位域检查、rtl-buddy-cdc 补充检查、工艺映射和面积、EQY 等价性、
+OpenSTA 时序与功耗。JSON 中 `checks` 保留每项的原始状态和原因，`outcomes`
+给出统一结论。即使评分为 100，也要看每项结论。
+
+| 结论 | 如何解读 |
+| --- | --- |
+| `passed` | 该项在本次范围内成功。功耗的 `estimated` 表示得到了估算值，仍需自行对照功耗预算。 |
+| `violations` | 工具报告违规或反例。需结合豁免和检查性质判断影响，rtl-buddy-cdc 仍只提供建议。 |
+| `partial` | 分析范围受限。例如 ClockCross 已完成，但存在黑盒、忽略的约束或待复核的时钟约束。 |
+| `not_requested` | 本次明确未启用。 |
+| `skipped` | 已跳过。例如启用了时序分析却缺少 `review.sdc`。 |
+| `unavailable` | 工具不可用，可按 `doctor_cmd` 检查环境。 |
+| `timeout`、`failed` | 分别表示超时和执行失败，请查看对应原因。 |
+| `unknown` | 缺少记录、无法识别状态或等价性证明无结论。旧报告缺项时不会用当前配置推断当时的设置。 |
+
+例如 `OpenSTA timing: violated  outcome=violations` 表示已有时序违规证据。
+`not_run  outcome=skipped` 则需要先补齐分析条件。评分、命令退出码和交接要求保持原样。
 
 每个步骤有三个互相独立的结论：
 

@@ -272,15 +272,26 @@ def _render_review_scope(scope: dict, target: TextIO) -> None:
         ("yosys_precheck", "Yosys structural precheck"),
         ("clockcross", "ClockCross (CDC/RDC)"),
         ("rtl_buddy_cdc", "rtl-buddy-cdc (advisory)"),
+        ("mapping", "Technology mapping / area"),
+        ("equivalence", "EQY equivalence"),
+        ("timing", "OpenSTA timing"),
+        ("power", "OpenSTA power"),
     ):
         check = scope.get("checks", {}).get(key)
         if not check:
             continue
         details = [str(check["status"])]
+        outcome = scope.get("outcomes", {}).get(key)
+        if outcome and outcome != check["status"]:
+            details.append(f"outcome={outcome}")
         if check.get("reason"):
             details.append(" ".join(str(check["reason"]).split()))
-        for field in ("constraint_status", "blackbox_instances", "unwaived_errors", "advisories"):
+        for field in ("gate", "constraint_status", "blackbox_instances", "ignored_constraints",
+                      "unwaived_errors", "advisories", "missing_tool"):
             if check.get(field) and check[field] != "unavailable":
+                details.append(f"{field}={check[field]}")
+        for field in ("area", "total_w"):
+            if check.get(field) is not None:
                 details.append(f"{field}={check[field]}")
         print(f"      {label}: {'  '.join(details)}", file=target)
     if scope.get("doctor_cmd"):
