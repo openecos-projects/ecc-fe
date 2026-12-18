@@ -235,6 +235,20 @@ def test_fingerprint_tracks_both_include_lookups_but_not_later_matches(tmp_path,
     assert workspace_input_fingerprint(workspace) != baseline
 
 
+def test_macro_include_tracks_candidates_only_in_search_directories(tmp_path):
+    filelist = _write(tmp_path / "top.f", "+incdir+inc\nrtl/top.sv\n")
+    _write(tmp_path / "rtl/top.sv", '`include "pick.svh"\n')
+    _write(tmp_path / "inc/pick.svh", '`define HEADER "sub/config.svh"\n`include `HEADER\n')
+    header = _write(tmp_path / "inc/sub/config.svh", "`define W 3\n")
+    workspace = {"frontend_design_kind": "generic_rtl", "input_filelist": str(filelist)}
+    baseline = workspace_input_fingerprint(workspace)
+    _write(tmp_path / "other/config.svh")
+    _write(tmp_path / "inc/README.md")
+    assert workspace_input_fingerprint(workspace) == baseline
+    header.write_text("`define W 4\n")
+    assert workspace_input_fingerprint(workspace) != baseline
+
+
 def test_origin_verilog_fingerprint_tracks_local_include(tmp_path):
     source = _write(tmp_path / "top.sv", '`include "defs.svh"\n')
     workspace = {"origin_verilog": str(source)}

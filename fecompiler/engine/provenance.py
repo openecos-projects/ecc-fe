@@ -220,7 +220,7 @@ def _step_configuration(
                 str(path): _file_sha256(path) for path in paths
             }
         if paths and field in definition.config_files_with_includes:
-            included = included_files(paths, incdirs(workspace), local_first_only=False)
+            included = included_files(paths, incdirs(workspace), local_first_only=False, track_dynamic=True)
             if included:
                 configuration[f"{field}:includes"] = {
                     str(path): _file_sha256(path) for path in included
@@ -232,7 +232,7 @@ def _step_configuration(
             sources = suite_sources(suite)
             search_dirs = [*incdirs(workspace), *(path.parent for path in sources)]
             sources.extend(included_files(
-                [p for p in sources if p.is_file()], search_dirs, local_first_only=False,
+                [p for p in sources if p.is_file()], search_dirs, local_first_only=False, track_dynamic=True,
             ))
             if any(job.get("crossings") for job in suite["formal"]):
                 review = step_directory(workspace["directory"], "review") / "report"

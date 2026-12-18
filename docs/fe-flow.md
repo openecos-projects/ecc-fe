@@ -190,6 +190,11 @@ RTL 工程单个 testbench 的 `sim_verilator` 包含 `obj_dir/`、`output/<test
    （规则见 `docs/specification/quality-scoring.md`）。
 6. 每一步的结果带有签名：执行代码、参数、输入内容、工具任何一项变了，结果就标为过期，
    `ecc-fe run --resume` 会重跑它。
+   对字面量头文件引用，运行签名会逐层跟踪源码旁的文件和包含目录中第一个匹配项，
+   同时覆盖 Slang 和 Verilator 的搜索顺序。两个位置命中不同文件时，交接会要求消除歧义。
+   宏指定文件名时，运行签名和质量报告会保守扫描搜索目录，覆盖无扩展名文件以及
+   `.v`、`.sv`、`.vh`、`.svh`、`.inc`、`.h` 和 `.orig` 文件。
+   宏引用其他扩展名或搜索范围外的文件时，请在修改后用 `ecc-fe run --rerun` 重新验证。
 7. CPU 的 `sim_verilator` 先编译仿真程序，再按用例运行：
    - 显式镜像：`sim_images`。
    - 扫描镜像：`sim_all_tests` + `sim_tests_dir`。

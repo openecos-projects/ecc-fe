@@ -23,10 +23,8 @@ from fecompiler.analysis.qor.common import (
     _string_list,
 )
 from fecompiler.tools.common.filelist import library_files
-from fecompiler.tools.common.sv_includes import include_references
+from fecompiler.tools.common.sv_includes import header_candidates, include_references
 from fecompiler.tools.verilator.sim_settings import effective_sim_cflags, sim_cpp_sources
-
-_HDL_INCLUDE_SUFFIXES = frozenset({".h", ".inc", ".orig", ".sv", ".svh", ".v", ".vh"})
 
 
 _CPP_INCLUDE_RE = re.compile(
@@ -1082,40 +1080,9 @@ def _include_directory_identity(value: Any) -> dict[str, Any]:
         return {"status": "missing", "headers": []}
 
     headers: list[dict[str, str]] = []
-    visited_directories: set[tuple[int, int]] = set()
     walk_errors: list[OSError] = []
-    for directory, child_directories, filenames in os.walk(
-        root,
-        followlinks=True,
-        onerror=walk_errors.append,
-    ):
-        current = Path(directory)
-        try:
-            directory_stat = current.stat()
-        except OSError as exc:
-            walk_errors.append(exc)
-            child_directories.clear()
-            continue
-        directory_identity = (directory_stat.st_dev, directory_stat.st_ino)
-        if directory_identity in visited_directories:
-            child_directories.clear()
-            continue
-        visited_directories.add(directory_identity)
-        child_directories.sort()
-
-        for filename in sorted(filenames):
-            path = current / filename
-            if path.suffix and path.suffix.lower() not in _HDL_INCLUDE_SUFFIXES:
-                continue
-            try:
-                if not path.is_file():
-                    continue
-                relative_path = path.relative_to(root).as_posix()
-            except (OSError, ValueError):
-                continue
-            headers.append(
-                {"path": relative_path, "sha256": _file_sha256(path)}
-            )
+    for path in header_candidates(root, walk_errors):
+        headers.append({"path": path.relative_to(root).as_posix(), "sha256": _file_sha256(path)})
     headers.sort(key=lambda item: (item["path"], item["sha256"]))
     return {
         "status": "unreadable" if walk_errors else "available",
