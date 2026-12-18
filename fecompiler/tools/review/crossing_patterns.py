@@ -166,15 +166,17 @@ def reset_bypass_issues(module: dict) -> list[dict]:
     inputs = _input_bits(module)
     names = _bit_names(module)
     issues = []
-    for (clock, reset, active), group in groups.items():
+    for (clock, reset, _), group in groups.items():
         if reset not in inputs:
             continue
         stages = set()
         tails = []
-        for q in group:
-            if (clock, q, active) not in groups:
+        # The chain can change polarity. Its reset value must assert the
+        # downstream pin, and the constant shifted in must deassert that pin.
+        for q, (_, release_active, _) in group.items():
+            if (clock, q, release_active) not in groups:
                 continue
-            chain = _release_chain(group, q, active)
+            chain = _release_chain(group, q, release_active)
             if chain:
                 stages.update(chain)
                 tails.append(_release_name(module, names, q))

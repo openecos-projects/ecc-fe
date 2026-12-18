@@ -1855,6 +1855,16 @@ def test_reset_bypass_requires_a_live_same_edge_release_chain():
     cells["raw"]["parameters"]["CLK_POLARITY"] = "1"
     cells["safe"]["parameters"]["ARST_POLARITY"] = "1"
     assert not reset_bypass_issues(module)
+    # Active-low raw reset, active-high release. Both stages must reset high
+    # and the first stage must shift in the inactive value.
+    cells["chain"]["parameters"]["ARST_VALUE"] = "11"
+    assert not reset_bypass_issues(module)
+    cells["chain"]["connections"]["D"][0] = "0"
+    inverted, = reset_bypass_issues(module)
+    assert inverted["evidence"] == issue["evidence"]
+    cells["chain"]["parameters"]["ARST_VALUE"] = "10"
+    assert not reset_bypass_issues(module)
+    cells["chain"]["parameters"]["ARST_VALUE"] = "00"
     cells["safe"]["parameters"]["ARST_POLARITY"] = "0"
     for start in ("0", 5, 6):
         cells["chain"]["connections"]["D"] = [start, 4]

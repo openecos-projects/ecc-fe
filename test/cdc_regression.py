@@ -173,6 +173,13 @@ CASES["reset_high"] = (
     reset.replace("negedge", "posedge").replace("!rst_n", "rst_n").replace("!released", "released")
     .replace("{released, meta} <= 0", "{released, meta} <= 3").replace("1'b1", "1'b0"), A,
 )
+CASES["release_high"] = (
+    reset.replace("negedge released", "posedge released").replace("!released", "released")
+    .replace("{released, meta} <= 0", "{released, meta} <= 3").replace("1'b1", "1'b0"), A,
+)
+CASES["release_low"] = (
+    reset.replace("negedge rst_n", "posedge rst_n").replace("!rst_n", "rst_n"), A,
+)
 CASES["reset_vector"] = (
     reset.replace("reg meta, released;", "reg [1:0] chain;\nwire released = chain[1];")
     .replace("{released, meta}", "chain").replace("{meta, 1'b1}", "{chain[0], 1'b1}"), A,
@@ -240,6 +247,8 @@ PRIMARY = {
     "reset_bypass": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
     "two_bypasses": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
     "reset_high": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
+    "release_high": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
+    "release_low": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
     "reset_vector": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
     "reset_three": {"RST-UNSYNC", "RDC-RESET-BYPASS"},
     "reset_other_clk": {"CDC-UNSYNC", "RST-UNSYNC"},
@@ -257,6 +266,8 @@ ADVISORY = {
     "level_partial": {"CDC-021"},
     "untyped_input": {"CDC-011"},
     "two_bypasses": {"RDC-008"},
+    "release_high": {"RDC-007"},
+    "release_low": {"RDC-007"},
     "reset_other_clk": {"CDC-001"},
 }
 BLOCKING = {
