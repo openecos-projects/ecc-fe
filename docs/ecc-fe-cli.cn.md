@@ -2045,6 +2045,13 @@ ecc-fe handoff --bundle -o ./export    # 把 RTL 一起复制进去，目录可�
 后者包含 `+incdir+`、`+define+` 和本次运行的顶层参数覆盖（如 `-GWIDTH=3`）。
 ECC 导入时从 JSON 重建文件列表，无需再次传入这些参数。
 
+- 同一个 `include` 的搜索结果必须一致。Slang 先查引用文件所在目录，Verilator
+  按包含目录顺序查找。如果两个位置命中不同文件，交接会报 `handoff_inputs_unavailable`，
+  列出引用方和两个路径。请使用唯一的头文件路径或调整包含目录顺序，再重新运行流程。
+  静态扫描也会检查条件编译分支中的字面量引用。
+- ECC-FE 可以打包 `-y` 库目录。当前 ECC 导入器会拒绝这种清单并报
+  `fe_handoff_unsupported`。交给 ECC 前，请在原始文件列表中显式列出需要的库文件，
+  去掉对应的 `-y` 项，重新运行并交接。
 - CPU 工程在仿真时使用 ysyxSoC，交接时从原始 `cpu_filelist` 读取设计，
   保留 CPU 顶层、源码、头文件和宏。CPU 清单中显式列出的适配器和差分监视器也会保留。
   例如 `ysyx_00000000` 示例保留 `ECOS_DIFFTEST`，仿真顶层 `ecos_sim_top`

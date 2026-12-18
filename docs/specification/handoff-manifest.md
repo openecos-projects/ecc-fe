@@ -43,6 +43,14 @@ so that a consumer needs no knowledge of them:
   include directories, whether or not the filelist names them;
 - library directories and suffixes (`-y`, `+libext+`).
 
+For a literal include, Slang looks beside the including file first, while
+Verilator searches the ordered include directories. If the local file and
+the first directory match resolve to different files, handoff fails with
+`handoff_inputs_unavailable` and names both paths. This conservative check
+also covers nested includes, conditional branches and library sources.
+For ECC import, list the required library files explicitly in the original
+filelist and rerun the flow. The pinned ECC importer rejects `-y` directories.
+
 ## Readiness
 
 The recorded steps and tools must match the ordered flow for the run's

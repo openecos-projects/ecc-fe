@@ -591,7 +591,7 @@ def _scope_files(parsed: Filelist, headers: list[Path], incdirs: list[Path]) -> 
     for directory in parsed.libdirs:
         if directory.is_dir():
             library = library_files(directory, parsed.libexts)
-            included, _ = _include_closure(library, incdirs)
+            included, _ = _include_closure(library, incdirs, scope_only=True)
             files.update(path.resolve() for path in library)
             files.update(included)
     return files
@@ -612,7 +612,7 @@ def _check_cpu_scope(
     # Filelist entries and include targets are already resolved. A library
     # search, however, can also pick up a symlink to an environment file.
     soc_dirs = include_dirs(soc)
-    soc_headers, _ = _include_closure(list(soc.files), soc_dirs)
+    soc_headers, _ = _include_closure(list(soc.files), soc_dirs, scope_only=True)
     harness = _scope_files(soc, soc_headers, soc_dirs)
     overlap = sorted(_scope_files(cpu, headers, incdirs) & harness)
     if overlap:
@@ -691,7 +691,7 @@ def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
 
 
 def _include_closure(
-    files: list[Path], incdirs: list[Path]
+    files: list[Path], incdirs: list[Path], *, scope_only: bool = False,
 ) -> tuple[list[Path], list[dict[str, str]]]:
     """Follow `include directives to every header the design reads."""
     found: dict[Path, None] = {}
@@ -708,19 +708,31 @@ def _include_closure(
         except OSError:
             continue
         for name in _INCLUDE.findall(text):
-            target = next(
-                (
-                    candidate.resolve()
-                    for candidate in (current.parent / name, *(base / name for base in incdirs))
-                    if candidate.is_file()
-                ),
-                None,
-            )
-            if target is None:
+            # Slang checks beside the includer first. Verilator searches
+            # +incdir in order. Neither tool needs later directory hits.
+            local = current.parent / name
+            targets = [local.resolve()] if local.is_file() else []
+            for base in incdirs:
+                candidate = base / name
+                if candidate.is_file():
+                    resolved = candidate.resolve()
+                    if resolved not in targets:
+                        targets.append(resolved)
+                    break
+            if not targets:
                 unresolved.append({"include": name, "from": str(current)})
-            elif target not in visited:
-                found[target] = None
-                pending.append(target)
+            # For CPU/SoC overlap checks, include both possible dependencies
+            # without requiring the excluded simulation harness to be portable.
+            if len(targets) > 1 and not scope_only:
+                raise ValueError(
+                    f"ambiguous include {name!r} in {current}: local {targets[0]} "
+                    f"differs from the first include path match {targets[1]}. "
+                    "Use a unique include path or adjust +incdir order and rerun the flow."
+                )
+            for target in targets:
+                if target not in visited:
+                    found[target] = None
+                    pending.append(target)
     return list(found), unresolved
 
 

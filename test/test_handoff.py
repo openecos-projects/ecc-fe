@@ -832,6 +832,43 @@ def test_includes_are_followed_through_headers(tmp_path) -> None:
     assert unresolved == []
 
 
+@pytest.mark.parametrize("options", [(), ("--bundle",)])
+def test_conflicting_local_and_search_headers_retire_manifest(project, rtl, capsys, options):
+    args = ("handoff", "--project", str(project), *options)
+    assert _call(capsys, *args)[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    assert manifest.is_file()
+    local = _write(rtl / "a/defs.svh", "`define WIDTH 3\n")
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[0]["error"] == "handoff_inputs_unavailable"
+    for path in (local, rtl / "inc/defs.svh", rtl / "a/util.sv"):
+        assert str(path) in records[0]["message"]
+    assert not manifest.exists()
+
+
+def test_nested_include_checks_only_the_first_search_hit(tmp_path):
+    source = _write(tmp_path / "top.sv", '`include "sub/a.svh"\n')
+    _write(tmp_path / "sub/a.svh", '`include "defs.svh"\n')
+    local = _write(tmp_path / "sub/defs.svh", "`define WIDTH 3\n")
+    other = _write(tmp_path / "inc/defs.svh", "`define WIDTH 8\n")
+    headers, _ = _include_closure([source], [local.parent, other.parent])
+    assert local in headers and other not in headers
+    with pytest.raises(ValueError, match="ambiguous.*defs.svh"):
+        _include_closure([source], [other.parent, local.parent])
+    headers, _ = _include_closure([source], [other.parent], scope_only=True)
+    assert local in headers and other in headers
+
+
+def test_ambiguous_library_include_cannot_be_bypassed(project, rtl, capsys):
+    library = rtl.parent / "lib"
+    _write(library / "helper.v", '`include "defs.svh"\nmodule helper; endmodule\n')
+    _write(library / "defs.svh", "`define WIDTH 2\n")
+    code, records = _call(capsys, "handoff", "--project", str(project), "--no-check", "--allow-incomplete")
+    assert code == 1 and records[0]["error"] == "handoff_inputs_unavailable"
+    assert str(library / "defs.svh") in records[0]["message"]
+    assert not (project / "handoff/default/handoff.json").exists()
+
+
 # --- timing constraints -----------------------------------------------------
 
 
