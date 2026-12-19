@@ -241,8 +241,11 @@ The clock is decided by one rule, at `init` and again at `handoff`:
 4. Otherwise, when an input still has `clk` or `clock` in its name, such as
    `wb_clk_i` or `HCLK`, it may be a clock: the clock is left open (`null`)
    and a `handoff_issue` warning `clock_port_unknown` names those inputs.
-5. Otherwise an RTL design has no clock (`none`); `handoff` reports it with a
-   `handoff_issue` warning `no_clock_port`.
+5. Otherwise the initial assumption is a clockless RTL design (`none`).
+   A successful standalone elaboration also checks this claim against the
+   exported RTL. Edge controls or an unresolved clock prevent a complete
+   handoff. Use `--clock` to select the primary input. Skipping elaboration
+   skips this check. A clockless export reports `no_clock_port`.
 
 `null` also stands for what cannot be told at all: the ports of `top` could
 not be read, or a CPU has no single clock-named input. In a CPU project the

@@ -307,7 +307,9 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         }
         if not command_input.check:
             check = {"status": "skipped", "reason": "--no-check"}
-        elif strict:
+        elif strict or clock.source == "none":
+            # ECC removes its default timing clock for an explicitly clockless
+            # design. Check that claim against the exported RTL before import.
             with TemporaryDirectory(prefix="ecc-fe-clock-") as scratch:
                 ast = Path(scratch).resolve() / "design.json"
                 check = _standalone_check(rtl, design, destination, ast=ast)

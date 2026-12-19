@@ -702,8 +702,8 @@ def _clock_init_issues(
                 "severity": "warning",
                 "code": "no_clock_port",
                 "message": f"No clock is named and no input of {top} looks like one "
-                f"(inputs: {inputs}): the design is taken to have no clock and is "
-                f"handed off without one. If it has a clock, name it with --clock, "
+                f"(inputs: {inputs}). Handoff checks for clock edges during standalone "
+                f"elaboration. If the design has a clock, name it with --clock, "
                 f"or later with {later}.",
                 "field": "clock",
             }

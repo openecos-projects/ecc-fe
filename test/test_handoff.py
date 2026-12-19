@@ -841,6 +841,38 @@ def test_a_design_without_a_clock_is_handed_off_as_such(tmp_path, capsys) -> Non
     assert (design["clock_port"], design["clock_port_source"]) == (None, "none")
 
 
+def test_default_elaboration_prevents_exporting_an_edge_as_clockless(tmp_path, capsys, monkeypatch):
+    project = _rtl_project(
+        tmp_path, capsys,
+        "module ff(input phase, d, output reg q);\n"
+        "  always @(posedge phase) q <= d;\nendmodule\n",
+        "ff",
+    )
+
+    def elaborate(rtl, design, destination, *, ast=None):
+        if ast is not None:
+            members = [
+                {"kind": "Port", "direction": "In", "type": {"kind": "ScalarType"},
+                 "name": "phase", "internalSymbol": "1 phase"},
+                {"kind": "ProceduralBlock", "body": {"timing": {
+                    "edge": "PosEdge", "expr": {"kind": "NamedValue", "symbol": "1 phase"},
+                }}},
+            ]
+            top = {"kind": "Instance", "name": "ff", "body": {"members": members}}
+            ast.write_text(json.dumps({"design": {"members": [top]}}))
+        return {"status": "pass"}
+
+    monkeypatch.setattr(handoff_handler, "_standalone_check", elaborate)
+    args = ("handoff", "--project", str(project))
+    assert _call(capsys, *args, "--clock", "phase")[0] == 0
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[0]["error"] == "handoff_not_ready"
+    assert "clock_port_unknown" in records[0]["reason"]
+    assert not (project / "handoff/default/handoff.json").exists()
+    assert _call(capsys, *args, "--allow-incomplete")[1][-1]["status"] == "incomplete"
+    assert _call(capsys, *args, "--no-check")[1][-1]["standalone_check"] == "skipped"
+
+
 def test_the_clock_can_be_named_at_handoff(project, capsys) -> None:
     exit_code, records = _call(capsys, "handoff", "--project", str(project), "--clock", "rst_n")
 

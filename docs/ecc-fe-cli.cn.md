@@ -212,8 +212,8 @@ cd counter && ecc-fe run
   `in_clk`，不分大小写）就用它。没有这样的输入时：
   - 如果有输入名里带 `clk` 或 `clock`（如 `wb_clk_i`、`HCLK`），它可能是时钟，时钟
     记为未知，给出 `clock_port_unknown` 提醒，请用 `--clock` 指明；
-  - 否则当作没有时钟的设计（组合电路），照常建工程，但会给出 `no_clock_port`
-    提醒并列出所有输入，交接时清单里写明没有时钟。
+  - 否则先按无时钟设计建工程，给出 `no_clock_port` 提醒并列出所有输入。
+    默认交接会在独立展开时复核无时钟声明。
 
   给的端口不是 top 的输入（`clock_port_not_found`），或者有多个输入名字像时钟又没
   指明（`clock_port_ambiguous`），`init` 都会失败。
@@ -2310,7 +2310,10 @@ ECC 导入时从 JSON 重建文件列表，无需再次传入这些参数。
     使用其他形式时，请在 ECC 导入后核对实际生效的约束。
 - 时钟：清单的 `design.clock_port` 按和 `init` 相同的规则确定。没有时钟的设计写成
   `clock_port: null`、`clock_port_source: "none"`，命令输出里同样有 `no_clock_port`
-  提醒。要改用别的端口，或者 init 时没有指明，用 `ecc-fe handoff --clock <端口>`，
+  提醒。独立展开成功后，若发现边沿触发或无法确认无时钟，交接会报
+  `handoff_not_ready`。例如 `phase_a` 和 `phase_b` 分别驱动寄存器时，用
+  `ecc-fe handoff --clock phase_a` 指定主时钟。跳过独立展开时没有这项复核。
+  要改用别的端口，或者 init 时没有指明，用 `ecc-fe handoff --clock <端口>`，
   不需要重跑流程。端口不是 top 的输入时报 `handoff_clock_port_not_found`，有多个
   像时钟的输入又没指明时报 `handoff_clock_port_ambiguous`。
 
