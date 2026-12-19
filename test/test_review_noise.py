@@ -474,6 +474,38 @@ def test_yosys_ignores_diagnostic_words_in_echoed_source(tmp_path):
     assert not _issues_from_probe(log, diagnostics, {}, 0)
 
 
+@pytest.mark.parametrize(("events", "condition", "suggestion"), [
+    ("posedge clk or negedge clear_n", "1'b0 == clear_n", "clear_n == 1'b0"),
+    ("negedge clear_n, posedge clk", "1'b1 != clear_n", "clear_n != 1'b1"),
+    ("negedge clk or posedge init", "'1 == init", "init == '1"),
+    ("posedge clk or negedge clear_n", "1'b1 == clear_n", ""),
+    ("posedge clk or negedge clear_n", "1'b0 != clear_n", ""),
+    ("posedge clk or negedge clear_n", "1'b0 == data", ""),
+    ("posedge clk or negedge clear_n", "1'bx == clear_n", ""),
+    ("posedge clk or negedge clear_n", "1'b0 === clear_n", ""),
+    ("posedge clk or negedge clear_n", "1'b0 == clear_n && en", ""),
+])
+def test_yosys_reset_advice_requires_a_matching_edge(tmp_path, events, condition, suggestion):
+    log = (
+        "dut.sv:3:5: error: condition cannot be matched to any signal from the event list\n"
+        f"    if ({condition})\n"
+        "    ^~~~~~~~~~~~~~~~\n"
+        "dut.sv:2:14: note: asynchronous load pattern implied by edge sensitivity on multiple signals\n"
+        f"  always_ff @({events}) begin\n"
+        "             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~\n"
+    )
+    # A second instance can repeat the error without both source excerpts.
+    log += log.splitlines()[0] + "\n"
+    diagnostics = _diagnostics_from_log(log, cwd=tmp_path)
+    assert _quality_from_run(1, diagnostics, {})["gate"] == "failed"
+    issue, = _issues_from_probe(log, diagnostics, {}, 1)
+    assert (issue["line"], issue["column"]) == (3, 5)
+    if suggestion:
+        assert suggestion in issue["recommendation"]
+    else:
+        assert "place the reset signal on the left" not in issue["recommendation"]
+
+
 def test_errors_of_the_limited_frontend_do_not_block_review() -> None:
     diagnostics = [
         {"severity": "error", "category": "syntax", "message": "syntax error, unexpected TOK_ID"},
