@@ -45,12 +45,8 @@ from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing
 from fecompiler.data.workspace import flow_step_problem, read_workspace_object
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.filelist import Filelist, include_dirs, library_files, parse_filelist
-from fecompiler.tools.common.sv_includes import include_targets
-from fecompiler.tools.common.sv_module import (
-    macro_names,
-    module_port_contract_from_files,
-    strip_sv_comments,
-)
+from fecompiler.tools.common.sv_includes import include_names, include_targets
+from fecompiler.tools.common.sv_module import macro_names, module_port_contract_from_files
 from fecompiler.tools.common.tool_config import (
     config_text,
     design_parameter_overrides,
@@ -73,7 +69,6 @@ FRONTEND_DEFINES = ("SYNTHESIS",)
 # Time scale the frontend gives modules that do not declare one.
 FRONTEND_TIMESCALE = "1ns/1ps"
 
-_INCLUDE = re.compile(r'^\s*`include\s+"([^"]+)"', re.MULTILINE)
 _CLOCK_PORT = re.compile(r"^(?:clk|clock)(?:_i|_in)?$|^(?:i_|in_)?(?:clk|clock)$", re.IGNORECASE)
 # An input with such a name may be a clock even when it is not taken as one.
 _CLOCK_LIKE = re.compile(r"clk|clock", re.IGNORECASE)
@@ -743,10 +738,12 @@ def _include_closure(
             continue
         visited.add(current)
         try:
-            text = strip_sv_comments(current.read_text(encoding="utf-8", errors="ignore"))
+            text = current.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        for name in _INCLUDE.findall(text):
+        for name in include_names(text):
+            if name is None:
+                continue
             targets = include_targets(name, current.parent, incdirs)
             if not targets:
                 unresolved.append({"include": name, "from": str(current)})

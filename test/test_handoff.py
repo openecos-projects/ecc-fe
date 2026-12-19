@@ -895,6 +895,32 @@ def test_includes_are_followed_through_headers(tmp_path) -> None:
     assert unresolved == []
 
 
+@pytest.mark.parametrize("bundle", [False, True])
+def test_inline_includes_travel_with_the_design(project, rtl, capsys, bundle):
+    source = rtl / "top.sv"
+    source.write_text(source.read_text() + '/* end */ `include "extra.svh" `include "second.svh"\n')
+    _write(rtl / "inc/extra.svh", 'localparam int W = 8; `include /* note */ "nested.svh"\n')
+    _write(rtl / "inc/second.svh", '// `include "unused.svh"\n')
+    _write(rtl / "inc/nested.svh", 'localparam string S = "`include";\n')
+    options = ["--bundle"] if bundle else []
+    assert _call(capsys, "handoff", "--project", str(project), *options)[0] == 0
+    dest = project / "handoff/default"
+    inputs = _manifest(dest)["rtl"]
+    assert not inputs["unresolved_includes"]
+    assert {Path(h["path"]).name for h in inputs["headers"]} == {
+        "defs.svh", "local.vh", "extra.svh", "second.svh", "nested.svh",
+    }
+    assert all((dest / h["path"]).is_file() for h in inputs["headers"])
+
+
+def test_inline_include_rejects_ambiguous_lookup(tmp_path):
+    source = _write(tmp_path / "top.sv", 'module top; `include "body.svh"\nendmodule\n')
+    _write(tmp_path / "body.svh", "assign y = a;\n")
+    _write(tmp_path / "inc/body.svh", "assign y = ~a;\n")
+    with pytest.raises(ValueError, match="ambiguous include.*body.svh"):
+        _include_closure([source], [tmp_path / "inc"])
+
+
 @pytest.mark.parametrize("options", [(), ("--bundle",)])
 def test_conflicting_local_and_search_headers_retire_manifest(project, rtl, capsys, options):
     args = ("handoff", "--project", str(project), *options)
