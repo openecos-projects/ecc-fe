@@ -1125,6 +1125,46 @@ def test_a_bundle_takes_the_constraints_along(project, tmp_path, capsys) -> None
     assert not (out / "constraints").exists()
 
 
+@pytest.mark.parametrize("bundle", [False, True])
+def test_handoff_protects_constraints_in_the_output_directory(project, tmp_path, capsys, bundle):
+    out = tmp_path / "out"
+    source = _write(out / "constraints/user.sdc", "original input")
+    other = _write(out / "constraints/other.txt", "keep")
+    args = ("handoff", "--project", str(project), "--output", str(out))
+    flags = ("--bundle",) if bundle else ()
+    assert _call(capsys, *args, "--sdc", str(source), *flags)[0] == 0
+    exported = out / _manifest(out)["constraints"]["sdc"]["path"]
+    assert exported.read_bytes() == source.read_bytes()
+    assert _call(capsys, *args, "--sdc", str(exported), *flags)[0] == 0
+    assert exported.read_text() == "original input"
+    assert _call(capsys, *args)[0] == 0
+    assert source.read_text() == "original input" and other.read_text() == "keep"
+
+
+def test_handoff_preserves_edited_copy_and_unrelated_files(project, tmp_path, capsys):
+    out = tmp_path / "out"
+    args = ("handoff", "--project", str(project), "--output", str(out), "--bundle")
+    source = _sdc(tmp_path)
+    assert _call(capsys, *args, "--sdc", str(source))[0] == 0
+    copy = out / _manifest(out)["constraints"]["sdc"]["path"]
+    copy.write_text("local edits")
+    keep = _write(copy.parent / "notes.txt", "keep")
+    assert _call(capsys, *args, "--sdc", str(source))[0] == 0
+    second = out / _manifest(out)["constraints"]["sdc"]["path"]
+    assert second.read_bytes() == source.read_bytes()
+    assert _call(capsys, *args)[0] == 0
+    assert not second.exists() and copy.read_text() == "local edits" and keep.exists()
+
+
+def test_handoff_rejects_constraints_under_rebuilt_rtl(project, tmp_path, capsys):
+    out = tmp_path / "out"
+    source = _write(out / "rtl/top.sdc", "keep")
+    code, records = _call(capsys, "handoff", "--project", str(project), "--output", str(out),
+                          "--sdc", str(source), "--bundle")
+    assert code == 1 and records[0]["error"] == "handoff_inputs_unavailable"
+    assert source.read_text() == "keep" and not (out / "handoff.json").exists()
+
+
 def test_the_runs_own_setting_is_used_and_resolved_from_the_project(project, tmp_path, capsys) -> None:
     sdc = _write(project / "constraints.sdc", "create_clock -period 5 [get_ports clk]\n")
     parameters_path = project / "runs" / "default" / "home" / "parameters.json"

@@ -257,6 +257,15 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
             reason="named by --sdc" if command_input.sdc else "named by design.sdc of this run",
         ))
 
+    if constraints is not None and (
+        (command_input.bundle and constraints.is_relative_to(destination / "rtl"))
+        or constraints in (destination / FILELIST_NAME, destination / MANIFEST_NAME, destination / "standalone_check.log")
+    ):
+        return _reject_handoff(context, destination, error_record(
+            "handoff_inputs_unavailable", path=str(constraints),
+            reason="The timing input overlaps files rebuilt during export. Choose another --output directory.",
+        ))
+
     try:
         design = _design(parameters, workspace, design_inputs, top, clock)
     except ValueError as error:
@@ -290,6 +299,7 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
 
     try:
         destination.mkdir(parents=True, exist_ok=True)
+        previous_sdc = _previous_constraints(destination, context.workspace_dir)
         # A manifest from an earlier call must not outlive a failed one.
         (destination / MANIFEST_NAME).unlink(missing_ok=True)
         if command_input.bundle:
@@ -302,7 +312,7 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         rtl["filelist"] = FILELIST_NAME
         handed_constraints = {
             "sdc": _handed_off_constraints(
-                constraints, destination, bundle=command_input.bundle
+                constraints, destination, bundle=command_input.bundle, previous=previous_sdc,
             )
         }
         if not command_input.check:
@@ -846,21 +856,55 @@ def _constraints_file(command_input: HandoffInput, workspace: dict[str, Any]) ->
     return resolve_config_path(workspace, configured) if configured else None
 
 
+def _previous_constraints(destination: Path, workspace: str) -> dict | None:
+    """Identify only a direct bundled copy from this workspace before retiring its manifest."""
+    path = destination / MANIFEST_NAME
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        manifest = read_json_object(path)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    source, rtl, constraints = (manifest.get(key) for key in ("source", "rtl", "constraints"))
+    if (manifest.get("kind") != HANDOFF_KIND or not isinstance(source, dict)
+            or source.get("workspace") != workspace or not isinstance(rtl, dict)
+            or rtl.get("bundled") is not True or not isinstance(constraints, dict)):
+        return None
+    sdc = constraints.get("sdc")
+    if (isinstance(sdc, dict) and isinstance(sdc.get("path"), str)
+            and "\x00" not in sdc["path"] and Path(sdc["path"]).parent == Path(CONSTRAINTS_DIR)):
+        return sdc
+    return None
+
+
 def _handed_off_constraints(
-    constraints: Path | None, destination: Path, *, bundle: bool
+    constraints: Path | None, destination: Path, *, bundle: bool, previous: dict | None,
 ) -> dict[str, str] | None:
     """Describe the constraints file and pass it on unchanged."""
     directory = destination / CONSTRAINTS_DIR
-    if directory.exists():
-        shutil.rmtree(directory)
+    if directory.is_symlink():
+        raise OSError(f"Cannot manage a linked constraints directory: {directory}")
+    if previous:
+        old = destination / previous["path"]
+        if (old != constraints and not old.is_symlink() and old.is_file()
+                and _sha256(old) == previous.get("sha256")):
+            old.unlink()
+            if not any(directory.iterdir()):
+                directory.rmdir()
     if constraints is None:
         return None
     if not bundle:
         return {"path": str(constraints), "sha256": _sha256(constraints)}
-    directory.mkdir(parents=True)
+    directory.mkdir(parents=True, exist_ok=True)
     target = directory / constraints.name
-    shutil.copy2(constraints, target)
-    return {"path": (Path(CONSTRAINTS_DIR) / constraints.name).as_posix(), "sha256": _sha256(target)}
+    index = 0
+    while target.exists() or target.is_symlink():
+        index += 1
+        target = directory / f"ecc-fe-{index}-{constraints.name}"
+    with constraints.open("rb") as source, target.open("xb") as output:
+        shutil.copyfileobj(source, output)
+    shutil.copystat(constraints, target)
+    return {"path": target.relative_to(destination).as_posix(), "sha256": _sha256(target)}
 
 
 @dataclass(frozen=True, slots=True)

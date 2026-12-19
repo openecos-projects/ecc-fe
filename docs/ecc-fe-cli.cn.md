@@ -2298,6 +2298,9 @@ ECC 导入时从 JSON 重建文件列表，无需再次传入这些参数。
   也可以事先用 `ecc-fe param set design.sdc <文件>` 记在工程里（对之后新建的 run
   生效）。交接在清单的 `constraints.sdc` 里记下路径和哈希，
   `--bundle` 时复制到 `constraints/` 下。文件不存在时报 `handoff_sdc_not_found`。
+  重复交接时只清理同一工作区上一次打包且内容未变的约束副本，保留本次输入和其他文件。
+  如有重名，副本会加编号，请使用清单中的实际路径。若输入在打包时会被重建的
+  `rtl/` 下，请用 `--output` 指定其他目录。
   交接命令会按 [ECC 时序模板](../test/riscv/ysyx-timing.toml) 检查文件内容，不执行 Tcl。
   以下 `handoff_issue` 警告不改写文件，也不改变交接状态。使用 `--json` 时，最后一条记录是交接结果。
   - `ecc_timing_format` 表示文件不符合 ECC 要求的五个顶层 TOML 字符串字段。

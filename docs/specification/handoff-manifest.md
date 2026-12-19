@@ -258,6 +258,9 @@ The handoff passes the timing file through unchanged. The file is
 the one given to `handoff --sdc <file>`, otherwise the run's `design.sdc`
 parameter (a path relative to the project is resolved from it). `sdc.path` is
 absolute, or `constraints/<file name>` beside the manifest in a bundle.
+The bundle may prefix the file name with a number to avoid an existing file.
+Always use the recorded path. A new export retains the selected input, edited
+copies and unrelated files in the constraints directory.
 `handoff` fails with `handoff_sdc_not_found` when the file named does not
 exist. The CLI reports advisory `handoff_issue` records before the final
 `handoff` result. They do not change the manifest or its readiness status.
