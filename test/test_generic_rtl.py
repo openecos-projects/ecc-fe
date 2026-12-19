@@ -12,8 +12,9 @@ import pytest
 from fecompiler.cli import main as cli_main
 from fecompiler.cli.project.relocate import relocate_project
 from fecompiler.tools.common.process import ToolResult
-from fecompiler.tools.common.rtl_ownership import classify_rtl_source
+from fecompiler.tools.common.rtl_ownership import classify_rtl_source, rtl_source_ownership
 from fecompiler.tools.review.structural_probe import _design_wording
+from fecompiler.tools.verilator.lint import build_lint_summary
 
 _COUNTER = """`include "defs.svh"
 module counter(input clk, input [`WIDTH-1:0] d, output logic [`WIDTH-1:0] q);
@@ -543,6 +544,61 @@ def test_design_headers_belong_to_the_design(tmp_path, rtl) -> None:
     assert classify_rtl_source(outside, workspace=workspace) == "unknown"
     # A CPU workspace keeps its own rules.
     assert classify_rtl_source(rtl / "inc" / "defs.svh", workspace={}) == "unknown"
+
+
+def test_lint_baseline_covers_implicit_design_dependencies(project, capsys, rtl, tmp_path) -> None:
+    common = tmp_path / "common"
+    library = tmp_path / "lib"
+    common.mkdir()
+    library.mkdir()
+    (rtl / "design.f").write_text("-y ../lib +libext+.rtl\ncounter.sv\n")
+    (rtl / "counter.sv").write_text('module counter; `include "../common/a.svh"\ncell1 u(); endmodule\n')
+    (common / "a.svh").write_text('`include "b.svh"\n')
+    (common / "b.svh").write_text("wire x;\n")
+    (library / "cell1.rtl").write_text('module cell1; `include "../common/c.svh"\nendmodule\n')
+    (common / "c.svh").write_text("wire y;\n")
+    (common / "unrelated.svh").touch()
+    code, records = _call(capsys, "run", "--project", str(project), "--to", "prepare")
+    assert code == 0, records
+    manifest = project / "runs/default/prepare_fe/output/prepared_inputs.json"
+    files = json.loads(manifest.read_text())["rtl_files"]
+    assert files == [str(rtl / "counter.sv")]
+    baseline = project / "baseline.json"
+    baseline.write_text(json.dumps({"schema_version": 2, "tool": "verilator", "top_module": "counter", "entries": []}))
+    workspace = {
+        "frontend_design_kind": "generic_rtl", "input_filelist": str(rtl / "design.f"),
+        "prepared_manifest": str(manifest), "lint_baseline": str(baseline), "top_module": "counter",
+    }
+    assert rtl_source_ownership(workspace, common / "unrelated.svh") == "unknown"
+    paths = [rtl / "../common/a.svh", common / "b.svh", library / "cell1.rtl", common / "c.svh"]
+    summary = build_lint_summary(
+        workspace, {"returncode": 0, "rtl_files": files},
+        "\n".join(f"%Warning-WIDTHTRUNC: {path}:1:1: width mismatch" for path in paths),
+        summary_path=tmp_path / "lint.json",
+    )
+    assert [d["ownership"] for d in summary["diagnostics"]] == ["design"] * len(paths)
+    assert summary["baseline"]["new_actionable"] == len(paths)
+    assert summary["baseline"]["gate"] == "failed" and summary["status"] == "fail"
+
+
+@pytest.mark.parametrize("incdir", [True, False])
+def test_vendor_include_cannot_capture_a_shared_design_header(project, capsys, rtl, tmp_path, incdir) -> None:
+    vendor = tmp_path / "thirdparty"
+    common = tmp_path / "common"
+    vendor.mkdir()
+    common.mkdir()
+    (common / "body.svh").touch()
+    name = "body.svh" if incdir else "../common/body.svh"
+    directive = f'`include "{name}"\n'
+    (vendor / "vendor.sv").write_text("`ifdef OFF\n" + directive + "`endif\nmodule vendor; endmodule\n")
+    (rtl / "counter.sv").write_text(directive + "module counter; endmodule\n")
+    (rtl / "design.f").write_text(("+incdir+../common\n" if incdir else "") + "../thirdparty/vendor.sv counter.sv\n")
+    code, records = _call(capsys, "run", "--project", str(project), "--to", "prepare")
+    assert code == 0, records
+    manifest = project / "runs/default/prepare_fe/output/prepared_inputs.json"
+    workspace = {"frontend_design_kind": "generic_rtl", "prepared_manifest": str(manifest)}
+    assert rtl_source_ownership(workspace, vendor / "vendor.sv") == "third_party"
+    assert rtl_source_ownership(workspace, common / "body.svh") == "design"
 
 
 def test_design_scope_issues_do_not_talk_about_a_cpu() -> None:

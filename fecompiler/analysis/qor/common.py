@@ -32,11 +32,11 @@ def _rtl_lines(step: Any, workspace: dict[str, Any], *, user_owned: bool) -> int
     count is 0.
     """
     ownership = user_rtl_ownership(workspace)
-    owners = rtl_ownership_map(workspace)
+    owners = rtl_ownership_map(workspace, include_dependencies=False)
     if not owners:
         # The record handed to analysis does not always name the manifest.
         manifest = Path(step.directory).parent / "prepare_fe" / "output" / "prepared_inputs.json"
-        owners = rtl_ownership_map({**workspace, "prepared_manifest": str(manifest)})
+        owners = rtl_ownership_map({**workspace, "prepared_manifest": str(manifest)}, include_dependencies=False)
     lines = 0
     for path, owner in owners.items():
         if user_owned and owner != ownership:

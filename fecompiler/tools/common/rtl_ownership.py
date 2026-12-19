@@ -9,6 +9,8 @@ from typing import Any
 from fecompiler.allflow.profile import GENERIC_RTL, normalize_frontend_design_kind
 from fecompiler.allflow.steps import step_directory_suffixes
 from fecompiler.resources import frontend_repo_root
+from fecompiler.tools.common.filelist import library_files
+from fecompiler.tools.common.sv_includes import include_sites
 from fecompiler.utility.json import json_read
 
 
@@ -120,9 +122,56 @@ def rtl_source_ownership(
     return classify_rtl_source(path, workspace=workspace)
 
 
-def rtl_ownership_map(workspace: dict[str, Any]) -> dict[str, str]:
+def rtl_dependencies(
+    workspace: dict[str, Any],
+    groups: dict[str, dict[str, list[Any]]],
+    sources: list[Path],
+    incdirs: list[Path],
+    libexts: list[str],
+) -> list[dict[str, str]]:
+    """Record searchable dependencies without turning them into compilation units."""
+    search = list(dict.fromkeys([*incdirs, *(source.parent for source in sources)]))
+    # A previous run's manifest must not influence a new prepare.
+    context = {**workspace, "prepared_manifest": ""}
+    roots: dict[Path, str] = {}
+    for label, group in groups.items():
+        for path in (*group["rtl_files"], *group["header_files"]):
+            roots.setdefault(path, label)
+    for label, group in groups.items():
+        for directory in group["libdirs"]:
+            if directory.is_dir():
+                for path in library_files(directory, libexts):
+                    roots.setdefault(path.resolve(), label)
+
+    # A CPU and its harness share the search path. A possible include from
+    # an inactive branch must not reassign an explicitly owned file.
+    owners = {
+        path: "generated" if _is_generated_path(path, context) else classify_rtl_source(path, label, context)
+        for path, label in roots.items()
+    }
+    # For shared paths outside known roots, traverse user sources first.
+    # A vendor file listed earlier must not hide a design diagnostic.
+    user = user_rtl_ownership(context)
+    ordered = sorted(roots, key=lambda path: owners[path] != user)
+    for parent, _, targets in include_sites(ordered, search):
+        for path in targets:
+            if path in owners:
+                continue
+            owner = classify_rtl_source(path, workspace=context)
+            if owner == "unknown" and user == "design" and any(_is_relative_to(path, d) for d in incdirs):
+                owner = "design"
+            owners[path] = owners[parent] if owner == "unknown" else owner
+            roots[path] = roots[parent]
+    compiled = set(sources)
+    return [
+        {"path": str(path), "ownership": owner, "source": roots[path]}
+        for path, owner in owners.items() if path not in compiled
+    ]
+
+
+def rtl_ownership_map(workspace: dict[str, Any], *, include_dependencies: bool = True) -> dict[str, str]:
     ownership_by_path: dict[str, str] = {}
-    for record in prepared_rtl_sources(workspace):
+    for record in prepared_rtl_sources(workspace, include_dependencies=include_dependencies):
         try:
             record_path = Path(str(record.get("path", ""))).expanduser().resolve()
         except (OSError, ValueError):
@@ -132,14 +181,20 @@ def rtl_ownership_map(workspace: dict[str, Any]) -> dict[str, str]:
     return ownership_by_path
 
 
-def prepared_rtl_sources(workspace: dict[str, Any]) -> list[dict[str, str]]:
+def prepared_rtl_sources(
+    workspace: dict[str, Any], *, include_dependencies: bool = False,
+) -> list[dict[str, str]]:
     manifest = str(workspace.get("prepared_manifest", "")).strip()
     if not manifest or not Path(manifest).is_file():
         return []
     data = json_read(manifest)
-    records = data.get("rtl_sources", []) if isinstance(data, dict) else []
+    if not isinstance(data, dict):
+        return []
+    records = data.get("rtl_sources", [])
     if not isinstance(records, list):
         return []
+    if include_dependencies and isinstance(data.get("rtl_dependencies"), list):
+        records = [*data["rtl_dependencies"], *records]
     return [record for record in records if isinstance(record, dict)]
 
 
