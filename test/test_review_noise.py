@@ -432,6 +432,80 @@ def test_yosys_warnings_do_not_become_syntax_or_hierarchy_errors(tmp_path):
     assert _diagnostics_from_log(summary, cwd=tmp_path)[0]["severity"] == "error"
 
 
+@pytest.mark.parametrize("name", ["unsupported_signal", "unsupported", "signal_unsupported", "slang_frontend.cc:42"])
+def test_yosys_tool_limits_are_not_inferred_from_identifiers(tmp_path, name):
+    log = f"top.sv:3:14: error: use of undeclared identifier '{name}'\n"
+    diagnostics = _diagnostics_from_log(log, cwd=tmp_path)
+    assert _quality_from_run(1, diagnostics, {})["gate"] == "failed"
+    assert _issues_from_probe(log, diagnostics, {}, 1)[0]["line"] == 3
+
+
+@pytest.mark.parametrize("task", ["$error", "$fatal"])
+def test_yosys_design_messages_are_not_tool_limits(tmp_path, task):
+    log = f"top.sv:3:3: error: {task} encountered: this width is not supported\n"
+    diagnostics = _diagnostics_from_log(log, cwd=tmp_path)
+    assert _quality_from_run(1, diagnostics, {})["gate"] == "failed"
+    assert diagnostics[0]["category"] == "structural"
+
+
+def test_yosys_late_rtl_error_takes_priority_over_tool_limits(tmp_path):
+    log = "".join(f"top.sv:{i}:2: error: unsupported construct\n" for i in range(1, 81))
+    log += "top.sv:81:5: error: expected expression\n"
+    diagnostics = _diagnostics_from_log(log, cwd=tmp_path)
+    assert len(diagnostics) == 80
+    assert sum(d["category"] == "tool-limit" for d in diagnostics) == 79
+    assert _quality_from_run(1, diagnostics, {})["gate"] == "failed"
+    assert _yosys_failure_reason(diagnostics, log, 1) == f"{tmp_path}/top.sv:81:5: error: expected expression"
+    assert [i["line"] for i in _issues_from_probe(log, diagnostics, {}, 1)] == [81]
+
+
+def test_yosys_ignores_diagnostic_words_in_echoed_source(tmp_path):
+    log = (
+        "top.sv:4:8: warning: duplicate definition of 'top' [-Wduplicate-definition]\n"
+        "module top; // syntax error\n"
+        "       ^\n"
+        "top.sv:1:8: note: previous definition here\n"
+        "module top; // example: error: some text\n"
+        "       ^\n"
+        "Build succeeded: 0 errors, 1 warning\n"
+    )
+    diagnostics = _diagnostics_from_log(log, cwd=tmp_path)
+    assert [item["severity"] for item in diagnostics] == ["warning"]
+    assert not _issues_from_probe(log, diagnostics, {}, 0)
+
+
+@pytest.mark.parametrize(("events", "condition", "suggestion"), [
+    ("posedge clk or negedge clear_n", "1'b0 == clear_n", "clear_n == 1'b0"),
+    ("negedge clear_n, posedge clk", "1'b1 != clear_n", "clear_n != 1'b1"),
+    ("negedge clk or posedge init", "'1 == init", "init == '1"),
+    ("posedge clk or negedge clear_n", "1'b1 == clear_n", ""),
+    ("posedge clk or negedge clear_n", "1'b0 != clear_n", ""),
+    ("posedge clk or negedge clear_n", "1'b0 == data", ""),
+    ("posedge clk or negedge clear_n", "1'bx == clear_n", ""),
+    ("posedge clk or negedge clear_n", "1'b0 === clear_n", ""),
+    ("posedge clk or negedge clear_n", "1'b0 == clear_n && en", ""),
+])
+def test_yosys_reset_advice_requires_a_matching_edge(tmp_path, events, condition, suggestion):
+    log = (
+        "dut.sv:3:5: error: condition cannot be matched to any signal from the event list\n"
+        f"    if ({condition})\n"
+        "    ^~~~~~~~~~~~~~~~\n"
+        "dut.sv:2:14: note: asynchronous load pattern implied by edge sensitivity on multiple signals\n"
+        f"  always_ff @({events}) begin\n"
+        "             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~\n"
+    )
+    # A second instance can repeat the error without both source excerpts.
+    log += log.splitlines()[0] + "\n"
+    diagnostics = _diagnostics_from_log(log, cwd=tmp_path)
+    assert _quality_from_run(1, diagnostics, {})["gate"] == "failed"
+    issue, = _issues_from_probe(log, diagnostics, {}, 1)
+    assert (issue["line"], issue["column"]) == (3, 5)
+    if suggestion:
+        assert suggestion in issue["recommendation"]
+    else:
+        assert "place the reset signal on the left" not in issue["recommendation"]
+
+
 def test_errors_of_the_limited_frontend_do_not_block_review() -> None:
     diagnostics = [
         {"severity": "error", "category": "syntax", "message": "syntax error, unexpected TOK_ID"},

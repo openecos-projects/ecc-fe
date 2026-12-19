@@ -71,6 +71,14 @@ def include_references(
     By default track both the local match (Slang) and the first search-path
     match (Verilator). Visit each file once, but retain every lookup in order.
     """
+    for _, name, targets in include_sites(files, search_dirs, local_first_only=local_first_only):
+        yield name, targets
+
+
+def include_sites(
+    files: Iterable[str | Path], search_dirs: Iterable[str | Path], *, local_first_only: bool = False,
+) -> Iterator[tuple[Path, str | None, tuple[Path, ...]]]:
+    """Like include_references, also identify the file containing each directive."""
     directories = [Path(directory) for directory in search_dirs]
     pending = [Path(path).resolve() for path in files]
     pending.reverse()
@@ -83,10 +91,10 @@ def include_references(
             continue
         for name in include_names(text):
             if name is None:
-                yield None, ()
+                yield current, None, ()
                 continue
             targets = include_targets(name, current.parent, directories, local_first_only=local_first_only)
-            yield name, targets
+            yield current, name, targets
             for target in targets:
                 if target not in seen:
                     seen.add(target)
@@ -146,5 +154,6 @@ def header_candidates(root: Path, walk_errors: list[OSError]) -> Iterator[Path]:
 
 
 __all__ = [
-    "header_candidates", "include_matches", "include_names", "include_references", "include_targets", "included_files",
+    "header_candidates", "include_matches", "include_names", "include_references", "include_sites",
+    "include_targets", "included_files",
 ]

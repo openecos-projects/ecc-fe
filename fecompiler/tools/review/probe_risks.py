@@ -214,7 +214,7 @@ def _issues_from_probe(
             line=diagnostic.get("line", 0),
             column=diagnostic.get("column", 0),
             evidence={"returncode": returncode, "diagnostic": True},
-            recommendation=recommendation,
+            recommendation=diagnostic.get("recommendation") or recommendation,
         ))
 
     if returncode != 0 and not issues:

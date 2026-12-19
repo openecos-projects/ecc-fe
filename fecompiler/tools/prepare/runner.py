@@ -10,7 +10,7 @@ from fecompiler.data.workspace import WorkspaceStep
 from fecompiler.tools.fe.base import BaseStep
 from fecompiler.tools.common.filelist import read_complete_filelist
 from fecompiler.tools.common.rtl_inputs import workspace_input_fingerprint
-from fecompiler.tools.common.rtl_ownership import classify_rtl_source, ownership_summary
+from fecompiler.tools.common.rtl_ownership import classify_rtl_source, ownership_summary, rtl_dependencies
 from fecompiler.tools.common.sv_module import (
     UNDRIVEN_PORTS_TEXT,
     compare_port_contracts,
@@ -97,6 +97,7 @@ class PrepareStep(BaseStep):
         origin_verilog = str(workspace.get("origin_verilog", "")).strip()
 
         inputs: dict[str, Any] = {}
+        groups: dict[str, dict[str, list[Any]]] = {}
         merged: list[Path] = []
         seen_rtl: set[str] = set()
         seen_incdir: set[str] = set()
@@ -121,6 +122,7 @@ class PrepareStep(BaseStep):
 
         def _add_filelist(label: str, path: str) -> None:
             data = self._parse_sv_filelist(path)
+            groups[label] = data
             _add_unique(data["rtl_files"], merged, seen_rtl)
             _add_unique(data["incdirs"], incdirs, seen_incdir)
             # A listed header is included, not compiled: make its directory
@@ -163,6 +165,7 @@ class PrepareStep(BaseStep):
             p = Path(origin_verilog).resolve()
             _add_unique([p], merged, seen_rtl)
             inputs["origin_verilog"] = {"path": str(p), "rtl_files": 1}
+            groups["origin_verilog"] = {"rtl_files": [p], "header_files": [], "libdirs": []}
             rtl_source_by_path[str(p)] = {
                 "path": str(p),
                 "ownership": classify_rtl_source(p, "origin_verilog", workspace),
@@ -199,6 +202,7 @@ class PrepareStep(BaseStep):
         prepared = {
             "rtl_files": [str(p) for p in merged],
             "rtl_sources": rtl_sources,
+            "rtl_dependencies": rtl_dependencies(workspace, groups, merged, incdirs, libexts),
             "ownership": ownership_summary(rtl_sources),
             "header_files": [str(p) for p in header_files],
             "incdirs": [str(p) for p in incdirs],

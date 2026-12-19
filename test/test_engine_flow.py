@@ -31,7 +31,7 @@ from fecompiler.tools.common.rtl_inputs import (
     verilator_lint_defines,
     workspace_input_fingerprint,
 )
-from fecompiler.tools.common.rtl_ownership import classify_rtl_source
+from fecompiler.tools.common.rtl_ownership import classify_rtl_source, rtl_ownership_map
 from fecompiler.tools.prepare.runner import PrepareStep
 from fecompiler.tools.slang.runner import (
     SlangElabStep,
@@ -2304,6 +2304,43 @@ def test_prepare_merges_cpu_and_soc_filelists(tmp_path):
         str((cpu_root / "cpu_top.sv").resolve()): "cpu",
         str((soc_root / "soc_top.v").resolve()): "soc",
     }
+
+
+def test_prepare_separates_cpu_and_soc_dependencies(tmp_path):
+    for directory in ("cpu", "soc", "shared", "thirdparty"):
+        (tmp_path / directory).mkdir()
+    (tmp_path / "cpu/list.f").write_text("cpu.sv\n-y ../missing\n")
+    (tmp_path / "cpu/cpu.sv").write_text(
+        '`include "../shared/core.svh"\n`include "../thirdparty/vendor.svh"\n'
+        '`ifdef OFF\n`include "soc_only.svh"\n`endif\n'
+        '`include "../shared/platform.svh"\nmodule cpu_top; endmodule\n'
+    )
+    (tmp_path / "soc/list.f").write_text("soc.sv ../shared/platform.svh\n")
+    (tmp_path / "soc/soc.sv").write_text(
+        '`ifdef OFF\n`include "cpu_only.svh"\n`endif\n'
+        '`include "../shared/wrapper.svh"\nmodule chip; endmodule\n'
+    )
+    (tmp_path / "shared/platform.svh").write_text('`include "nested.svh"\n')
+    for name in ("shared/core.svh", "shared/nested.svh", "shared/wrapper.svh", "thirdparty/vendor.svh",
+                 "soc/soc_only.svh", "cpu/cpu_only.svh"):
+        (tmp_path / name).touch()
+    create_workspace(CreateWorkspaceData(
+        directory=str(tmp_path / "ws"), parameters={"Design": "chip", "Top module": "chip"},
+        cpu_filelist=str(tmp_path / "cpu/list.f"), soc_filelist=str(tmp_path / "soc/list.f"),
+    ))
+    ws = load_workspace(str(tmp_path / "ws"))
+    engine = EngineFlow(workspace=ws)
+    engine.create_step_workspaces()
+    assert engine.run_step("prepare", rerun=True) == StateEnum.Success
+    owners = rtl_ownership_map(ws)
+    assert owners[str(tmp_path / "shared/core.svh")] == "cpu"
+    assert owners[str(tmp_path / "shared/platform.svh")] == "soc"
+    assert owners[str(tmp_path / "shared/nested.svh")] == "soc"
+    assert owners[str(tmp_path / "soc/soc_only.svh")] == "soc"
+    assert owners[str(tmp_path / "cpu/cpu_only.svh")] == "cpu"
+    assert owners[str(tmp_path / "shared/wrapper.svh")] == "soc"
+    assert owners[str(tmp_path / "thirdparty/vendor.svh")] == "third_party"
+    assert len(rtl_ownership_map(ws, include_dependencies=False)) == 2
 
 
 def test_prepare_keeps_soc_entries_without_compatibility_filtering(tmp_path):

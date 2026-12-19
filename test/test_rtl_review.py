@@ -1225,7 +1225,7 @@ def test_yosys_precheck_prefers_slang_frontend_when_available(tmp_path: Path, mo
         script_text = script.read_text(encoding="utf-8")
         assert "plugin -i slang" in script_text
         assert "read_slang" in script_text
-        assert "--compat-mode" in script_text
+        assert "--compat-mode" not in script_text
         assert "--ignore-assertions" in script_text
         assert "--top cpu" in script_text
         assert "+define+SYNTHESIS" in script_text
