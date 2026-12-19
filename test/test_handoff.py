@@ -1190,6 +1190,44 @@ def test_ecc_primary_clock_requires_consistent_literal_declarations(tmp_path):
         assert timing_notes(_sdc(tmp_path, invalid), design)[0]["code"] == "ecc_timing_format"
 
 
+@pytest.mark.parametrize("bundle", [True, False])
+def test_timing_checks_each_port_and_preserves_first_clock_override(project, tmp_path, capsys, bundle):
+    clocks = (
+        'create_clock -period +5 -waveform {0 2.5} -name "main" [get_ports -quiet {clk}]\n'
+        'create_clock -name aux -period 8 [get_ports q]\n'
+        'create_clock -name slow -period 20 [get_ports ghost]'
+    )
+    timing = _sdc(tmp_path, f'primary_clocks = {json.dumps(clocks)}\n'
+                  'generated_clocks = ""\nclock_groups = ""\nio_constraints = ""\ntiming_exceptions = ""\n')
+    code, records = _call(capsys, "handoff", "--project", str(project), "--sdc", str(timing),
+                          *(["--bundle"] if bundle else []))
+    assert code == 0 and records[-1]["status"] == "complete"
+    assert [r["code"] for r in records[:-1]] == ["ecc_clock_mismatch", "ecc_clock_port_invalid"]
+    assert records[0]["constrained_frequency_mhz"] == 200
+    assert records[1]["ports"] == ["q", "ghost"]
+    assert records[1]["severity"] == "warning"
+    root = project / "handoff/default"
+    described = _manifest(root)["constraints"]["sdc"]
+    assert (root / described["path"]).read_bytes() == timing.read_bytes()
+
+
+@pytest.mark.parametrize("declaration", [
+    "-period 5 -name aux -period 2 [get_ports other]",
+    "-period 5 -name aux -waveform {2 1} [get_ports other]",
+    "-period 5 -name aux -waveform {0 $T} [get_ports other]",
+    "-period 5 -name aux [get_ports {other third}]",
+    "-period 5 -name aux [get_pins child/clock]",
+    "-period 5 -name aux [get_ports other]; puts bad",
+    "-period 5 -name aux [get_ports -quiet {clk}]",
+])
+def test_timing_avoids_partial_predictions_for_unverified_clocks(tmp_path, declaration):
+    text = "create_clock -name main -period 5 [get_ports clk]\ncreate_clock " + declaration
+    timing = _sdc(tmp_path, f'primary_clocks = {json.dumps(text)}\n'
+                  'generated_clocks = ""\nclock_groups = ""\nio_constraints = ""\ntiming_exceptions = ""\n')
+    design = {"clock_port": "clk", "clock_port_source": "parameter", "frequency_mhz": 100}
+    assert [r["code"] for r in timing_notes(timing, design)] == ["ecc_clock_unverified"]
+
+
 def test_missing_constraints_are_refused_before_anything_is_written(project, tmp_path, capsys) -> None:
     exit_code, records = _call(
         capsys, "handoff", "--project", str(project), "--sdc", str(tmp_path / "gone.sdc")

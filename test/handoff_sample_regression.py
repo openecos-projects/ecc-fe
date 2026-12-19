@@ -230,6 +230,48 @@ def static_inputs(root, ecc):
         print(mode, "static macro include verified", manifest, flush=True)
 
 
+def dual_clock_inputs(root, ecc):
+    project = root / "dual_phase"
+    source = project.with_suffix(".sv")
+    source.write_text(
+        "module dual_phase(input logic phase_a, phase_b, d, output logic qa, qb);\n"
+        "  always_ff @(posedge phase_a) qa <= d;\n"
+        "  always_ff @(posedge phase_b) qb <= d;\n"
+        "endmodule\n"
+    )
+    cli("init", str(project), "--kind", "rtl", "--top", "dual_phase", "--rtl", str(source))
+    args = ("--project", str(project))
+    cli("run", *args)
+    manifest = project / "handoff/default/handoff.json"
+    for port, flags in (("phase_b", ("--bundle",)), ("absent_phase", ()), ("qb", ("--bundle",))):
+        timing = root / f"dual-{port}.toml"
+        clocks = ("create_clock -name A -period 10 [get_ports phase_a]\n"
+                  f"create_clock -name B -period 4 [get_ports {port}]")
+        timing.write_text(f"primary_clocks = {json.dumps(clocks)}\n"
+                          'generated_clocks = ""\nclock_groups = ""\nio_constraints = ""\ntiming_exceptions = ""\n')
+        records = cli("handoff", *args, "--clock", "phase_a", "--sdc", str(timing), *flags)
+        assert records[-1]["status"] == "complete" and records[-1]["clock_port"] == "phase_a", records
+        issues = [row for row in records if row.get("code", "").startswith("ecc_")]
+        if port != "phase_b":
+            assert [row["code"] for row in issues] == ["ecc_clock_port_invalid"], records
+            assert issues[0]["severity"] == "warning" and port in str(issues[0]), issues
+            continue
+        assert not issues, records
+        if ecc:
+            backend = root / "backend-dual"
+            subprocess.run([ecc, "init", backend.name, "--plain"], cwd=root, check=True)
+            subprocess.run([ecc, "rtl", "import", "--project", backend, "--from-fe", manifest, "--plain"],
+                           check=True)
+            design = tomllib.loads((backend / "ecc.toml").read_text())["design"]
+            assert design["clock_port"] == "phase_a"
+            assert (backend / design["sdc"]).read_bytes() == timing.read_bytes()
+
+    blocked = cli("handoff", *args, fail="clock_port_unknown")
+    assert blocked[0]["error"] == "handoff_not_ready" and "clock_port_unknown" in str(blocked[0]["blockers"])
+    assert not manifest.exists()
+    print("dual clock targets and clockless handoff checked", flush=True)
+
+
 def import_sample(ecc, root, manifest):
     data = json.loads(manifest.read_text())
     name = data["design"]["top"]
@@ -295,6 +337,7 @@ def main():
     print(root, flush=True)
     strict_inputs(root)
     static_inputs(root, args.ecc.resolve() if args.ecc else None)
+    dual_clock_inputs(root, args.ecc.resolve() if args.ecc else None)
     for item in SAMPLES:
         manifest = sample(root, *item)
         sample(root, *item, bad=True)

@@ -45,7 +45,7 @@ from fecompiler.cli.core.records import (
 )
 from fecompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 from fecompiler.cli.handlers.catalog import resource_hints
-from fecompiler.cli.handlers.handoff import clock_port_of
+from fecompiler.cli.handlers.handoff import FRONTEND_DEFINES, clock_port_of
 from fecompiler.cli.handlers.param import check_applicability, load_parameters
 from fecompiler.cli.project.config import (
     ProjectConfig,
@@ -643,7 +643,7 @@ def _generic_init_issues(command_input: InitInput) -> list[dict[str, object]]:
     if not sources:
         return [issue("no_rtl_sources", "No .v or .sv source file is listed.", field)]
     found = module_definitions(
-        sources, top, defined_macros=macro_names(defines)
+        sources, top, defined_macros=macro_names([*FRONTEND_DEFINES, *defines])
     ) or module_definitions(sources, top)
     if not found:
         return [

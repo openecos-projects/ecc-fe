@@ -2305,9 +2305,13 @@ ECC 导入时从 JSON 重建文件列表，无需再次传入这些参数。
   - `ecc_clock_mismatch` 表示模板中第一个主时钟与交接设计的端口或频率不同。
     例如前端设为 100 MHz，模板中周期为 5 ns，ECC 导入该模板后采用 200 MHz。
     请核对 `primary_clocks` 和 `ecc rtl import --plain` 输出的 `frequency_mhz`。
-  - `ecc_clock_unverified` 表示无法核对全部主时钟。交接只识别模板形式的
-    `create_clock -name CLK_clk -period 10 [get_ports clk]`，每行一个时钟。
-    使用其他形式时，请在 ECC 导入后核对实际生效的约束。
+  - `ecc_clock_port_invalid` 列出在顶层输入中找不到的时钟目标。前端按展开宏
+    （含 `SYNTHESIS`）读取端口，能识别输入时会核对每条主时钟声明的 `get_ports`，
+    包括第二条及之后的目标。该检查不证明端口实际驱动寄存器，也不验证跨域约束。
+  - `ecc_clock_unverified` 表示无法核对全部主时钟。支持每行一条
+    `create_clock -name CLK_clk -period 10 [get_ports clk]`，可调整选项顺序，
+    使用字面量 `-waveform {0 5}`、`get_ports -quiet` 及简单引号或花括号。
+    对 `get_pins`、变量或不完整声明，请在 ECC 导入后核对实际生效的约束。
 - 时钟：清单的 `design.clock_port` 按和 `init` 相同的规则确定。没有时钟的设计写成
   `clock_port: null`、`clock_port_source: "none"`，命令输出里同样有 `no_clock_port`
   提醒。独立展开成功后，若发现边沿触发或无法确认无时钟，交接会报

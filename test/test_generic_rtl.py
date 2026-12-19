@@ -192,6 +192,19 @@ def test_the_clock_is_named_at_init(tmp_path, rtl, capsys) -> None:
     assert config["design"]["clock_port"] == "clk"
 
 
+def test_clock_selection_uses_the_elaboration_branch(tmp_path, capsys):
+    source = tmp_path / "top.sv"
+    source.write_text(
+        "module top(input d,\n"
+        "`ifdef SYNTHESIS\ninput phase,\n`else\ninput sim_only,\n`endif\n"
+        "output q); assign q = d; endmodule\n"
+    )
+    options = ("--kind", "rtl", "--rtl", str(source), "--top", "top", "--clock")
+    assert _call(capsys, "init", str(tmp_path / "real"), *options, "phase")[0] == 0
+    code, records = _call(capsys, "init", str(tmp_path / "hidden"), *options, "sim_only")
+    assert code == 1 and records[1]["code"] == "clock_port_not_found"
+
+
 def test_a_design_without_a_clock_is_created_with_a_warning(tmp_path, capsys) -> None:
     exit_code, records = _init_rtl(
         capsys, tmp_path / "dec", "input [2:0] a, input en, output [7:0] y"

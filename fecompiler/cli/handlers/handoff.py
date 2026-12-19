@@ -345,7 +345,7 @@ def _handoff(command_input: HandoffInput, context: CommandContext) -> CommandRes
         if check["status"] == "fail":
             blockers.append({"step": "handoff", "reason": "standalone elaboration failed"})
         sdc = handed_constraints["sdc"]
-        timing_issues = timing_notes(destination / sdc["path"], design) if sdc else []
+        timing_issues = timing_notes(destination / sdc["path"], design, inputs=clock.inputs) if sdc else []
         if snapshot and not blockers:
             # The workspace lock cannot prevent an editor changing external RTL
             # or a file in the bundle during copying or standalone elaboration.
@@ -900,7 +900,7 @@ def clock_port_of(
     """
     files = list(sources)
     _, ports = module_port_contract_from_files(
-        files, top, defined_macros=macro_names(list(defines))
+        files, top, defined_macros=macro_names([*FRONTEND_DEFINES, *defines])
     )
     if not ports:
         _, ports = module_port_contract_from_files(files, top)

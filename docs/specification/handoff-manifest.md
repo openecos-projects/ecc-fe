@@ -266,7 +266,13 @@ exist. The CLI reports advisory `handoff_issue` records before the final
   [template](../../test/riscv/ysyx-timing.toml), including raw SDC scripts.
 - `ecc_clock_unverified` means that the frontend could not read all the
   primary clocks as literal `create_clock -name NAME -period NS [get_ports PORT]`
-  declarations, one per line. No Tcl is evaluated.
+  declarations, one per line. Options can appear in any order and may include
+  a literal two-edge waveform. Simple quoted or braced words and
+  `get_ports -quiet` are supported. No Tcl is evaluated.
+- `ecc_clock_port_invalid` lists literal targets absent from the known
+  top-level inputs, including targets after the first declaration. The input
+  scan uses the frontend defines (including `SYNTHESIS`). This checks port
+  membership only. It cannot establish clock usage or constraint coverage.
 - `ecc_clock_mismatch` compares the first such declaration with
   `design.clock_port` and `design.frequency_mhz`. On successful timing import
   ECC uses the declared clock. Check the effective frequency in the import
