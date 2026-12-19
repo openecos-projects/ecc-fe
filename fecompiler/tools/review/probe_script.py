@@ -129,7 +129,6 @@ def _build_read_slang_script(
 ) -> list[str]:
     read_args: list[str] = [
         "read_slang",
-        "--compat-mode",
         "--allow-use-before-declare",
         "--ignore-timing",
         "--ignore-assertions",
