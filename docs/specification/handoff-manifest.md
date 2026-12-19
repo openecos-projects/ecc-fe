@@ -47,7 +47,10 @@ For a literal include, Slang looks beside the including file first, while
 Verilator searches the ordered include directories. If the local file and
 the first directory match resolve to different files, handoff fails with
 `handoff_inputs_unavailable` and names both paths. This conservative check
-also covers nested includes, conditional branches and library sources.
+also covers inline directives, nested includes, conditional branches and library sources.
+The importer copies resolved files under a new root. Handoff rejects literal
+matches that depend on absolute names, symlink aliases or paths that leave
+that root. Relative paths between exported directories remain valid.
 For ECC import, list the required library files explicitly in the original
 filelist and rerun the flow. The pinned ECC importer rejects `-y` directories.
 

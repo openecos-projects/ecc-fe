@@ -921,6 +921,42 @@ def test_inline_include_rejects_ambiguous_lookup(tmp_path):
         _include_closure([source], [tmp_path / "inc"])
 
 
+@pytest.mark.parametrize("route", ["absolute", "alias", "dir_alias", "outside"])
+def test_nonportable_includes_are_rejected_even_without_standalone_check(project, rtl, capsys, route):
+    args = ("handoff", "--project", str(project), "--no-check")
+    assert _call(capsys, *args)[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    target = rtl / "inc/defs.svh"
+    if route == "absolute":
+        name = str(target)
+    elif route == "alias":
+        (rtl / "alias.svh").symlink_to(target)
+        name = "alias.svh"
+    elif route == "dir_alias":
+        (rtl / "alias").symlink_to(target.parent, target_is_directory=True)
+        name = "alias/defs.svh"
+    else:
+        # The importer places the contents of rtl/ at a new root.
+        (rtl / "design.f").write_text("top.sv\n")
+        name = "../rtl/inc/defs.svh"
+    source = rtl / "top.sv"
+    source.write_text(f'`include "{name}"\n' + source.read_text())
+    for options in ((), ("--bundle", "--allow-incomplete")):
+        code, records = _call(capsys, *args, *options)
+        assert code == 1 and records[0]["error"] == "handoff_inputs_unavailable"
+        assert name in records[0]["message"] and str(source) in records[0]["message"]
+        assert not manifest.exists()
+
+
+def test_portable_sibling_include_and_linked_search_directory(tmp_path):
+    header = _write(tmp_path / "inc/defs.svh", "`define W 4\n")
+    (tmp_path / "linked").symlink_to(header.parent, target_is_directory=True)
+    _write(tmp_path / "src/top.sv", '`include "../inc/defs.svh"\n`include "defs.svh"\n')
+    filelist = _write(tmp_path / "design.f", "+incdir+linked\nsrc/top.sv\n")
+    inputs = _design_inputs({"frontend_design_kind": "generic_rtl", "input_filelist": str(filelist)})
+    assert inputs["headers"] == [header] and inputs["incdirs"][0] == header.parent
+
+
 @pytest.mark.parametrize("options", [(), ("--bundle",)])
 def test_conflicting_local_and_search_headers_retire_manifest(project, rtl, capsys, options):
     args = ("handoff", "--project", str(project), *options)

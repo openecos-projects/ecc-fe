@@ -45,7 +45,7 @@ from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing
 from fecompiler.data.workspace import flow_step_problem, read_workspace_object
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.filelist import Filelist, include_dirs, library_files, parse_filelist
-from fecompiler.tools.common.sv_includes import include_names, include_targets
+from fecompiler.tools.common.sv_includes import include_matches, include_names
 from fecompiler.tools.common.sv_module import macro_names, module_port_contract_from_files
 from fecompiler.tools.common.tool_config import (
     config_text,
@@ -691,15 +691,18 @@ def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("the filelist lists no .v or .sv source file")
 
     incdirs = include_dirs(parsed)
-    headers, unresolved = _include_closure([*parsed.sources, *parsed.headers], incdirs)
+    lookups: list[tuple[Path, str, Path]] = []
+    headers, unresolved = _include_closure([*parsed.sources, *parsed.headers], incdirs, lookups=lookups)
     # Library modules stay searchable by name, but their includes must travel
     # with the design even when the headers live outside the library directory.
     for directory in parsed.libdirs:
         if directory.is_dir():
-            included, missing = _include_closure(library_files(directory, parsed.libexts), incdirs)
+            included, missing = _include_closure(library_files(directory, parsed.libexts), incdirs, lookups=lookups)
             headers.extend(included)
             unresolved.extend(missing)
     headers = list(dict.fromkeys([*parsed.headers, *headers]))
+    if lookups:
+        _check_include_layout(parsed, headers, incdirs, lookups)
     excluded: dict[str, Any] = {}
     if is_cpu and soc_filelist:
         soc = parse_filelist(soc_filelist)
@@ -724,8 +727,29 @@ def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _check_include_layout(
+    parsed: Filelist, headers: list[Path], incdirs: list[Path], lookups: list[tuple[Path, str, Path]],
+) -> None:
+    # ECC copies resolved files below a common root. Only include
+    # directories containing an input participate in choosing that root.
+    files = [*parsed.sources, *headers]
+    holding = [d for d in incdirs if any(d in file.parents for file in files)]
+    base = Path(os.path.commonpath([*(f.parent for f in files), *holding, *parsed.libdirs]))
+    for source, name, match in lookups:
+        target = match.resolve()
+        if (
+            Path(name).is_absolute() or not match.is_relative_to(base)
+            or Path(os.path.normpath(match.relative_to(base))) != target.relative_to(base)
+        ):
+            raise ValueError(
+                f"include {name!r} in {source} cannot be relocated with {target}. "
+                "Use a relative path to the actual header or add its directory to +incdir and rerun."
+            )
+
+
 def _include_closure(
     files: list[Path], incdirs: list[Path], *, scope_only: bool = False,
+    lookups: list[tuple[Path, str, Path]] | None = None,
 ) -> tuple[list[Path], list[dict[str, str]]]:
     """Follow `include directives to every header the design reads."""
     found: dict[Path, None] = {}
@@ -744,7 +768,10 @@ def _include_closure(
         for name in include_names(text):
             if name is None:
                 continue
-            targets = include_targets(name, current.parent, incdirs)
+            matches = include_matches(name, current.parent, incdirs)
+            targets = tuple(dict.fromkeys(path.resolve() for path in matches))
+            if lookups is not None:
+                lookups.extend((current, name, path) for path in matches)
             if not targets:
                 unresolved.append({"include": name, "from": str(current)})
             # For CPU/SoC overlap checks, include both possible dependencies

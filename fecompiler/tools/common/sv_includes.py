@@ -96,15 +96,22 @@ def include_references(
 def include_targets(
     name: str, beside: Path, directories: list[Path], *, local_first_only: bool = False,
 ) -> tuple[Path, ...]:
+    paths = include_matches(name, beside, directories, local_first_only=local_first_only)
+    return tuple(dict.fromkeys(path.resolve() for path in paths))
+
+
+def include_matches(
+    name: str, beside: Path, directories: list[Path], *, local_first_only: bool = False,
+) -> tuple[Path, ...]:
+    """Return the paths as looked up, before resolving any symlink aliases."""
     local = beside / name
-    targets = (local.resolve(),) if local.is_file() else ()
+    targets = (local,) if local.is_file() else ()
     if targets and local_first_only:
         return targets
     for directory in directories:
         path = directory / name
         if path.is_file():
-            resolved = path.resolve()
-            return targets if resolved in targets else (*targets, resolved)
+            return targets if path in targets else (*targets, path)
     return targets
 
 
@@ -138,4 +145,6 @@ def header_candidates(root: Path, walk_errors: list[OSError]) -> Iterator[Path]:
                 yield path
 
 
-__all__ = ["header_candidates", "include_names", "include_references", "include_targets", "included_files"]
+__all__ = [
+    "header_candidates", "include_matches", "include_names", "include_references", "include_targets", "included_files",
+]
