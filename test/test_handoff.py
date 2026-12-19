@@ -957,6 +957,60 @@ def test_portable_sibling_include_and_linked_search_directory(tmp_path):
     assert inputs["headers"] == [header] and inputs["incdirs"][0] == header.parent
 
 
+@pytest.mark.parametrize("mode", [
+    "normal", "conflict", "untracked", "absolute", "missing_report", "failed", "no_slang",
+])
+def test_macro_includes_require_tracked_portable_dependencies(tmp_path, monkeypatch, mode):
+    source = _write(tmp_path / "src/top.sv", 'module top; `include `BODY\nendmodule\n')
+    name = "body.data" if mode == "untracked" else "body.svh"
+    header = _write(tmp_path / "inc" / name, "// body\n")
+    _write(tmp_path / "inc/unused.svh", "// unrelated\n")
+    local = _write(source.parent / name, "// conflicting\n") if mode == "conflict" else None
+    inputs = _write(tmp_path / "design.f", f'+incdir+inc\n-D \'BODY="{name}"\'\nsrc/top.sv\n')
+    slang = None if mode == "no_slang" else "/tools/slang"
+    monkeypatch.setattr(handoff_handler, "tool_executable", lambda tool: slang)
+
+    def probe(command, **kwargs):
+        assert command[0] == "/tools/slang" and "--parse-only" in command
+        assert "SYNTHESIS" in command and f'BODY="{name}"' in command
+        report = Path(command[command.index("--include-deps") + 1])
+        design = Path(command[-1]).parent.parent
+        target = design / "inc" / name
+        if mode == "absolute":
+            target = header
+        if local and "--incdir-first" not in command:
+            target = local
+        if mode != "missing_report":
+            report.write_text(str(target) + "\n")
+        return handoff_handler.subprocess.CompletedProcess(command, int(mode == "failed"), "", "failed")
+
+    monkeypatch.setattr(handoff_handler.subprocess, "run", probe)
+    settings = {"frontend_design_kind": "generic_rtl", "input_filelist": str(inputs)}
+    if mode == "normal":
+        assert _design_inputs(settings)["headers"] == [header]
+    else:
+        with pytest.raises(ValueError, match="include.*top.sv"):
+            _design_inputs(settings)
+
+
+def test_cpu_excludes_headers_selected_only_by_a_soc_macro(tmp_path, monkeypatch):
+    cpu = _write(tmp_path / "cpu.f", "core.sv\nshared.svh\n")
+    _write(tmp_path / "core.sv", "module core; endmodule\n")
+    soc = _write(tmp_path / "soc.f", "shell.sv\n")
+    _write(tmp_path / "shell.sv", '`define MODEL "shared.svh"\n`include `MODEL\nmodule shell; endmodule\n')
+    header = _write(tmp_path / "shared.svh", "`define MODEL_ONLY 1\n")
+    monkeypatch.setattr(handoff_handler, "tool_executable", lambda tool: "/tools/slang")
+
+    def probe(command, **kwargs):
+        Path(command[command.index("--include-deps") + 1]).write_text(f"{header}\n")
+        return handoff_handler.subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(handoff_handler.subprocess, "run", probe)
+    with pytest.raises(ValueError, match="SoC.*shared.svh"):
+        _design_inputs({"frontend_design_kind": "cpu_core", "cpu_filelist": str(cpu),
+                        "soc_filelist": str(soc), "required_cpu_top_module": "core"})
+
+
 @pytest.mark.parametrize("options", [(), ("--bundle",)])
 def test_conflicting_local_and_search_headers_retire_manifest(project, rtl, capsys, options):
     args = ("handoff", "--project", str(project), *options)
