@@ -192,6 +192,19 @@ def test_the_clock_is_named_at_init(tmp_path, rtl, capsys) -> None:
     assert config["design"]["clock_port"] == "clk"
 
 
+def test_clock_selection_uses_the_elaboration_branch(tmp_path, capsys):
+    source = tmp_path / "top.sv"
+    source.write_text(
+        "module top(input d,\n"
+        "`ifdef SYNTHESIS\ninput phase,\n`else\ninput sim_only,\n`endif\n"
+        "output q); assign q = d; endmodule\n"
+    )
+    options = ("--kind", "rtl", "--rtl", str(source), "--top", "top", "--clock")
+    assert _call(capsys, "init", str(tmp_path / "real"), *options, "phase")[0] == 0
+    code, records = _call(capsys, "init", str(tmp_path / "hidden"), *options, "sim_only")
+    assert code == 1 and records[1]["code"] == "clock_port_not_found"
+
+
 def test_a_design_without_a_clock_is_created_with_a_warning(tmp_path, capsys) -> None:
     exit_code, records = _init_rtl(
         capsys, tmp_path / "dec", "input [2:0] a, input en, output [7:0] y"
@@ -350,6 +363,66 @@ def test_ambiguous_internal_edges_only_block_generated_stimulus(source):
     assert _interface(tree, "top", None)["clock"] == "clk"
     with pytest.raises(DiscoveryError, match="Supply a testbench"):
         _interface(tree, "top", "clk", simulation=True)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("guard", ["direct", "negative", "comparison"])
+def test_reset_role_follows_child_connections_and_wrapped_events(nested, guard):
+    from fecompiler.tools.slang.discovery import DiscoveryError, _interface
+
+    def port(name):
+        return {**_port(name), "internalSymbol": name}
+
+    def value(name):
+        return {"kind": "NamedValue", "symbol": name}
+
+    test = value("clear")
+    if guard == "negative":
+        test = {"kind": "UnaryOp", "op": "LogicalNot", "operand": test}
+    elif guard == "comparison":
+        test = {"kind": "BinaryOp", "op": "Equality", "left": test, "right": {"constant": "1'b0"}}
+    events = [
+        {"edge": "PosEdge" if guard == "direct" else "NegEdge", "expr": value("clear")},
+        {"edge": "PosEdge", "expr": value("sample")},
+    ]
+    branch = {"kind": "Conditional", "conditions": [{"expr": test}]}
+    body = {"kind": "Timed", "timing": {"events": events}, "stmt": {"kind": "Block", "body": branch}}
+    if nested:
+        body = {"kind": "Block", "body": {"kind": "List", "list": [{"kind": "Empty"}, body]}}
+    child = _slang_root("child", port("sample"), port("clear"), {"kind": "ProceduralBlock", "body": body})
+    child["body"]["addr"] = 123
+    child["connections"] = [
+        {"port": {"name": "sample"}, "expr": value("phase")},
+        {"port": {"name": "clear"}, "expr": {"kind": "UnaryOp", "op": "BitwiseNot", "operand": value("wipe")}},
+    ]
+    root = _slang_root("top", port("phase"), port("wipe"), port("d"), child)
+    tree = {"design": {"members": [root]}}
+    with pytest.raises(DiscoveryError, match="clockless"):
+        _interface(tree, "top", None, verify_clock=True)
+    for wrong in ("wipe", "d"):
+        with pytest.raises(DiscoveryError, match="does not match"):
+            _interface(tree, "top", wrong, verify_clock=True)
+    found = _interface(tree, "top", "phase", verify_clock=True, simulation=True)
+    assert found["reset_candidates"] == ["wipe"]
+    assert found["edges"]["wipe"] == ["negedge" if guard == "direct" else "posedge"]
+    # A second use as an independent clock must not disappear with the reset.
+    root["body"]["members"].append({"kind": "ProceduralBlock", "body": {
+        "timing": {"edge": "PosEdge", "expr": value("wipe")},
+    }})
+    assert _interface(tree, "top", "wipe", verify_clock=True)["clock"] == "wipe"
+
+
+def test_single_event_clock_takes_precedence_over_reset_name():
+    from fecompiler.tools.slang.discovery import _interface
+
+    ports = [{**_port(name), "internalSymbol": name} for name in ("clk", "reset_clk")]
+    blocks = [{"kind": "ProceduralBlock", "body": {"timing": {
+        "edge": "PosEdge", "expr": {"kind": "NamedValue", "symbol": p["name"]},
+    }}} for p in ports]
+    tree = {"design": {"members": [_slang_root("top", *ports, *blocks)]}}
+    result = _interface(tree, "top", "reset_clk", verify_clock=True)
+    assert result["clock_candidates"] == ["clk", "reset_clk"]
+    assert result["reset_candidates"] == []
 
 
 def test_auto_empty_module_has_no_members_in_slang_json(tmp_path, capsys, monkeypatch):

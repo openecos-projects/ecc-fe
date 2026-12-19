@@ -189,7 +189,8 @@ ecc-fe run --project demo
 
 - `init --auto` 输出 `rtl_interface` 记录。加 `--json` 可读取顶层、端口方向、位宽和默认值参数。标量、常用整数和紧凑数组（packed array）按展开后的范围计算位宽，无法确定时为 `null`。记录反映本次初始化时的设计，后续参数覆盖或源码修改可能改变接口。
 - 只自动选择唯一顶层。多个入口会列出候选并提示 `--top`。从一位输入的常用时钟名及边沿信号筛选主时钟，排除复位候选。工具从子模块和已展开的生成块反查边沿信号，支持一位端口直连、`wire c = clk`、`assign` 连线和一位取反。多个候选或只有非常规边沿信号时，用 `--clock` 指定一位输入。遇到时钟总线或时钟位宽未知时，先用封装模块引出单独的一位时钟。选定主时钟不代表其他时钟域已经验证。
-- `clock_source` 区分显式指定、推断和未检出。顶层和选中的时钟写入工程。未检出时显示 `no_clock_port`，请检查内部连线、时钟门控和内部产生的时钟。`reset_candidates` 仅按名称提示，不推断有效电平或复位时序。
+- `clock_source` 区分显式指定、推断和未检出。顶层和选中的时钟写入工程。未检出时显示 `no_clock_port`，请检查内部连线、时钟门控和内部产生的时钟。
+- `reset_candidates` 结合名称和边沿用途提示复位。对常见的双边沿事件列表，如 `@(posedge clk or negedge rst_n)`，会追踪首个 `if (!rst_n)` 测试的复位信号，经过子模块端口改名或反相仍能识别。若信号还单独触发其他寄存器，则保留其时钟用途。自动激励仍需明确复位端口和有效电平。
 - 自动识别失败时检查依赖、Slang 诊断和 `ECOS_FE_TIMEOUT_ELAB`。为限制内存占用，Slang 展开后的语法树 JSON 超过 128 MiB 时停止自动识别。可按下文显式指定顶层建工程，后续 elab 仍会检查设计。
 - 可同时传入自带的 `--testbench` 和 `--testbench-top`。仅有 RTL 且未启用自动激励时，`run` 成功表示静态流程通过，尚未仿真或与参考模型比对。
 
@@ -211,8 +212,8 @@ cd counter && ecc-fe run
   `in_clk`，不分大小写）就用它。没有这样的输入时：
   - 如果有输入名里带 `clk` 或 `clock`（如 `wb_clk_i`、`HCLK`），它可能是时钟，时钟
     记为未知，给出 `clock_port_unknown` 提醒，请用 `--clock` 指明；
-  - 否则当作没有时钟的设计（组合电路），照常建工程，但会给出 `no_clock_port`
-    提醒并列出所有输入，交接时清单里写明没有时钟。
+  - 否则先按无时钟设计建工程，给出 `no_clock_port` 提醒并列出所有输入。
+    默认交接会在独立展开时复核无时钟声明。
 
   给的端口不是 top 的输入（`clock_port_not_found`），或者有多个输入名字像时钟又没
   指明（`clock_port_ambiguous`），`init` 都会失败。
@@ -2297,6 +2298,9 @@ ECC 导入时从 JSON 重建文件列表，无需再次传入这些参数。
   也可以事先用 `ecc-fe param set design.sdc <文件>` 记在工程里（对之后新建的 run
   生效）。交接在清单的 `constraints.sdc` 里记下路径和哈希，
   `--bundle` 时复制到 `constraints/` 下。文件不存在时报 `handoff_sdc_not_found`。
+  重复交接时只清理同一工作区上一次打包且内容未变的约束副本，保留本次输入和其他文件。
+  如有重名，副本会加编号，请使用清单中的实际路径。若输入在打包时会被重建的
+  `rtl/` 下，请用 `--output` 指定其他目录。
   交接命令会按 [ECC 时序模板](../test/riscv/ysyx-timing.toml) 检查文件内容，不执行 Tcl。
   以下 `handoff_issue` 警告不改写文件，也不改变交接状态。使用 `--json` 时，最后一条记录是交接结果。
   - `ecc_timing_format` 表示文件不符合 ECC 要求的五个顶层 TOML 字符串字段。
@@ -2304,12 +2308,19 @@ ECC 导入时从 JSON 重建文件列表，无需再次传入这些参数。
   - `ecc_clock_mismatch` 表示模板中第一个主时钟与交接设计的端口或频率不同。
     例如前端设为 100 MHz，模板中周期为 5 ns，ECC 导入该模板后采用 200 MHz。
     请核对 `primary_clocks` 和 `ecc rtl import --plain` 输出的 `frequency_mhz`。
-  - `ecc_clock_unverified` 表示无法核对全部主时钟。交接只识别模板形式的
-    `create_clock -name CLK_clk -period 10 [get_ports clk]`，每行一个时钟。
-    使用其他形式时，请在 ECC 导入后核对实际生效的约束。
+  - `ecc_clock_port_invalid` 列出在顶层输入中找不到的时钟目标。前端按展开宏
+    （含 `SYNTHESIS`）读取端口，能识别输入时会核对每条主时钟声明的 `get_ports`，
+    包括第二条及之后的目标。该检查不证明端口实际驱动寄存器，也不验证跨域约束。
+  - `ecc_clock_unverified` 表示无法核对全部主时钟。支持每行一条
+    `create_clock -name CLK_clk -period 10 [get_ports clk]`，可调整选项顺序，
+    使用字面量 `-waveform {0 5}`、`get_ports -quiet` 及简单引号或花括号。
+    对 `get_pins`、变量或不完整声明，请在 ECC 导入后核对实际生效的约束。
 - 时钟：清单的 `design.clock_port` 按和 `init` 相同的规则确定。没有时钟的设计写成
   `clock_port: null`、`clock_port_source: "none"`，命令输出里同样有 `no_clock_port`
-  提醒。要改用别的端口，或者 init 时没有指明，用 `ecc-fe handoff --clock <端口>`，
+  提醒。独立展开成功后，若发现边沿触发或无法确认无时钟，交接会报
+  `handoff_not_ready`。例如 `phase_a` 和 `phase_b` 分别驱动寄存器时，用
+  `ecc-fe handoff --clock phase_a` 指定主时钟。跳过独立展开时没有这项复核。
+  要改用别的端口，或者 init 时没有指明，用 `ecc-fe handoff --clock <端口>`，
   不需要重跑流程。端口不是 top 的输入时报 `handoff_clock_port_not_found`，有多个
   像时钟的输入又没指明时报 `handoff_clock_port_ambiguous`。
 

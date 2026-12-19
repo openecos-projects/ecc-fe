@@ -841,6 +841,38 @@ def test_a_design_without_a_clock_is_handed_off_as_such(tmp_path, capsys) -> Non
     assert (design["clock_port"], design["clock_port_source"]) == (None, "none")
 
 
+def test_default_elaboration_prevents_exporting_an_edge_as_clockless(tmp_path, capsys, monkeypatch):
+    project = _rtl_project(
+        tmp_path, capsys,
+        "module ff(input phase, d, output reg q);\n"
+        "  always @(posedge phase) q <= d;\nendmodule\n",
+        "ff",
+    )
+
+    def elaborate(rtl, design, destination, *, ast=None):
+        if ast is not None:
+            members = [
+                {"kind": "Port", "direction": "In", "type": {"kind": "ScalarType"},
+                 "name": "phase", "internalSymbol": "1 phase"},
+                {"kind": "ProceduralBlock", "body": {"timing": {
+                    "edge": "PosEdge", "expr": {"kind": "NamedValue", "symbol": "1 phase"},
+                }}},
+            ]
+            top = {"kind": "Instance", "name": "ff", "body": {"members": members}}
+            ast.write_text(json.dumps({"design": {"members": [top]}}))
+        return {"status": "pass"}
+
+    monkeypatch.setattr(handoff_handler, "_standalone_check", elaborate)
+    args = ("handoff", "--project", str(project))
+    assert _call(capsys, *args, "--clock", "phase")[0] == 0
+    code, records = _call(capsys, *args)
+    assert code == 1 and records[0]["error"] == "handoff_not_ready"
+    assert "clock_port_unknown" in records[0]["reason"]
+    assert not (project / "handoff/default/handoff.json").exists()
+    assert _call(capsys, *args, "--allow-incomplete")[1][-1]["status"] == "incomplete"
+    assert _call(capsys, *args, "--no-check")[1][-1]["standalone_check"] == "skipped"
+
+
 def test_the_clock_can_be_named_at_handoff(project, capsys) -> None:
     exit_code, records = _call(capsys, "handoff", "--project", str(project), "--clock", "rst_n")
 
@@ -1093,6 +1125,46 @@ def test_a_bundle_takes_the_constraints_along(project, tmp_path, capsys) -> None
     assert not (out / "constraints").exists()
 
 
+@pytest.mark.parametrize("bundle", [False, True])
+def test_handoff_protects_constraints_in_the_output_directory(project, tmp_path, capsys, bundle):
+    out = tmp_path / "out"
+    source = _write(out / "constraints/user.sdc", "original input")
+    other = _write(out / "constraints/other.txt", "keep")
+    args = ("handoff", "--project", str(project), "--output", str(out))
+    flags = ("--bundle",) if bundle else ()
+    assert _call(capsys, *args, "--sdc", str(source), *flags)[0] == 0
+    exported = out / _manifest(out)["constraints"]["sdc"]["path"]
+    assert exported.read_bytes() == source.read_bytes()
+    assert _call(capsys, *args, "--sdc", str(exported), *flags)[0] == 0
+    assert exported.read_text() == "original input"
+    assert _call(capsys, *args)[0] == 0
+    assert source.read_text() == "original input" and other.read_text() == "keep"
+
+
+def test_handoff_preserves_edited_copy_and_unrelated_files(project, tmp_path, capsys):
+    out = tmp_path / "out"
+    args = ("handoff", "--project", str(project), "--output", str(out), "--bundle")
+    source = _sdc(tmp_path)
+    assert _call(capsys, *args, "--sdc", str(source))[0] == 0
+    copy = out / _manifest(out)["constraints"]["sdc"]["path"]
+    copy.write_text("local edits")
+    keep = _write(copy.parent / "notes.txt", "keep")
+    assert _call(capsys, *args, "--sdc", str(source))[0] == 0
+    second = out / _manifest(out)["constraints"]["sdc"]["path"]
+    assert second.read_bytes() == source.read_bytes()
+    assert _call(capsys, *args)[0] == 0
+    assert not second.exists() and copy.read_text() == "local edits" and keep.exists()
+
+
+def test_handoff_rejects_constraints_under_rebuilt_rtl(project, tmp_path, capsys):
+    out = tmp_path / "out"
+    source = _write(out / "rtl/top.sdc", "keep")
+    code, records = _call(capsys, "handoff", "--project", str(project), "--output", str(out),
+                          "--sdc", str(source), "--bundle")
+    assert code == 1 and records[0]["error"] == "handoff_inputs_unavailable"
+    assert source.read_text() == "keep" and not (out / "handoff.json").exists()
+
+
 def test_the_runs_own_setting_is_used_and_resolved_from_the_project(project, tmp_path, capsys) -> None:
     sdc = _write(project / "constraints.sdc", "create_clock -period 5 [get_ports clk]\n")
     parameters_path = project / "runs" / "default" / "home" / "parameters.json"
@@ -1156,6 +1228,44 @@ def test_ecc_primary_clock_requires_consistent_literal_declarations(tmp_path):
     assert notes(second)[0]["code"] == "ecc_clock_mismatch"
     for invalid in (template + "unknown = 1\n", template.replace('io_constraints = ""', 'io_constraints = 1')):
         assert timing_notes(_sdc(tmp_path, invalid), design)[0]["code"] == "ecc_timing_format"
+
+
+@pytest.mark.parametrize("bundle", [True, False])
+def test_timing_checks_each_port_and_preserves_first_clock_override(project, tmp_path, capsys, bundle):
+    clocks = (
+        'create_clock -period +5 -waveform {0 2.5} -name "main" [get_ports -quiet {clk}]\n'
+        'create_clock -name aux -period 8 [get_ports q]\n'
+        'create_clock -name slow -period 20 [get_ports ghost]'
+    )
+    timing = _sdc(tmp_path, f'primary_clocks = {json.dumps(clocks)}\n'
+                  'generated_clocks = ""\nclock_groups = ""\nio_constraints = ""\ntiming_exceptions = ""\n')
+    code, records = _call(capsys, "handoff", "--project", str(project), "--sdc", str(timing),
+                          *(["--bundle"] if bundle else []))
+    assert code == 0 and records[-1]["status"] == "complete"
+    assert [r["code"] for r in records[:-1]] == ["ecc_clock_mismatch", "ecc_clock_port_invalid"]
+    assert records[0]["constrained_frequency_mhz"] == 200
+    assert records[1]["ports"] == ["q", "ghost"]
+    assert records[1]["severity"] == "warning"
+    root = project / "handoff/default"
+    described = _manifest(root)["constraints"]["sdc"]
+    assert (root / described["path"]).read_bytes() == timing.read_bytes()
+
+
+@pytest.mark.parametrize("declaration", [
+    "-period 5 -name aux -period 2 [get_ports other]",
+    "-period 5 -name aux -waveform {2 1} [get_ports other]",
+    "-period 5 -name aux -waveform {0 $T} [get_ports other]",
+    "-period 5 -name aux [get_ports {other third}]",
+    "-period 5 -name aux [get_pins child/clock]",
+    "-period 5 -name aux [get_ports other]; puts bad",
+    "-period 5 -name aux [get_ports -quiet {clk}]",
+])
+def test_timing_avoids_partial_predictions_for_unverified_clocks(tmp_path, declaration):
+    text = "create_clock -name main -period 5 [get_ports clk]\ncreate_clock " + declaration
+    timing = _sdc(tmp_path, f'primary_clocks = {json.dumps(text)}\n'
+                  'generated_clocks = ""\nclock_groups = ""\nio_constraints = ""\ntiming_exceptions = ""\n')
+    design = {"clock_port": "clk", "clock_port_source": "parameter", "frequency_mhz": 100}
+    assert [r["code"] for r in timing_notes(timing, design)] == ["ecc_clock_unverified"]
 
 
 def test_missing_constraints_are_refused_before_anything_is_written(project, tmp_path, capsys) -> None:
