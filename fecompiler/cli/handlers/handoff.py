@@ -38,6 +38,7 @@ from fecompiler.cli.core.types import CommandContext, CommandResult
 from fecompiler.cli.core.version_info import ecc_fe_version
 from fecompiler.cli.handlers.approvals import check_approvals
 from fecompiler.cli.handlers.coverage_history import _passing_cases, check_verification, coverage_history
+from fecompiler.cli.handlers.handoff_includes import dynamic_headers, export_root
 from fecompiler.cli.handlers.handoff_timing import timing_notes
 from fecompiler.cli.project.config import load_project_config, run_setting_differences
 from fecompiler.cli.project.layout import enclosing_project
@@ -45,12 +46,8 @@ from fecompiler.cli.workspace_access import flow_evidence_problem, load_existing
 from fecompiler.data.workspace import flow_step_problem, read_workspace_object
 from fecompiler.resources import tool_executable
 from fecompiler.tools.common.filelist import Filelist, include_dirs, library_files, parse_filelist
-from fecompiler.tools.common.sv_includes import include_targets
-from fecompiler.tools.common.sv_module import (
-    macro_names,
-    module_port_contract_from_files,
-    strip_sv_comments,
-)
+from fecompiler.tools.common.sv_includes import include_matches, include_names
+from fecompiler.tools.common.sv_module import macro_names, module_port_contract_from_files
 from fecompiler.tools.common.tool_config import (
     config_text,
     design_parameter_overrides,
@@ -73,7 +70,6 @@ FRONTEND_DEFINES = ("SYNTHESIS",)
 # Time scale the frontend gives modules that do not declare one.
 FRONTEND_TIMESCALE = "1ns/1ps"
 
-_INCLUDE = re.compile(r'^\s*`include\s+"([^"]+)"', re.MULTILINE)
 _CLOCK_PORT = re.compile(r"^(?:clk|clock)(?:_i|_in)?$|^(?:i_|in_)?(?:clk|clock)$", re.IGNORECASE)
 # An input with such a name may be a clock even when it is not taken as one.
 _CLOCK_LIKE = re.compile(r"clk|clock", re.IGNORECASE)
@@ -625,20 +621,17 @@ def _tools(steps: list[dict[str, Any]], parameters: dict[str, Any], flow: dict) 
 # ── what is handed off ────────────────────────────────────────────────────────
 
 
-def _scope_files(parsed: Filelist, headers: list[Path], incdirs: list[Path]) -> set[Path]:
+def _scope_files(parsed: Filelist, headers: list[Path]) -> set[Path]:
     files = set(parsed.files).union(headers)
     for directory in parsed.libdirs:
         if directory.is_dir():
-            library = library_files(directory, parsed.libexts)
-            included, _ = _include_closure(library, incdirs, scope_only=True)
-            files.update(path.resolve() for path in library)
-            files.update(included)
+            files.update(path.resolve() for path in library_files(directory, parsed.libexts))
     return files
 
 
 def _check_cpu_scope(
     parameters: dict[str, Any], cpu: Filelist, soc: Filelist,
-    headers: list[Path], incdirs: list[Path],
+    headers: list[Path],
 ) -> None:
     """Do not let the simulation harness become a CPU input, even via -y or includes."""
     harness_top = str(parameters.get("soc_wrapper_top") or "").strip() or "ecos_sim_top"
@@ -651,9 +644,9 @@ def _check_cpu_scope(
     # Filelist entries and include targets are already resolved. A library
     # search, however, can also pick up a symlink to an environment file.
     soc_dirs = include_dirs(soc)
-    soc_headers, _ = _include_closure(list(soc.files), soc_dirs, scope_only=True)
-    harness = _scope_files(soc, soc_headers, soc_dirs)
-    overlap = sorted(_scope_files(cpu, headers, incdirs) & harness)
+    soc_headers, _ = _collect_headers(soc, soc_dirs, scope_only=True)
+    harness = _scope_files(soc, soc_headers)
+    overlap = sorted(_scope_files(cpu, headers) & harness)
     if overlap:
         raise ValueError("CPU inputs also used by the SoC simulation harness: "
                          + ", ".join(map(str, overlap)))
@@ -696,19 +689,11 @@ def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("the filelist lists no .v or .sv source file")
 
     incdirs = include_dirs(parsed)
-    headers, unresolved = _include_closure([*parsed.sources, *parsed.headers], incdirs)
-    # Library modules stay searchable by name, but their includes must travel
-    # with the design even when the headers live outside the library directory.
-    for directory in parsed.libdirs:
-        if directory.is_dir():
-            included, missing = _include_closure(library_files(directory, parsed.libexts), incdirs)
-            headers.extend(included)
-            unresolved.extend(missing)
-    headers = list(dict.fromkeys([*parsed.headers, *headers]))
+    headers, unresolved = _collect_headers(parsed, incdirs)
     excluded: dict[str, Any] = {}
     if is_cpu and soc_filelist:
         soc = parse_filelist(soc_filelist)
-        _check_cpu_scope(parameters, parsed, soc, headers, incdirs)
+        _check_cpu_scope(parameters, parsed, soc, headers)
         excluded["soc_harness"] = {
             "filelist": soc_filelist,
             "rtl_files": len(soc.sources),
@@ -729,8 +714,53 @@ def _design_inputs(parameters: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _collect_headers(
+    parsed: Filelist, incdirs: list[Path], *, scope_only: bool = False,
+) -> tuple[list[Path], list[dict[str, str]]]:
+    # Library files stay searchable by name, but their includes travel too.
+    files = [*parsed.sources, *parsed.headers]
+    for directory in parsed.libdirs:
+        if directory.is_dir():
+            files.extend(library_files(directory, parsed.libexts))
+    lookups: list[tuple[Path, str, Path]] = []
+    dynamic: set[Path] = set()
+    headers, unresolved = _include_closure(
+        files, incdirs, scope_only=scope_only, lookups=lookups, dynamic=dynamic,
+    )
+    headers = list(dict.fromkeys([*parsed.headers, *headers]))
+    if dynamic:
+        try:
+            active = dynamic_headers(
+                parsed, headers, incdirs, tool_executable("slang"), FRONTEND_DEFINES, scope_only=scope_only,
+            )
+        except ValueError as error:
+            raise ValueError(f"checking include directives in {', '.join(map(str, sorted(dynamic)))}: {error}") from error
+        headers = list(dict.fromkeys([*headers, *active]))
+    if lookups and not scope_only:
+        _check_include_layout(parsed, headers, incdirs, lookups)
+    return headers, unresolved
+
+
+def _check_include_layout(
+    parsed: Filelist, headers: list[Path], incdirs: list[Path], lookups: list[tuple[Path, str, Path]],
+) -> None:
+    base = export_root(parsed, headers, incdirs)
+    for source, name, match in lookups:
+        target = match.resolve()
+        if (
+            Path(name).is_absolute() or not match.is_relative_to(base)
+            or Path(os.path.normpath(match.relative_to(base))) != target.relative_to(base)
+        ):
+            raise ValueError(
+                f"include {name!r} in {source} cannot be relocated with {target}. "
+                "Use a relative path to the actual header or add its directory to +incdir and rerun."
+            )
+
+
 def _include_closure(
     files: list[Path], incdirs: list[Path], *, scope_only: bool = False,
+    lookups: list[tuple[Path, str, Path]] | None = None,
+    dynamic: set[Path] | None = None,
 ) -> tuple[list[Path], list[dict[str, str]]]:
     """Follow `include directives to every header the design reads."""
     found: dict[Path, None] = {}
@@ -743,11 +773,18 @@ def _include_closure(
             continue
         visited.add(current)
         try:
-            text = strip_sv_comments(current.read_text(encoding="utf-8", errors="ignore"))
+            text = current.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        for name in _INCLUDE.findall(text):
-            targets = include_targets(name, current.parent, incdirs)
+        for name in include_names(text):
+            if name is None:
+                if dynamic is not None:
+                    dynamic.add(current)
+                continue
+            matches = include_matches(name, current.parent, incdirs)
+            targets = tuple(dict.fromkeys(path.resolve() for path in matches))
+            if lookups is not None:
+                lookups.extend((current, name, path) for path in matches)
             if not targets:
                 unresolved.append({"include": name, "from": str(current)})
             # For CPU/SoC overlap checks, include both possible dependencies

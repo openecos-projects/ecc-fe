@@ -188,6 +188,48 @@ def strict_inputs(root):
     print("strict clock and parameter checks passed", flush=True)
 
 
+def static_inputs(root, ecc):
+    src, inc = root / "src", root / "inc"
+    src.mkdir()
+    inc.mkdir()
+    (root / "design.f").write_text("+incdir+inc\n-f src/files.f\n")
+    (src / "files.f").write_text("+define+MASK=1\nselect_bit.sv\n")
+    (src / "select_bit.sv").write_text(
+        '`define BODY "logic.svh"\n'
+        "module select_bit #(parameter WIDTH=4)(input [WIDTH-1:0] a, output y); `include `BODY\n"
+        "endmodule\n"
+    )
+    header = inc / "logic.svh"
+    header.write_text("assign y = a[WIDTH-1] ^ `MASK;\n")
+    (inc / "unused.svh").write_text("assign y = 0;\n")
+    project = root / "static"
+    cli("init", str(project), "--kind", "rtl", "--top", "select_bit", "--filelist", str(root / "design.f"))
+    args = ("--project", str(project))
+    cli("run", *args, "--set", 'design.parameters=["WIDTH=8"]')
+    for mode, flags in (("reference", ()), ("bundle", ("--bundle",))):
+        output = root / mode
+        cli("handoff", *args, "--output", str(output), *flags)
+        manifest = output / "handoff.json"
+        data = json.loads(manifest.read_text())
+        assert data["flow"]["status"] == "complete" and data["standalone_check"]["status"] == "pass"
+        assert data["design"]["parameters"] == ["WIDTH=8"] and data["rtl"]["defines"] == ["MASK=1"]
+        expected = "rtl/inc/logic.svh" if flags else str(header)
+        assert [item["path"] for item in data["rtl"]["headers"]] == [expected], data["rtl"]
+        if flags:
+            assert list((output / "rtl").rglob("*.svh")) == [output / expected]
+        if ecc:
+            backend = root / f"backend-{mode}"
+            subprocess.run([ecc, "init", backend.name, "--plain"], cwd=root, check=True)
+            subprocess.run([ecc, "rtl", "import", "--project", backend, "--from-fe", manifest, "--plain"],
+                           check=True)
+            rtl = backend / "rtl"
+            assert "-G WIDTH=8" in (rtl / "design.f").read_text().splitlines()
+            subprocess.run([data["tools"]["slang"]["path"], "--top", "select_bit", "-F", "design.f",
+                            "--include-deps", "deps.txt"], cwd=rtl, check=True)
+            assert (rtl / "deps.txt").read_text().splitlines() == ["inc/logic.svh"]
+        print(mode, "static macro include verified", manifest, flush=True)
+
+
 def import_sample(ecc, root, manifest):
     data = json.loads(manifest.read_text())
     name = data["design"]["top"]
@@ -252,6 +294,7 @@ def main():
     os.environ["XDG_STATE_HOME"] = str(root / "state")
     print(root, flush=True)
     strict_inputs(root)
+    static_inputs(root, args.ecc.resolve() if args.ecc else None)
     for item in SAMPLES:
         manifest = sample(root, *item)
         sample(root, *item, bad=True)

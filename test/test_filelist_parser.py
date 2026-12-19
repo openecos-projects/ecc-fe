@@ -249,6 +249,14 @@ def test_macro_include_tracks_candidates_only_in_search_directories(tmp_path):
     assert workspace_input_fingerprint(workspace) != baseline
 
 
+def test_include_text_in_a_string_is_not_a_dynamic_dependency(tmp_path):
+    source = _write(tmp_path / "top.sv", 'module top; initial $display("say \\"`include\\""); endmodule\n')
+    workspace = {"origin_verilog": str(source)}
+    before = workspace_input_fingerprint(workspace)
+    _write(tmp_path / "unrelated.svh")
+    assert workspace_input_fingerprint(workspace) == before
+
+
 def test_origin_verilog_fingerprint_tracks_local_include(tmp_path):
     source = _write(tmp_path / "top.sv", '`include "defs.svh"\n')
     workspace = {"origin_verilog": str(source)}

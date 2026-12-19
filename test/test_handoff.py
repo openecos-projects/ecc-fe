@@ -895,6 +895,122 @@ def test_includes_are_followed_through_headers(tmp_path) -> None:
     assert unresolved == []
 
 
+@pytest.mark.parametrize("bundle", [False, True])
+def test_inline_includes_travel_with_the_design(project, rtl, capsys, bundle):
+    source = rtl / "top.sv"
+    source.write_text(source.read_text() + '/* end */ `include "extra.svh" `include "second.svh"\n')
+    _write(rtl / "inc/extra.svh", 'localparam int W = 8; `include /* note */ "nested.svh"\n')
+    _write(rtl / "inc/second.svh", '// `include "unused.svh"\n')
+    _write(rtl / "inc/nested.svh", 'localparam string S = "`include";\n')
+    options = ["--bundle"] if bundle else []
+    assert _call(capsys, "handoff", "--project", str(project), *options)[0] == 0
+    dest = project / "handoff/default"
+    inputs = _manifest(dest)["rtl"]
+    assert not inputs["unresolved_includes"]
+    assert {Path(h["path"]).name for h in inputs["headers"]} == {
+        "defs.svh", "local.vh", "extra.svh", "second.svh", "nested.svh",
+    }
+    assert all((dest / h["path"]).is_file() for h in inputs["headers"])
+
+
+def test_inline_include_rejects_ambiguous_lookup(tmp_path):
+    source = _write(tmp_path / "top.sv", 'module top; `include "body.svh"\nendmodule\n')
+    _write(tmp_path / "body.svh", "assign y = a;\n")
+    _write(tmp_path / "inc/body.svh", "assign y = ~a;\n")
+    with pytest.raises(ValueError, match="ambiguous include.*body.svh"):
+        _include_closure([source], [tmp_path / "inc"])
+
+
+@pytest.mark.parametrize("route", ["absolute", "alias", "dir_alias", "outside"])
+def test_nonportable_includes_are_rejected_even_without_standalone_check(project, rtl, capsys, route):
+    args = ("handoff", "--project", str(project), "--no-check")
+    assert _call(capsys, *args)[0] == 0
+    manifest = project / "handoff/default/handoff.json"
+    target = rtl / "inc/defs.svh"
+    if route == "absolute":
+        name = str(target)
+    elif route == "alias":
+        (rtl / "alias.svh").symlink_to(target)
+        name = "alias.svh"
+    elif route == "dir_alias":
+        (rtl / "alias").symlink_to(target.parent, target_is_directory=True)
+        name = "alias/defs.svh"
+    else:
+        # The importer places the contents of rtl/ at a new root.
+        (rtl / "design.f").write_text("top.sv\n")
+        name = "../rtl/inc/defs.svh"
+    source = rtl / "top.sv"
+    source.write_text(f'`include "{name}"\n' + source.read_text())
+    for options in ((), ("--bundle", "--allow-incomplete")):
+        code, records = _call(capsys, *args, *options)
+        assert code == 1 and records[0]["error"] == "handoff_inputs_unavailable"
+        assert name in records[0]["message"] and str(source) in records[0]["message"]
+        assert not manifest.exists()
+
+
+def test_portable_sibling_include_and_linked_search_directory(tmp_path):
+    header = _write(tmp_path / "inc/defs.svh", "`define W 4\n")
+    (tmp_path / "linked").symlink_to(header.parent, target_is_directory=True)
+    _write(tmp_path / "src/top.sv", '`include "../inc/defs.svh"\n`include "defs.svh"\n')
+    filelist = _write(tmp_path / "design.f", "+incdir+linked\nsrc/top.sv\n")
+    inputs = _design_inputs({"frontend_design_kind": "generic_rtl", "input_filelist": str(filelist)})
+    assert inputs["headers"] == [header] and inputs["incdirs"][0] == header.parent
+
+
+@pytest.mark.parametrize("mode", [
+    "normal", "conflict", "untracked", "absolute", "missing_report", "failed", "no_slang",
+])
+def test_macro_includes_require_tracked_portable_dependencies(tmp_path, monkeypatch, mode):
+    source = _write(tmp_path / "src/top.sv", 'module top; `include `BODY\nendmodule\n')
+    name = "body.data" if mode == "untracked" else "body.svh"
+    header = _write(tmp_path / "inc" / name, "// body\n")
+    _write(tmp_path / "inc/unused.svh", "// unrelated\n")
+    local = _write(source.parent / name, "// conflicting\n") if mode == "conflict" else None
+    inputs = _write(tmp_path / "design.f", f'+incdir+inc\n-D \'BODY="{name}"\'\nsrc/top.sv\n')
+    slang = None if mode == "no_slang" else "/tools/slang"
+    monkeypatch.setattr(handoff_handler, "tool_executable", lambda tool: slang)
+
+    def probe(command, **kwargs):
+        assert command[0] == "/tools/slang" and "--parse-only" in command
+        assert "SYNTHESIS" in command and f'BODY="{name}"' in command
+        report = Path(command[command.index("--include-deps") + 1])
+        design = Path(command[-1]).parent.parent
+        target = design / "inc" / name
+        if mode == "absolute":
+            target = header
+        if local and "--incdir-first" not in command:
+            target = local
+        if mode != "missing_report":
+            report.write_text(str(target) + "\n")
+        return handoff_handler.subprocess.CompletedProcess(command, int(mode == "failed"), "", "failed")
+
+    monkeypatch.setattr(handoff_handler.subprocess, "run", probe)
+    settings = {"frontend_design_kind": "generic_rtl", "input_filelist": str(inputs)}
+    if mode == "normal":
+        assert _design_inputs(settings)["headers"] == [header]
+    else:
+        with pytest.raises(ValueError, match="include.*top.sv"):
+            _design_inputs(settings)
+
+
+def test_cpu_excludes_headers_selected_only_by_a_soc_macro(tmp_path, monkeypatch):
+    cpu = _write(tmp_path / "cpu.f", "core.sv\nshared.svh\n")
+    _write(tmp_path / "core.sv", "module core; endmodule\n")
+    soc = _write(tmp_path / "soc.f", "shell.sv\n")
+    _write(tmp_path / "shell.sv", '`define MODEL "shared.svh"\n`include `MODEL\nmodule shell; endmodule\n')
+    header = _write(tmp_path / "shared.svh", "`define MODEL_ONLY 1\n")
+    monkeypatch.setattr(handoff_handler, "tool_executable", lambda tool: "/tools/slang")
+
+    def probe(command, **kwargs):
+        Path(command[command.index("--include-deps") + 1]).write_text(f"{header}\n")
+        return handoff_handler.subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(handoff_handler.subprocess, "run", probe)
+    with pytest.raises(ValueError, match="SoC.*shared.svh"):
+        _design_inputs({"frontend_design_kind": "cpu_core", "cpu_filelist": str(cpu),
+                        "soc_filelist": str(soc), "required_cpu_top_module": "core"})
+
+
 @pytest.mark.parametrize("options", [(), ("--bundle",)])
 def test_conflicting_local_and_search_headers_retire_manifest(project, rtl, capsys, options):
     args = ("handoff", "--project", str(project), *options)

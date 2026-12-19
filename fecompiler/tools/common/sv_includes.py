@@ -10,7 +10,16 @@ from pathlib import Path
 from fecompiler.tools.common.sv_module import strip_sv_comments
 
 _HDL_INCLUDE_SUFFIXES = frozenset({".h", ".inc", ".orig", ".sv", ".svh", ".v", ".vh"})
-_INCLUDE = re.compile(r'`include\b(?:\s*"([^"\n]+)")?')
+_INCLUDE = re.compile(r'"(?:[^"\\]|\\.)*"|(?P<directive>`include\b)(?:\s*"(?P<name>[^"\n]+)")?', re.DOTALL)
+
+
+def include_names(text: str) -> Iterator[str | None]:
+    """Yield inline and line-leading directives, using None for dynamic names."""
+    if "`include" in text:
+        # Consume complete strings so diagnostic text cannot start a directive.
+        for match in _INCLUDE.finditer(strip_sv_comments(text)):
+            if match["directive"]:
+                yield match["name"]
 
 
 def included_files(
@@ -72,10 +81,7 @@ def include_references(
             text = current.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        if "`include" not in text:
-            continue
-        for match in _INCLUDE.finditer(strip_sv_comments(text)):
-            name = match.group(1)
+        for name in include_names(text):
             if name is None:
                 yield None, ()
                 continue
@@ -90,15 +96,22 @@ def include_references(
 def include_targets(
     name: str, beside: Path, directories: list[Path], *, local_first_only: bool = False,
 ) -> tuple[Path, ...]:
+    paths = include_matches(name, beside, directories, local_first_only=local_first_only)
+    return tuple(dict.fromkeys(path.resolve() for path in paths))
+
+
+def include_matches(
+    name: str, beside: Path, directories: list[Path], *, local_first_only: bool = False,
+) -> tuple[Path, ...]:
+    """Return the paths as looked up, before resolving any symlink aliases."""
     local = beside / name
-    targets = (local.resolve(),) if local.is_file() else ()
+    targets = (local,) if local.is_file() else ()
     if targets and local_first_only:
         return targets
     for directory in directories:
         path = directory / name
         if path.is_file():
-            resolved = path.resolve()
-            return targets if resolved in targets else (*targets, resolved)
+            return targets if path in targets else (*targets, path)
     return targets
 
 
@@ -132,4 +145,6 @@ def header_candidates(root: Path, walk_errors: list[OSError]) -> Iterator[Path]:
                 yield path
 
 
-__all__ = ["header_candidates", "include_references", "include_targets", "included_files"]
+__all__ = [
+    "header_candidates", "include_matches", "include_names", "include_references", "include_targets", "included_files",
+]
