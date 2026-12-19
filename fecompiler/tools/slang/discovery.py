@@ -117,12 +117,49 @@ def _width(dtype: dict[str, Any]) -> int | None:
     return None
 
 
-def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str, set[str]]:
+def _event_controls(statement: dict):
+    """Slang wraps the event in a Block (sometimes also a List) for always begin ... end."""
+    if "timing" in statement:
+        yield statement
+    elif statement.get("kind") == "Block":
+        yield from _event_controls(statement["body"])
+    elif statement.get("kind") == "List":
+        for item in statement["list"]:
+            yield from _event_controls(item)
+
+
+def _reset_guard(statement: dict) -> str | None:
+    """Recognize the signal tested first in a clock + asynchronous reset process."""
+    while statement.get("kind") in ("Block", "List"):
+        if statement["kind"] == "Block":
+            statement = statement["body"]
+        else:
+            if not statement["list"]:
+                return None
+            statement = statement["list"][0]
+    conditions = statement.get("conditions", [])
+    if statement.get("kind") != "Conditional" or len(conditions) != 1:
+        return None
+    expr = conditions[0].get("expr", {})
+    if expr.get("kind") == "BinaryOp" and expr["op"] in ("Equality", "Inequality"):
+        left, right = expr["left"], expr["right"]
+        if "constant" not in left and "constant" not in right:
+            return None
+        expr = right if "constant" in left else left
+    while expr.get("kind") == "Conversion" or (
+        expr.get("kind") == "UnaryOp" and expr["op"] in ("LogicalNot", "BitwiseNot")
+    ):
+        expr = expr["operand"]
+    return expr["symbol"] if expr.get("kind") == "NamedValue" else None
+
+
+def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str, set[tuple[str, str]]]:
     """Trace edge controls through scalar connections, aliases and inversions."""
     # Slang can emit an instance body once and reference it by address elsewhere.
     # Summarize each body by formal port name, then bind each instance separately.
     bodies: dict[str, dict] = {}
-    summaries: dict[str, dict[str, set[str]]] = {}
+    # Keep the role per use. A signal can reset one instance and clock another.
+    summaries: dict[str, dict[str, set[tuple[str, str]]]] = {}
 
     def active(items: list[dict]):
         for item in items:
@@ -140,7 +177,7 @@ def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str
                 bodies[str(body["addr"])] = body
                 index(body.get("members", []))
 
-    def collect(items: list[dict]) -> dict[str, set[str]]:
+    def collect(items: list[dict]) -> dict[str, set[tuple[str, str]]]:
         names = {
             p["internalSymbol"]: p["name"] for p in items
             if p["kind"] == "Port" and p["direction"] == "In" and p.get("internalSymbol")
@@ -163,16 +200,19 @@ def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str
                 continue
             drivers[symbol] = source if symbol not in drivers else {}
 
-        edges: dict[str, set[str]] = {}
+        edges: dict[str, set[tuple[str, str]]] = {}
 
-        def bind(expr: dict, polarities: set[str]) -> None:
+        def bind(expr: dict, uses: set[tuple[str, str]]) -> None:
             seen = set()
             origin = expr.get("symbol", "").partition(" ")[2] or expr.get("kind", "unconnected port")
             while expr:
                 if expr.get("type") and _width(expr["type"]) != 1:
                     break
+                if expr["kind"] == "Conversion":
+                    expr = expr["operand"]
+                    continue
                 if expr["kind"] == "UnaryOp" and expr["op"] in ("LogicalNot", "BitwiseNot"):
-                    polarities = {"posedge" if edge == "negedge" else "negedge" for edge in polarities}
+                    uses = {("posedge" if edge == "negedge" else "negedge", role) for edge, role in uses}
                     expr = expr["operand"]
                     continue
                 if expr["kind"] != "NamedValue" or expr["symbol"] in seen:
@@ -180,7 +220,7 @@ def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str
                 symbol = expr["symbol"]
                 seen.add(symbol)
                 if symbol in names and symbol not in drivers:
-                    edges.setdefault(names[symbol], set()).update(polarities)
+                    edges.setdefault(names[symbol], set()).update(uses)
                     return
                 expr = drivers.get(symbol, {})
             if simulation:
@@ -192,10 +232,18 @@ def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str
 
         for member in active(items):
             if member["kind"] == "ProceduralBlock":
-                timing = member["body"].get("timing", {})
-                for event in timing.get("events", [timing]):
-                    if event.get("edge") in ("PosEdge", "NegEdge"):
-                        bind(event["expr"], {event["edge"].lower()})
+                for statement in _event_controls(member["body"]):
+                    timing = statement["timing"]
+                    events = [e for e in timing.get("events", [timing]) if e.get("edge") in ("PosEdge", "NegEdge")]
+                    guard = _reset_guard(statement.get("stmt", {})) if len(events) == 2 else None
+                    if not any(guard == e["expr"].get("symbol") for e in events):
+                        guard = None
+                    for event in events:
+                        expr = event["expr"]
+                        role = "clock" if len(events) == 1 else "unknown"
+                        if guard:
+                            role = "reset" if expr.get("symbol") == guard else "clock"
+                        bind(expr, {(event["edge"].lower(), role)})
             elif member["kind"] == "Instance":
                 body = member["body"]
                 key = str(body["addr"]) if isinstance(body, dict) else body.partition(" ")[0]
@@ -287,8 +335,11 @@ def _interface(
             "Expose a scalar clock and select it with --clock, or specify --kind rtl --top without --auto.",
             "clock",
         )
-    resets = [name for name in inputs if _RESET.search(name)]
-    edges = _edge_inputs(members, simulation=simulation or (verify_clock and not clock))
+    uses = _edge_inputs(members, simulation=simulation or (verify_clock and not clock))
+    edges = {name: {edge for edge, _ in events} for name, events in uses.items()}
+    clocks = {name for name, events in uses.items() if any(role == "clock" for _, role in events)}
+    async_resets = {name for name, events in uses.items() if any(role == "reset" for _, role in events)} - clocks
+    resets = [name for name in inputs if name not in clocks and (name in async_resets or _RESET.search(name))]
     candidates = [
         name for name in inputs
         if name not in resets and (name in edges or _CLOCK.search(name))
@@ -297,7 +348,7 @@ def _interface(
         raise DiscoveryError("clock_port_not_found", f"--clock must name a one-bit input of {root['name']}.", "clock")
     if verify_clock:
         triggered = sorted(set(edges) - set(resets))
-        if clock and triggered and clock not in triggered:
+        if clock in async_resets or (clock and triggered and clock not in triggered):
             raise DiscoveryError(
                 "clock_port_mismatch",
                 f"Clock {clock} does not match edge-sensitive inputs ({', '.join(triggered)}). Check --clock.",
