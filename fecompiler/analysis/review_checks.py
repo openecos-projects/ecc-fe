@@ -4,6 +4,7 @@ CORE_CHECKS = ("yosys_precheck", "clockcross", "rtl_buddy_cdc")
 OPTIONAL_CHECKS = ("mapping", "equivalence", "timing", "power")
 
 _SUCCESS = {
+    "source": "completed",
     "yosys_precheck": "success",
     "clockcross": "completed",
     "rtl_buddy_cdc": "completed",
@@ -52,3 +53,10 @@ def review_outcome(name: str, check: dict) -> str:
         if constraints not in ("checked", "inferred", "no_clocks"):
             return "unknown"
     return "passed"
+
+
+# These are diagnostic targets, never extra steps in the sign-off flow.
+REVIEW_TARGETS = {
+    f"review.{name}": "clockcross" if name in ("cdc", "rdc") else name
+    for name in ("source", "yosys_precheck", "cdc", "rdc", "rtl_buddy_cdc", *OPTIONAL_CHECKS)
+}

@@ -727,6 +727,34 @@ Elab 和 Lint 仍检查原参数，显式要求的工艺映射仍需预检成功
 `child.v` 和 `child.sv` 时，各工具可能选中不同实现。Review 会提示候选文件，
 请在文件列表中直接列出所需的那一份源码。
 
+### 单独运行 Review 检查
+
+已有工作区可直接执行单项诊断。项目模式要指定已创建的运行记录。
+
+```bash
+ecc-fe run --workspace ./work --only review.cdc
+ecc-fe run --workspace ./work --only review.timing --json
+ecc-fe run --run-id full --only review.power
+```
+
+| 单项目标 | 会执行的分析 |
+| --- | --- |
+| `review.source` | RTL 源码扫描 |
+| `review.yosys_precheck` | Yosys 结构检查 |
+| `review.cdc`、`review.rdc` | Yosys 展平后用 ClockCross 联合检查两类跨域 |
+| `review.rtl_buddy_cdc` | Yosys 展平后用 rtl-buddy-cdc 补充检查，需要 SDC |
+| `review.mapping` | Yosys 结构检查和标准单元映射，需要 Liberty |
+| `review.equivalence`、`review.timing`、`review.power` | 重新映射后只执行所选的等价、时序或功耗分析，时序和功耗还需要 SDC |
+
+每次调用都会检查 Prepare 输入，在独立目录重建依赖，并保留源文件扫描信息。
+显式选择会临时启用该检查，工作区保存的开关保持不变。重复执行即可重跑。
+`--from` 和 `--to` 仍只接受完整流程步骤。
+
+查看 JSON 的 `step.selection` 可了解各项结论和阻塞依赖，`report` 指向本次
+`selected_review.json`。检查未通过或缺少必需工具、资源时，命令返回非零退出码。
+每次诊断保留一个新的 `review.<目标>-*/` 目录。单项报告不更新完整 Review 或
+交接证据。需要刷新正式结果时执行 `ecc-fe run --workspace ./work --only review --force`。
+
 ### 提前估算标准单元面积
 
 在项目目录中指定一个 Liberty 标准单元库（`.lib`）。库中定义了门和触发器的功能及面积。

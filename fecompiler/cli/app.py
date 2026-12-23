@@ -295,7 +295,7 @@ def build_app() -> typer.Typer:
             typer.Option("--to", help="Stop after this step"),
         ] = None,
         only: Annotated[
-            str | None, typer.Option("--only", help="Run exactly one step")
+            str | None, typer.Option("--only", help="Run one step or an isolated Review check, e.g. review.timing")
         ] = None,
         force: Annotated[
             bool,

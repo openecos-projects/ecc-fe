@@ -136,8 +136,11 @@ def _script(probe: dict, parameters: tuple[str, ...], prove: bool) -> str:
     ])
 
 
-def run_mapping(workspace: dict, step: Any, probe: dict) -> tuple[dict, dict, dict, dict]:
+def run_mapping(workspace: dict, step: Any, probe: dict, *, target: str | None = None) -> tuple[dict, dict, dict, dict]:
     """Keep the RTL and library snapshot alive through equivalence, timing and power analysis."""
+    if target:
+        workspace = dict(workspace, review_equivalence=target == "equivalence",
+                         review_timing=target == "timing", review_power=target == "power")
     prove = config_text(workspace, "review_equivalence").lower() == "true"
     report = Path(step.report["dir"])
     setting = config_text(workspace, "review_liberty")
@@ -153,8 +156,9 @@ def run_mapping(workspace: dict, step: Any, probe: dict) -> tuple[dict, dict, di
         work = Path(temporary)
         mapping = _map(workspace, step, probe, work, setting, prove)
         proof = run_equivalence(step, probe, mapping, work) if prove else {}
-        timing = run_timing(workspace, step, mapping, work)
-        return mapping, proof, timing, run_power(workspace, step, mapping, work)
+        timing = run_timing(workspace, step, mapping, work) if target in (None, "timing") else {}
+        power = run_power(workspace, step, mapping, work) if target in (None, "power") else {}
+        return mapping, proof, timing, power
 
 
 def _map(workspace: dict, step: Any, probe: dict, work: Path, setting: str, prove: bool) -> dict:
