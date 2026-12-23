@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fecompiler.allflow.profile import flow_steps as profile_flow_steps
 from fecompiler.allflow.steps import PROGRAM_TOOLS, builds_programs, find_step_definition, step_directory, step_names
+from fecompiler.analysis.review_checks import REVIEW_TARGETS
 from fecompiler.application.events import workspace_event_sink
 from fecompiler.application.sim_config import _apply_default_soc_runtime_options, preview_cpu_test_args
 from fecompiler.application.workspace_service import workspace_application
@@ -800,9 +801,15 @@ def _run_result(
     The `run` record is always the last one, after any streamed progress.
     """
     steps = _step_result_records(getattr(result, "data", None))
+    if record.get("step") in REVIEW_TARGETS:
+        record.pop("log_cmd", None)
+        if steps:
+            record["report"] = steps[-1].get("report")
     if getattr(result, "response", None) == "success":
         return CommandResult.ok([*steps, record])
-    if any(str(step.get("state", "")).lower() in FAILED_STATES for step in steps):
+    if record.get("step") not in REVIEW_TARGETS and any(
+        str(step.get("state", "")).lower() in FAILED_STATES for step in steps
+    ):
         # A step ran and failed: say where the reason is summarised.
         record["failure_cmd"] = _target_cmd("ecc-fe report failure", context)
     return CommandResult.err([*steps, record])
@@ -831,6 +838,8 @@ def _step_result_records(data: object) -> list[dict[str, object]]:
                 "report": entry.get("report_file"),
             }
         )
+        if entry.get("selection"):
+            records[-1]["selection"] = entry["selection"]
         if entry.get("reused"):
             records[-1]["reused"] = True
         if entry["step"] == "sim" and entry.get("report_file"):
@@ -896,7 +905,7 @@ def _run_selection(command_input: RunInput) -> _RunSelection | CommandResult:
             reason="--clean rebuilds the steps that are run again",
             expected=["--only <step>", "--from <step>", "--rerun"],
         )
-    for step in (only, command_input.from_step, command_input.to_step):
+    for step in ("review" if only in REVIEW_TARGETS else only, command_input.from_step, command_input.to_step):
         if step and step not in _FLOW_STEPS:
             return usage("unknown_step", step=step, expected=list(_FLOW_STEPS))
     if (
@@ -2391,7 +2400,8 @@ def _step_outside_flow(
 ) -> CommandResult | None:
     """Refuse a selector that names a step this design's flow does not have."""
     flow_steps = new_steps if new_steps is not None else _flow_step_names(context)
-    for step in (selection.only, selection.from_step, selection.to_step):
+    only = "review" if selection.only in REVIEW_TARGETS else selection.only
+    for step in (only, selection.from_step, selection.to_step):
         if step and step not in flow_steps:
             return CommandResult.err(
                 [

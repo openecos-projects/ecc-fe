@@ -24,6 +24,7 @@ from typing import Any
 
 from fecompiler.allflow.profile import CPU_CORE, GENERIC_RTL, normalize_frontend_design_kind
 from fecompiler.allflow.steps import input_preparation_step
+from fecompiler.analysis.review_checks import REVIEW_TARGETS
 from fecompiler.application.create_request import (
     _apply_catalog_defaults,
     _apply_core_sim_defaults_to,
@@ -839,7 +840,7 @@ def _run_step(args: argparse.Namespace) -> CliResult:
     step = str(args.step).strip()
     if not step:
         raise WorkspaceCliError("run_step", "failed", "missing required field: step")
-    workspace_step = engine.get_workspace_step(step)
+    workspace_step = engine.get_workspace_step("review" if step in REVIEW_TARGETS else step)
     if workspace_step is None:
         valid_steps = [str(candidate.name) for candidate in engine.workspace_steps]
         raise WorkspaceCliError(
@@ -870,6 +871,20 @@ def _run_step(args: argparse.Namespace) -> CliResult:
         [f"start frontend step {step}: {workspace['directory']}"],
         json_output=json_output,
     )
+    if step in REVIEW_TARGETS:
+        from fecompiler.tools.review.selected import run_selected_check
+
+        check = run_selected_check(workspace, step)
+        passed = check["outcome"] == "passed"
+        state = StateEnum.Success if passed else StateEnum.Incomplete
+        data = {"step": step, "state": state.value, "directory": workspace["directory"],
+                "selection": check, "report_file": check["report"]}
+        name = check["blocked_by"] or check["target"]
+        reason = check["checks"][name].get("reason") or check["checks"][name]["status"]
+        message = f"{step} {check['outcome']} ({name}: {reason}). Report: {check['report']}"
+        _emit_event("run_step", "completed" if passed else "failed", data, [message], json_output=json_output)
+        return CliResult(cmd="run_step", response="success" if passed else "failed", data=data, message=[message])
+
     state = engine.run_step(
         step,
         rerun=bool(args.rerun or force_rerun),

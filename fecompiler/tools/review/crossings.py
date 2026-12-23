@@ -29,7 +29,9 @@ from fecompiler.tools.review.rtl_buddy import run_rtl_buddy
 from fecompiler.tools.review.structural_probe import run_structural_probe
 
 
-def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict, dict, list[dict]]:
+def run_review_probes(
+    workspace: dict[str, Any], step: Any, *, target: str | None = None,
+) -> tuple[dict, dict, dict, list[dict]]:
     """Keep the original hierarchy for Review, flatten only for the optional checks."""
     directory = Path(step.report["dir"])
     scripts = Path(step.script["dir"]).resolve()
@@ -41,11 +43,13 @@ def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict,
         for suffix in ("json", "log"):
             (directory / f"{stem}.{suffix}").unlink(missing_ok=True)
 
-    executable = tool_executable("clockcross")
+    executable = tool_executable("clockcross") if target in (None, "clockcross") else None
     overrides = tuple(config_list(workspace, "design_parameters"))
     supported = all(INTEGER_PARAMETER.fullmatch(value) for value in overrides)
     sdc = config_text(workspace, "review_sdc")
-    requested = config_text(workspace, "review_rtl_buddy_cdc", "true").lower() == "true"
+    requested = target == "rtl_buddy_cdc" or (
+        target is None and config_text(workspace, "review_rtl_buddy_cdc", "true").lower() == "true"
+    )
     buddy = tool_executable("rtl-buddy-cdc") if requested and sdc else None
     enabled = supported and bool(executable or buddy)
     probe = run_structural_probe(
@@ -59,7 +63,11 @@ def run_review_probes(workspace: dict[str, Any], step: Any) -> tuple[dict, dict,
 
     top = probe.get("top_module")
     constraints = resolve_config_path(workspace, sdc) if sdc else None
-    advisory = run_rtl_buddy(requested, buddy, constraints, flat, directory, top, skip_reason)
+    advisory = {}
+    if target in (None, "rtl_buddy_cdc"):
+        advisory = run_rtl_buddy(requested, buddy, constraints, flat, directory, top, skip_reason)
+    if target == "rtl_buddy_cdc":
+        return probe, {}, advisory, []
     if not executable:
         return probe, {"status": "unavailable", "reason": "Clockcross not found"}, advisory, []
     if skip_reason:
