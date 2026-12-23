@@ -5,10 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
-
 
 # OSS CAD Suite can keep the launchers unchanged across tool upgrades.
 _SUITE_PROGRAMS = {
@@ -20,10 +18,9 @@ _SUITE_PROGRAMS = {
 }
 
 
-@lru_cache(maxsize=128)
-def _digest(path: Path, revision: tuple[int, ...]) -> str:
-    # One flow checks the same tools repeatedly. The stat key includes ctime
-    # and inode so overwrites and replacements with preserved mtime miss it.
+def _digest(path: Path) -> str:
+    # A same-size overwrite can preserve mtime and fall within one ctime tick.
+    # Re-read the bytes even when all stat fields match the previous lookup.
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
@@ -38,16 +35,13 @@ def file_identity(path: Path) -> dict[str, Any]:
     try:
         stat = resolved.stat()
         result.update(size=stat.st_size, mtime_ns=stat.st_mtime_ns)
-        result["sha256"] = _digest(resolved, (
-            stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
-        ))
+        result["sha256"] = _digest(resolved)
     except OSError:
         # Execute-only programs can still run. Preserve the metadata and
         # distinguish this case from a verified content digest.
         result["sha256"] = None
     else:
-        # mtime invalidates the digest cache, but touching identical bytes
-        # must not invalidate the flow result or the compiled program.
+        # Touching identical bytes must not invalidate the flow result or build.
         del result["mtime_ns"]
     return result
 

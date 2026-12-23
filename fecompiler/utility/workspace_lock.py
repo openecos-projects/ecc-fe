@@ -152,7 +152,8 @@ def _resolved(directory: str | Path) -> Path:
 def _acquire(path: Path) -> int | None:
     if fcntl is None:
         return None
-    while (descriptor := _open_lock_file(path)) is not None:
+    while (opened := _open_lock_file(path)) is not None:
+        descriptor, candidate = opened
         try:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -160,9 +161,13 @@ def _acquire(path: Path) -> int | None:
                 if error.errno in {errno.EAGAIN, errno.EACCES}:
                     raise WorkspaceBusyError(path, _read_owner(descriptor)) from None
                 raise
-            # A delete or orphan sweep can unlink the file between open and
-            # flock. Only a lock still reachable by other commands protects us.
-            if os.fstat(descriptor).st_nlink:
+            # NFS can rename an unlinked open file and keep its link count
+            # positive. Other commands must still see the inode we locked.
+            try:
+                current = candidate.stat()
+            except FileNotFoundError:
+                current = None
+            if current is not None and os.path.samestat(os.fstat(descriptor), current):
                 _write_owner(descriptor)
                 return descriptor
         except BaseException:
@@ -172,7 +177,7 @@ def _acquire(path: Path) -> int | None:
     return None
 
 
-def _open_lock_file(path: Path) -> int | None:
+def _open_lock_file(path: Path) -> tuple[int, Path] | None:
     """Open the sibling lock file, or one inside the workspace as a fallback.
 
     A workspace whose parent directory does not exist cannot exist either, and
@@ -186,7 +191,7 @@ def _open_lock_file(path: Path) -> int | None:
         candidates = candidates[:1]
     for candidate in candidates:
         try:
-            return os.open(candidate, os.O_RDWR | os.O_CREAT, 0o644)
+            return os.open(candidate, os.O_RDWR | os.O_CREAT, 0o644), candidate
         except OSError as error:
             if error.errno not in _UNWRITABLE:
                 raise

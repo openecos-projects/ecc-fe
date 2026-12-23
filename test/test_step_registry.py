@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -237,6 +238,25 @@ def test_verilator_bin_override_tracks_only_the_selected_suite(tmp_path, monkeyp
     assert tool_identity.executable_identity("verilator", str(launcher)) == before
     (tmp_path / "second/libexec/verilator_bin").write_text("replacement")
     assert tool_identity.executable_identity("verilator", str(launcher)) != before
+
+
+def test_tool_digest_changes_when_overwrite_preserves_all_timestamps(tmp_path, monkeypatch):
+    tool = tmp_path / "tool"
+    tool.write_bytes(b"old")
+    original = tool.stat()
+    before = tool_identity.file_identity(tool)
+    tool.write_bytes(b"new")
+
+    # Model an in-place rewrite and mtime restore within one filesystem clock tick.
+    real_stat = Path.stat
+
+    def same_tick_stat(path, **kwargs):
+        return original if path == tool else real_stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", same_tick_stat)
+    after = tool_identity.file_identity(tool)
+    assert after != before
+    assert after["sha256"] == hashlib.sha256(b"new").hexdigest()
 
 
 def test_unreadable_tool_preserves_timestamp_as_fallback(tmp_path, monkeypatch):

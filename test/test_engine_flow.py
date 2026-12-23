@@ -1530,7 +1530,7 @@ def test_prepare_frontend_detail_returns_readiness_payload(tmp_path, capsys):
     assert any(item["label"] == "Sim Top" and item["value"] == "ecos_sim_top" for item in prepare["runtime"])
 
 
-def test_elab_frontend_detail_returns_readiness_and_hierarchy(tmp_path, capsys):
+def test_elab_frontend_detail_returns_readiness_and_hierarchy(tmp_path, capsys, rtl_check_commands):
     rtl = tmp_path / "chip_top.v"
     rtl.write_text(
         """
@@ -1804,7 +1804,21 @@ def test_workspace_create_rejects_removed_placeholder_soc_harness(tmp_path, monk
     assert load_workspace(str(tmp_path / "ws_catalog_soc")) is None
 
 
-def test_run_step_refreshes_stale_prepare_manifest(tmp_path):
+@pytest.fixture
+def rtl_check_commands(monkeypatch):
+    """Record the real elaboration and lint commands without requiring HDL tools."""
+    commands = []
+
+    def run_check(cmd, **kwargs):
+        commands.append(cmd)
+        return ToolResult(0, "")
+
+    monkeypatch.setattr("fecompiler.tools.slang.runner.run_tool", run_check)
+    monkeypatch.setattr("fecompiler.tools.verilator.lint.run_tool", run_check)
+    return commands
+
+
+def test_run_step_refreshes_stale_prepare_manifest(tmp_path, rtl_check_commands):
     old_soc = tmp_path / "old_soc.f"
     new_soc = tmp_path / "new_soc.f"
     cpu = tmp_path / "cpu.f"
@@ -1856,6 +1870,9 @@ def test_run_step_refreshes_stale_prepare_manifest(tmp_path):
     refreshed = json.loads(manifest.read_text(encoding="utf-8"))
     assert str(new_rtl) in refreshed["rtl_files"]
     assert str(old_rtl) not in refreshed["rtl_files"]
+    lint_cmd, = rtl_check_commands
+    assert "--lint-only" in lint_cmd
+    assert str(new_rtl) in lint_cmd and str(old_rtl) not in lint_cmd
 
 
 def test_workspace_load_repairs_old_frontend_soc_workspace_defaults(tmp_path, monkeypatch):
@@ -2181,8 +2198,8 @@ def test_sim_io_failure_recorded_and_cleared_on_retry(tmp_path, monkeypatch):
     assert "io_error" not in engine.get_step("sim", "verilator")["info"]
 
 
-def test_run_all_stops_at_sim_without_testbench(tmp_path):
-    engine, _ = _build_engine(tmp_path)
+def test_run_all_stops_at_sim_without_testbench(tmp_path, rtl_check_commands):
+    engine, ws = _build_engine(tmp_path)
     ok, reports = engine.run_all()
     assert ok is False
     assert len(reports) == len(DEFAULT_FLOW_STEPS)
@@ -2190,14 +2207,22 @@ def test_run_all_stops_at_sim_without_testbench(tmp_path):
     assert all(report["state"] == "Success" for report in reports[:-1])
     assert reports[-1]["step"] == "sim"
     assert reports[-1]["state"] == "Incomplete"
+    assert "testbench is not configured" in Path(reports[-1]["log_file"]).read_text()
+    elab, lint = rtl_check_commands
+    assert ws["origin_verilog"] in elab
+    assert "--lint-only" in lint and ws["origin_verilog"] in lint
 
 
-def test_run_all_with_rerun_stops_at_sim_without_testbench(tmp_path):
+def test_run_all_with_rerun_stops_at_sim_without_testbench(tmp_path, rtl_check_commands):
     engine, _ = _build_engine(tmp_path)
     engine.run_all()
-    ok, _ = engine.run_all(rerun=True)
+    first_run = rtl_check_commands.copy()
+    rtl_check_commands.clear()
+    ok, reports = engine.run_all(rerun=True)
     assert ok is False
     assert engine.get_step("sim", "verilator")["state"] == "Incomplete"
+    assert "testbench is not configured" in Path(reports[-1]["log_file"]).read_text()
+    assert len(first_run) == 2 and rtl_check_commands == first_run
 
 
 # ── load ───────────────────────────────────────────────────────────────────────
