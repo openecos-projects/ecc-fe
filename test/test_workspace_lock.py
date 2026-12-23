@@ -137,16 +137,22 @@ def test_failed_owner_write_releases_the_lock(tmp_path, monkeypatch, failure):
         assert json.loads(workspace_lock_path(directory).read_text())["pid"] == os.getpid()
 
 
-def test_acquire_reopens_a_lock_discarded_between_open_and_flock(tmp_path, monkeypatch):
+@pytest.mark.parametrize("replace", [False, True], ids=["unlinked", "replaced"])
+def test_acquire_reopens_a_lock_discarded_between_open_and_flock(tmp_path, monkeypatch, replace):
     directory = tmp_path / "workspace"
     lock = workspace_lock_path(directory)
     original = locks._open_lock_file
 
     def open_then_discard(path):
-        descriptor = original(path)
-        lock.unlink()
+        opened = original(path)
+        if replace:
+            # The old file still has a link, but other processes lock the new one.
+            lock.rename(tmp_path / "old.lock")
+            lock.touch()
+        else:
+            lock.unlink()
         monkeypatch.setattr(locks, "_open_lock_file", original)
-        return descriptor
+        return opened
 
     monkeypatch.setattr(locks, "_open_lock_file", open_then_discard)
     with workspace_lock(directory):
