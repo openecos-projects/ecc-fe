@@ -1699,6 +1699,9 @@ def status(command_input: CommandInput, context: CommandContext) -> CommandResul
             "runtime_s": step.get("runtime_s"),
             "peak_memory_mb": step.get("peak memory (mb)", 0),
         }
+        info = step.get("info")
+        if state != "success" and isinstance(info, dict) and info.get("previous_success_at"):
+            record["previous_success_at"] = info["previous_success_at"]
         if name in stale:
             record["stale"] = True
             record["stale_reason"] = stale[name]

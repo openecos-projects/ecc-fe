@@ -177,7 +177,7 @@ def test_invalid_selector_combinations_are_usage_errors(
 def _fake_engine_runs(monkeypatch) -> list[tuple[str, bool]]:
     executed: list[tuple[str, bool]] = []
 
-    def fake_run_step(self, step_name, rerun=False, *, observer=None):
+    def fake_run_step(self, step_name, rerun=False, *, observer=None, rerun_suffix=False):
         executed.append((step_name, rerun))
         return StateEnum.Success
 

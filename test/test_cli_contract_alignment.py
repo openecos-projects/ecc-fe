@@ -552,7 +552,8 @@ def test_application_run_from_executes_selected_suffix(
         lambda *args, **kwargs: True,
     )
 
-    def fake_run_step(self, step_name, rerun=False, *, observer=None):
+    def fake_run_step(self, step_name, rerun=False, *, observer=None, rerun_suffix=False):
+        assert rerun_suffix
         calls.append((step_name, rerun))
         return StateEnum.Success
 
