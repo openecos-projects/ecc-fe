@@ -349,7 +349,7 @@ def build_app() -> typer.Typer:
         project: ProjectOption = None,
         run_id: SavedRunOption = None,
         step: Annotated[
-            str | None, typer.Option("--step", help="Check one flow step")
+            str | None, typer.Option("--step", help="Check a flow step or a Review target such as review.timing")
         ] = None,
         json_output: JsonOption = False,
         jsonl: JsonlOption = False,
@@ -375,7 +375,7 @@ def build_app() -> typer.Typer:
         project: ProjectOption = None,
         run_id: SavedRunOption = None,
         step: Annotated[
-            str | None, typer.Option("--step", help="Check one flow step")
+            str | None, typer.Option("--step", help="Check a flow step or a Review target such as review.timing")
         ] = None,
         json_output: JsonOption = False,
         jsonl: JsonlOption = False,
@@ -1025,7 +1025,9 @@ def build_app() -> typer.Typer:
         workspace: WorkspaceOption = None,
         project: ProjectOption = None,
         run_id: RunIdOption = None,
-        step: Annotated[str | None, typer.Option("--step")] = None,
+        step: Annotated[
+            str | None, typer.Option("--step", help="List files for a flow step or Review target")
+        ] = None,
         json_output: JsonOption = False,
         jsonl: JsonlOption = False,
         plain: PlainOption = False,
@@ -1166,7 +1168,7 @@ def build_app() -> typer.Typer:
         project: ProjectOption = None,
         run_id: RunIdOption = None,
         step: Annotated[
-            str | None, typer.Option("--step", help="Explain this step")
+            str | None, typer.Option("--step", help="Explain a flow step or the latest diagnostic for a Review target")
         ] = None,
         limit: Annotated[
             int, typer.Option("--limit", help="How many causes to list")

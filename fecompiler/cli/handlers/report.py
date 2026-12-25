@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 from fecompiler.allflow.steps import step_directory, step_names
 from fecompiler.analysis.ci_export import exported_diagnostics, junit_xml, sarif_log
 from fecompiler.analysis.failure import FAILED_STATES, diagnose
-from fecompiler.analysis.review_checks import CORE_CHECKS, OPTIONAL_CHECKS, review_outcome
+from fecompiler.analysis.review_checks import CORE_CHECKS, OPTIONAL_CHECKS, REVIEW_TARGETS, review_outcome
 from fecompiler.cli.handlers.coverage_history import coverage_history
 from fecompiler.cli.core.inputs import (
     CommandInput,
@@ -210,22 +211,50 @@ def qor(command_input: CommandInput, context: CommandContext) -> CommandResult:
     )
 
 
+def _diagnostic_files(root: Path, selector: str | None) -> list[dict[str, object]]:
+    """List isolated reports newest first. Never follow a project-provided link."""
+    records = []
+    for folder in root.iterdir():
+        name, _, suffix = folder.name.partition("-")
+        if name not in REVIEW_TARGETS or (selector and name != selector):
+            continue
+        if not re.fullmatch(r"[a-z0-9_]+", suffix):
+            continue
+        path = folder / "review_fe" / "report" / "selected_review.json"
+        if any(p.is_symlink() for p in (folder, path.parent.parent, path.parent, path)):
+            continue
+        if not path.is_file():
+            continue
+        info = path.stat()
+        records.append({
+            "kind": "report_file", "step": name, "section": "diagnostic",
+            "path": str(path), "relative_path": str(path.relative_to(root)),
+            "bytes": info.st_size, "format": "json", "modified_ns": info.st_mtime_ns,
+            "view_cmd": f"cat {shlex.quote(str(path))}",
+        })
+    return sorted(records, key=lambda r: (r["modified_ns"], r["path"]), reverse=True)
+
+
 def files(command_input: CommandInput, context: CommandContext) -> CommandResult:
     assert isinstance(command_input, ReportFilesInput)
     loaded = _load_workspace(context.workspace_dir)
     if isinstance(loaded, CommandResult):
         return loaded
-    if command_input.step and command_input.step not in _FLOW_STEPS:
+    if command_input.step and command_input.step not in (*_FLOW_STEPS, *REVIEW_TARGETS):
         return CommandResult.err(
             [
                 error_record(
-                    "unknown_step", step=command_input.step, expected=list(_FLOW_STEPS)
+                    "unknown_step", step=command_input.step, expected=[*_FLOW_STEPS, *REVIEW_TARGETS]
                 )
             ],
             exit_code=2,
         )
     selected = [command_input.step] if command_input.step else list(_FLOW_STEPS)
     records: list[dict[str, object]] = []
+    if not command_input.step or command_input.step in REVIEW_TARGETS:
+        records.extend(_diagnostic_files(Path(context.workspace_dir), command_input.step))
+    if command_input.step in REVIEW_TARGETS:
+        selected = []
     for step in selected:
         for section, directory in _result_directories(
             Path(context.workspace_dir), step
@@ -770,12 +799,41 @@ def _case_commands(context: CommandContext, detail: dict, shown: list[dict]) -> 
         cause["case_cmd"] = command + " " + shlex.join([*flags, "--set", f"testbench.case={name}"])
 
 
+def _diagnostic_failure(context: CommandContext, selector: str) -> CommandResult:
+    reports = _diagnostic_files(Path(context.workspace_dir), selector)
+    rerun = disclosure_cmd(
+        f"ecc-fe run --only {selector}", context.workspace_dir if context.workspace_mode else None,
+        project=context.project, run_id=None if context.workspace_mode else context.run_id or "default",
+    )
+    if not reports:
+        return CommandResult.err([error_record("report_files_not_found", step=selector, remediation_cmd=rerun)])
+    path = Path(str(reports[0]["path"]))
+    try:
+        item = read_json_object(path)["selection"]
+        if (not isinstance(item, dict) or item.get("selector") != selector
+                or item.get("target") != REVIEW_TARGETS[selector]):
+            raise ValueError("Mismatched Review diagnostic")
+        check = item.get("blocked_by") or item["target"]
+        result = item["checks"][check]
+        outcome = item["outcome"]
+        if not isinstance(result, dict) or not isinstance(outcome, str) or not outcome:
+            raise ValueError("Invalid Review diagnostic")
+        reason = result.get("reason") or result["status"]
+    except (KeyError, TypeError, ValueError, OSError) as error:
+        return CommandResult.err([failure_record("invalid_review_report", error, path=str(path))])
+    return CommandResult.ok([{
+        "kind": "failure", "step": selector, "section": "diagnostic", "failed": outcome != "passed",
+        "state": outcome, "reason": f"{check}: {reason}", "detail": str(path),
+        "doctor_cmd": _doctor_cmd(context, selector), "rerun_cmd": rerun,
+    }])
+
+
 def failure(command_input: CommandInput, context: CommandContext) -> CommandResult:
     """Say why a step failed: the first failed step, or the one named."""
     assert isinstance(command_input, ReportFailureInput)
-    if command_input.step and command_input.step not in _FLOW_STEPS:
+    if command_input.step and command_input.step not in (*_FLOW_STEPS, *REVIEW_TARGETS):
         return CommandResult.err(
-            [error_record("unknown_step", step=command_input.step, expected=list(_FLOW_STEPS))],
+            [error_record("unknown_step", step=command_input.step, expected=[*_FLOW_STEPS, *REVIEW_TARGETS])],
             exit_code=2,
         )
     if command_input.limit < 1:
@@ -786,6 +844,8 @@ def failure(command_input: CommandInput, context: CommandContext) -> CommandResu
     loaded = _load_workspace(context.workspace_dir)
     if isinstance(loaded, CommandResult):
         return loaded
+    if command_input.step in REVIEW_TARGETS:
+        return _diagnostic_failure(context, command_input.step)
     _, flow = loaded
     states = {
         str(raw.get("name")): normalize_state(raw.get("state"))

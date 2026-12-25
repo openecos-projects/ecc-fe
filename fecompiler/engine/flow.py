@@ -277,7 +277,7 @@ class EngineFlow:
         provenance = build_step_provenance(self.workspace, ws_step.name, ws_step.tool, upstream)
         provenance["started_at"] = _utc_now()
         self._clear_step_stale(flow_step)
-        downstream = self._mark_downstream_stale(step_name, "upstream step is being rerun")
+        downstream = self._mark_downstream_stale(step_name, "upstream step was restarted")
         start = time.time()
         # Persist the whole invalidation before removing any old reports.
         # Even the first unlink can fail or be interrupted.

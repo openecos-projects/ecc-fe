@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fecompiler.allflow.profile import flow_steps as profile_flow_steps
 from fecompiler.allflow.steps import PROGRAM_TOOLS, builds_programs, find_step_definition, step_directory, step_names
-from fecompiler.analysis.review_checks import REVIEW_TARGETS
+from fecompiler.analysis.review_checks import OPTIONAL_CHECKS, REVIEW_TARGETS
 from fecompiler.application.events import workspace_event_sink
 from fecompiler.application.sim_config import _apply_default_soc_runtime_options, preview_cpu_test_args
 from fecompiler.application.workspace_service import workspace_application
@@ -1286,13 +1286,15 @@ def check(command_input: CommandInput, context: CommandContext) -> CommandResult
 
 def doctor(command_input: CommandInput, context: CommandContext) -> CommandResult:
     assert isinstance(command_input, DoctorInput)
-    if command_input.step and command_input.step not in _FLOW_STEPS:
+    target = REVIEW_TARGETS.get(command_input.step or "")
+    step = "review" if target else command_input.step
+    if step and step not in _FLOW_STEPS:
         return CommandResult.err(
             [
                 error_record(
                     "unknown_step",
                     step=command_input.step,
-                    expected=list(_FLOW_STEPS),
+                    expected=[*_FLOW_STEPS, *REVIEW_TARGETS],
                 )
             ],
             exit_code=2,
@@ -1332,15 +1334,22 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
     if settings and not rtl:
         # Resolve newly installed resources on the in-memory copy only.
         _apply_default_soc_runtime_options(settings)
-    check_review = command_input.step in (None, "", "review")
-    library = settings.get("review_liberty") if check_review else None
-    equivalence = check_review and str(settings.get("review_equivalence")).lower() == "true"
-    timing = check_review and str(settings.get("review_timing")).lower() == "true"
-    power = check_review and str(settings.get("review_power")).lower() == "true"
+    # Single checks enable only the chosen consumer, regardless of saved switches.
+    def requested(name: str) -> bool:
+        if target:
+            return target == name
+        return step in (None, "", "review") and str(settings.get("review_" + name)).lower() == "true"
+
+    equivalence, timing, power = (requested(name) for name in ("equivalence", "timing", "power"))
+    library = settings.get("review_liberty") if step in (None, "", "review") else None
+    if target and target not in OPTIONAL_CHECKS:
+        library = None
     files = []
-    if library or equivalence or timing or power:
+    if library or target == "mapping" or equivalence or timing or power:
         files.append(("review.liberty", "Standard-cell library", library))
-    if timing or power:
+    if timing or power or target == "rtl_buddy_cdc" or (
+        target == "clockcross" and (settings.get("review_sdc") or settings.get("review_sync_groups"))
+    ):
         files.append(("review.sdc", "Timing constraints", settings.get("review_sdc")))
     if power and (settings.get("review_power_vcd") or settings.get("review_power_scope")):
         from fecompiler.tools.review.power import valid_power_scope
@@ -1358,12 +1367,18 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         record = {"kind": "doctor_check", "check": key, "required": True, "label": label}
         try:
             if not setting:
-                feature = "review.power" if power else "review.timing" if timing else "review.equivalence"
+                feature = command_input.step if target else (
+                    "review.power" if power else "review.timing" if timing else "review.equivalence"
+                )
                 raise ValueError(f"{feature} requires {key}")
             resolve = resolve_liberty if key == "review.liberty" else resolve_config_path
             path = resolve(settings, str(setting))
             if not path.is_file() or not path.stat().st_size:
                 raise ValueError(f"missing or empty {label} file: {path}")
+            if key == "review.sdc" and (timing or power):
+                from fecompiler.tools.review.timing import _constraints
+
+                _constraints(path.read_text(encoding="utf-8"))
         except (OSError, RuntimeError, ValueError) as error:
             records.append({**record, "status": "fail", "error": str(error)})
         else:
@@ -1379,7 +1394,13 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                 "kind": "doctor_check", "check": "testbench.coverage_plan", "required": True,
                 "status": "fail", "label": "RTL functional coverage plan", "error": str(error),
             })
-    relevant = _doctor_requirements(command_input.step, steps)
+    relevant = _doctor_requirements(step, steps)
+    if target:
+        needed = set() if target == "source" else {"yosys"}
+        if target in ("clockcross", "rtl_buddy_cdc"):
+            needed.add(target.replace("_", "-"))
+        relevant = tuple((key, label, commands, True)
+                         for key, label, commands, _ in relevant if key in needed)
     if command_input.step == "sim" and rtl.get("testbench_stimulus") in ("auto", "fifo"):
         relevant = _doctor_requirements("elab") + relevant
     gate = (command_input.step in (None, "", "sim")
@@ -1543,7 +1564,7 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
         )
 
     if not rtl and (settings or not command_input.step):
-        contract = check_workspace_contracts(settings, command_input.step) if settings else check_catalog_contracts()
+        contract = check_workspace_contracts(settings, step) if settings else check_catalog_contracts()
         record = {
             "kind": "doctor_check",
             "check": "frontend_catalog",
