@@ -181,6 +181,8 @@ def test_root_version_json_matches_ecc_schema(monkeypatch, tmp_path, capsys) -> 
     assert payload["schema_version"] == 1
     assert payload["runtime"] == "ECC-FE CLI"
     assert "ecc_fe" in payload
+    assert "review.timing" in payload["review_targets"]
+    assert Path(payload["runtime_path"]).is_absolute()
 
 
 def test_init_defaults_to_runnable_catalog_core(monkeypatch, tmp_path, capsys) -> None:
@@ -482,7 +484,12 @@ def test_doctor_uses_actionable_tool_specific_remediation(
 ) -> None:
     _isolate_xdg(monkeypatch, tmp_path)
     monkeypatch.setenv("PATH", str(tmp_path))
-    for key in ("VERILATOR", "ECOS_VERILATOR", "VERILATOR_ROOT", "MAKEFLAGS"):
+    # Simulate absent tools even when an earlier CLI call discovered the host suite.
+    for key in (
+        "VERILATOR", "ECOS_VERILATOR", "VERILATOR_ROOT", "MAKEFLAGS", "RISCV_PREFIX",
+        "YOSYS", "ECOS_YOSYS", "ECOS_OSS_CAD_BIN", "CHIPCOMPILER_OSS_CAD_DIR",
+        "ECOS_ELECTRON_OSS_CAD_DIR", "ECOS_OSS_CAD_DIR",
+    ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(cli_commands, "_find_executable", lambda candidates: None)
 

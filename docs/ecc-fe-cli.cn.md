@@ -755,6 +755,21 @@ ecc-fe run --run-id full --only review.power
 每次诊断保留一个新的 `review.<目标>-*/` 目录。单项报告不更新完整 Review 或
 交接证据。需要刷新正式结果时执行 `ecc-fe run --workspace ./work --only review --force`。
 
+`ecc-fe version --json` 的 `runtime_path` 和 `review_targets` 分别显示当前使用的前端位置及支持的单项检查。
+通过 `ecc fe version --json` 可核对两个入口是否使用同一份前端。
+
+```bash
+ecc-fe doctor --workspace ./work --step review.timing
+ecc-fe check --workspace ./work --step review.timing
+ecc-fe report files --workspace ./work --step review.timing
+ecc-fe report failure --workspace ./work --step review.timing
+```
+
+预检按显式选择的目标检查依赖。时序与功耗预检只解析受支持的单时钟 SDC 语法，
+实际端口及路径覆盖仍需运行分析。单项报告按修改时间从新到旧列出，标为 `diagnostic`。
+按单项目标查询失败原因时读取最近一份报告，可能对应旧输入。省略目标时，
+`report failure` 只检查正式流程。
+
 ### 提前估算标准单元面积
 
 在项目目录中指定一个 Liberty 标准单元库（`.lib`）。库中定义了门和触发器的功能及面积。

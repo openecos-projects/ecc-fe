@@ -96,3 +96,57 @@ def test_crossings_share_one_checker_and_preserve_violations(workspace, capsys, 
     code, records = call(capsys, "run", "--workspace", str(workspace), "--only", f"review.{target}")
     assert code == 1
     assert records[0]["selection"]["outcomes"] == {"yosys_precheck": "passed", "clockcross": "violations"}
+
+
+@pytest.mark.parametrize("command", ["check", "doctor"])
+def test_diagnostic_checks_only_its_inputs(workspace, capsys, command):
+    path = workspace / "home/parameters.json"
+    sdc = workspace / "clock.sdc"
+    sdc.write_text("set period 5\ncreate_clock -period $period [get_ports clk]\n")
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), review_power=True,
+                                   review_sdc=str(sdc), review_equivalence=True)))
+    args = (command, "--workspace", str(workspace), "--step")
+    code, rows = call(capsys, *args, "review.timing")
+    checks = {row.get("check"): row for row in rows}
+    assert code == 1
+    assert checks["review.liberty"]["error"] == "review.timing requires review.liberty"
+    assert "line 1" in checks["review.sdc"]["error"]
+    assert "sta" in checks and "eqy" not in checks and "clockcross" not in checks
+    for name, required in (("mapping", {"review.liberty", "yosys"}), ("source", set()),
+                           ("cdc", {"yosys", "clockcross"}), ("power", {"sta", "review.sdc"}),
+                           ("rtl_buddy_cdc", {"yosys", "rtl-buddy-cdc", "review.sdc"})):
+        _, rows = call(capsys, *args, "review." + name)
+        checks = {row.get("check"): row for row in rows}
+        assert all(checks[key]["required"] for key in required)
+        if name == "source":
+            assert not {"review.liberty", "yosys", "review.sdc"} & checks.keys()
+        if name == "rtl_buddy_cdc":
+            assert checks["review.sdc"]["status"] == "pass"
+    sdc.write_text("create_clock -period 5 [get_ports clk]\n")
+    _, rows = call(capsys, *args, "review")
+    assert next(row for row in rows if row.get("check") == "review.sdc")["status"] == "pass"
+
+
+def test_diagnostic_reports_separate_from_flow(workspace, capsys, monkeypatch):
+    monkeypatch.setattr(selected, "run_structural_probe", lambda *_a, **_k: {"status": "success"})
+    common = ("--workspace", str(workspace))
+    selector = "review.timing"
+    step = ("--step", selector)
+    code, rows = call(capsys, "report", "failure", *common, *step)
+    assert code == 1 and rows[0]["error"] == "report_files_not_found"
+    for _ in range(2):
+        code, rows = call(capsys, "run", *common, "--only", selector)
+        assert code == 1
+    latest = Path(rows[0]["report"])
+    (workspace / "review.timing-link").symlink_to(latest.parents[2], target_is_directory=True)
+    code, rows = call(capsys, "report", "files", *common, *step)
+    assert code == 0 and len(rows) == 2 and rows[0]["path"] == str(latest)
+    assert all(row["section"] == "diagnostic" for row in rows)
+    code, rows = call(capsys, "report", "failure", *common, *step)
+    assert code == 0 and rows[0]["failed"] and "mapping" in rows[0]["reason"]
+    assert "--only review.timing" in rows[0]["rerun_cmd"]
+    code, rows = call(capsys, "report", "failure", *common)
+    assert code == 0 and not rows[0]["failed"]
+    latest.write_text("{}")
+    code, rows = call(capsys, "report", "failure", *common, *step)
+    assert code == 1 and rows[0]["error"] == "invalid_review_report"
