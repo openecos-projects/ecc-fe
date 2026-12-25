@@ -92,6 +92,7 @@ from fecompiler.cli.workspace_access import (
     workspace_markers,
 )
 from fecompiler.data.step import StateEnum
+from fecompiler.data.project_files import project_files
 from fecompiler.data.workspace import (
     UnsupportedWorkspaceSchemaError,
     WorkspaceDataError,
@@ -286,9 +287,13 @@ def _init_project(command_input: InitInput) -> CommandResult:
         if workspace is None:
             raise ProjectConfigError("Created project template cannot be loaded")
         parameters = read_json_object(Path(workspace["parameters_path"]))
-        config = create_project_config(
-            str(project_dir), parameters, project_layout=True
-        )
+        selected = []
+        if parameters.get("frontend_design_kind") == "generic_rtl":
+            selected = [str(Path(path).expanduser().resolve()) for path in command_input.rtl]
+        with project_files(project_dir, seed_dir, selected):
+            config = create_project_config(
+                str(project_dir), parameters, project_layout=True
+            )
     except (OSError, TypeError, ValueError, ProjectConfigError) as error:
         _remove_created(created, scratch)
         return CommandResult.err(
