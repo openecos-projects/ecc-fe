@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 
-def atomic_write_text(path: str | Path, content: str) -> None:
+def atomic_write_text(
+    path: str | Path, content: str, *, before_replace: Callable[[], object] | None = None
+) -> None:
     """Replace *path* with *content* so readers never observe a partial file.
 
     The content is written to a temporary sibling, flushed to disk, and renamed
@@ -27,9 +30,12 @@ def atomic_write_text(path: str | Path, content: str) -> None:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
+        if before_replace is not None:
+            before_replace()
         os.replace(temporary, destination)
-    finally:
+    except BaseException:
         temporary.unlink(missing_ok=True)
+        raise
 
 
 def atomic_write_json(path: str | Path, value: Any, *, indent: int = 2) -> None:

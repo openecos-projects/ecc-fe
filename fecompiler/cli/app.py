@@ -110,6 +110,11 @@ def build_app() -> typer.Typer:
         help="Show the steps of the flow and what each one is made of.",
         no_args_is_help=True,
     )
+    project_app = typer.Typer(
+        help="Inspect frontend project inputs before running.",
+        no_args_is_help=True,
+        add_completion=False,
+    )
     runs_app = typer.Typer(
         add_completion=False,
         help="List and delete the runs of a project.",
@@ -1328,6 +1333,35 @@ def build_app() -> typer.Typer:
             flow_handlers.show_step,
         )
 
+    from fecompiler.cli.project.source_commands import register_source_commands
+
+    register_source_commands(project_app)
+
+    @project_app.command("inspect", help="Show a project's inputs without creating a run.")
+    def project_inspect_command(
+        project: ProjectOption = None,
+        workspace: WorkspaceOption = None,
+        json_output: JsonOption = False,
+        jsonl: JsonlOption = False,
+        plain: PlainOption = False,
+    ) -> None:
+        from fecompiler.cli.core.records import error_record
+        from fecompiler.cli.core.types import CommandResult
+        from fecompiler.cli.project.inspect import inspect_project
+        from fecompiler.cli.rendering.render import render_result
+
+        # Normal execution can relocate a moved project. Inspection must never write.
+        mode = output_mode(json_output=json_output, jsonl=jsonl, plain=plain)
+        if project is not None and workspace is not None:
+            result = CommandResult.err([error_record("project_workspace_conflict")], exit_code=2)
+        else:
+            try:
+                result = CommandResult.ok([inspect_project(workspace or project or ".")])
+            except (OSError, TypeError, ValueError) as error:
+                result = CommandResult.err([error_record("invalid_project", reason=str(error))])
+        render_result("project.inspect", result, mode)
+        raise typer.Exit(code=result.exit_code)
+
     @runs_app.command("list", help="List the runs of a project with their state.")
     def runs_list_command(
         project: ProjectOption = None,
@@ -1389,6 +1423,7 @@ def build_app() -> typer.Typer:
     app.add_typer(catalog_app, name="catalog")
     app.add_typer(soc_app, name="soc")
     app.add_typer(report_app, name="report")
+    app.add_typer(project_app, name="project")
     app.add_typer(runs_app, name="runs")
     app.add_typer(flow_app, name="flow")
     return app

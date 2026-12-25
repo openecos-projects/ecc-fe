@@ -35,8 +35,8 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from fecompiler.resources import resolve_thirdparty_path
@@ -80,6 +80,9 @@ class Filelist:
     # Entries that were read and not acted on, as written.
     unsupported: tuple[str, ...] = ()
 
+    # First referring filelist, including nested and missing entries.
+    origins: dict[Path, Path] = field(default_factory=dict, compare=False, repr=False)
+
     @property
     def headers(self) -> tuple[Path, ...]:
         """The headers among :attr:`files`; they are included, not compiled."""
@@ -114,10 +117,12 @@ def library_files(directory: Path, extensions: Sequence[str]) -> list[Path]:
     ]
 
 
-def parse_filelist(path: str | Path) -> Filelist:
+def parse_filelist(
+    path: str | Path, *, read_list: Callable[[Path], str] | None = None
+) -> Filelist:
     """Parse *path* and every filelist it nests."""
     root = _resolve(Path.cwd(), str(path)) or Path(str(path))
-    collected = _Collected()
+    collected = _Collected(read_list)
     _visit(root, collected)
     return Filelist(
         path=root,
@@ -130,6 +135,7 @@ def parse_filelist(path: str | Path) -> Filelist:
         libexts=tuple(dict.fromkeys(collected.libexts)),
         missing_incdirs=tuple(dict.fromkeys(collected.missing_incdirs)),
         unsupported=tuple(collected.unsupported),
+        origins=collected.origins,
     )
 
 
@@ -174,7 +180,9 @@ def is_rtl_path_token(token: str) -> bool:
 
 
 class _Collected:
-    def __init__(self) -> None:
+    def __init__(self, read_list: Callable[[Path], str] | None) -> None:
+        self.read_list = read_list
+        self.origins: dict[Path, Path] = {}
         self.visited: set[Path] = set()
         self.filelists: list[Path] = []
         self.files: list[Path] = []
@@ -186,8 +194,9 @@ class _Collected:
         self.libdirs: list[Path] = []
         self.libexts: list[str] = []
 
-    def add_libdir(self, base: Path, value: str) -> None:
-        path = _resolve(base, value)
+    def add_libdir(self, filelist: Path, value: str) -> None:
+        path = _resolve(filelist.parent, value)
+        self.origins.setdefault(path or Path(value), filelist)
         if path is None:
             self.missing_incdirs.append(Path(value))
             return
@@ -195,8 +204,9 @@ class _Collected:
         if not path.is_dir():
             self.missing_incdirs.append(path)
 
-    def add_incdir(self, base: Path, value: str) -> None:
-        path = _resolve(base, value)
+    def add_incdir(self, filelist: Path, value: str) -> None:
+        path = _resolve(filelist.parent, value)
+        self.origins.setdefault(path or Path(value), filelist)
         if path is None:
             self.missing_incdirs.append(Path(value))
             return
@@ -206,8 +216,9 @@ class _Collected:
         if not path.is_dir():
             self.missing_incdirs.append(path)
 
-    def add_file(self, base: Path, value: str) -> None:
-        path = _resolve(base, value)
+    def add_file(self, filelist: Path, value: str) -> None:
+        path = _resolve(filelist.parent, value)
+        self.origins.setdefault(path or Path(value), filelist)
         if path is None:
             self.missing.append(Path(value))
         elif path.is_file():
@@ -221,14 +232,15 @@ def _visit(filelist: Path, collected: _Collected) -> None:
         return
     collected.visited.add(filelist)
     try:
-        lines = filelist.read_text(encoding="utf-8", errors="ignore").splitlines()
+        content = (collected.read_list(filelist) if collected.read_list
+                   else filelist.read_text(encoding="utf-8", errors="ignore"))
     except OSError:
         collected.missing.append(filelist)
         return
     collected.filelists.append(filelist)
 
     base = filelist.parent
-    for raw_line in lines:
+    for raw_line in content.splitlines():
         tokens = filelist_tokens(raw_line)
         index = 0
 
@@ -252,6 +264,7 @@ def _visit(filelist: Path, collected: _Collected) -> None:
                 if nested is None:
                     continue
                 nested_path = _resolve(base, nested)
+                collected.origins.setdefault(nested_path or Path(nested), filelist)
                 if nested_path is None:
                     collected.missing.append(Path(nested))
                 elif nested_path.is_file():
@@ -261,13 +274,13 @@ def _visit(filelist: Path, collected: _Collected) -> None:
             elif token.startswith(_INCDIR):
                 for item in token.removeprefix(_INCDIR).split("+"):
                     if item.strip():
-                        collected.add_incdir(base, item)
+                        collected.add_incdir(filelist, item)
             elif token in _INCDIR_OPTIONS:
                 value = value_after(token)
                 if value is not None:
-                    collected.add_incdir(base, value)
+                    collected.add_incdir(filelist, value)
             elif token.startswith("-I") and len(token) > 2:
-                collected.add_incdir(base, token[2:])
+                collected.add_incdir(filelist, token[2:])
             elif token.startswith(_DEFINE):
                 collected.defines.extend(
                     item.strip()
@@ -283,11 +296,11 @@ def _visit(filelist: Path, collected: _Collected) -> None:
             elif token == _LIBRARY_FILE_OPTION:
                 value = value_after(token)
                 if value is not None:
-                    collected.add_file(base, value)
+                    collected.add_file(filelist, value)
             elif token == _LIBDIR_OPTION:
                 value = value_after(token)
                 if value is not None:
-                    collected.add_libdir(base, value)
+                    collected.add_libdir(filelist, value)
             elif token.startswith(_LIBEXT):
                 collected.libexts.extend(
                     item.strip()
@@ -302,7 +315,7 @@ def _visit(filelist: Path, collected: _Collected) -> None:
             elif token.startswith(("+", "-")):
                 collected.unsupported.append(token)
             elif Path(token).suffix.lower() in RTL_SUFFIXES:
-                collected.add_file(base, token)
+                collected.add_file(filelist, token)
             else:
                 collected.unsupported.append(token)
 
