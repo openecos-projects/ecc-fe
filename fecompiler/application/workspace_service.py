@@ -781,6 +781,7 @@ def _run_flow(args: argparse.Namespace) -> CliResult:
                 args.rerun
                 or (from_step and workspace_step.name == from_step)
             ),
+            rerun_suffix=bool(from_step),
             observer=observer,
         )
         report = _step_report_payload(workspace, workspace_step, state)

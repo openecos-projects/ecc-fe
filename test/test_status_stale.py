@@ -379,3 +379,80 @@ def test_engine_and_status_agree_on_what_is_stale(workspace_dir) -> None:
     engine = EngineFlow(workspace=workspace)
     engine.refresh_stale_states()
     assert [step["state"] for step in engine.flow["steps"]] == ["Unstart"] * 5
+
+
+def _completed_flow(directory):
+    engine = EngineFlow(load_workspace(str(directory)))
+    engine.create_step_workspaces()
+    assert engine.run_step("prepare").value == "Success"
+    _mark_succeeded(directory, 4)
+    engine.load()
+    return engine
+
+
+def test_identical_rerun_revalidates_unchanged_suffix(workspace_dir, monkeypatch):
+    engine = _completed_flow(workspace_dir)
+    path = _flow_path(workspace_dir)
+    before = json.loads(path.read_text())["steps"]
+    run = engine._run_single_step
+
+    def observe(step):
+        pending = json.loads(path.read_text())["steps"]
+        assert pending[0]["state"] == "Ongoing"
+        assert all(s["info"]["stale"] and "provenance" not in s for s in pending[1:4])
+        run(step)
+
+    monkeypatch.setattr(engine, "_run_single_step", observe)
+    assert engine.run_step("prepare", rerun=True).value == "Success"
+    after = json.loads(path.read_text())["steps"]
+    assert after[0]["provenance"]["started_at"] != before[0]["provenance"].get("started_at")
+    assert after[1:] == before[1:]
+    assert not engine.refresh_stale_states()
+
+
+@pytest.mark.parametrize("changed", ["prepare", "elab", "rtl"])
+def test_rerun_cannot_restore_a_changed_chain(workspace_dir, monkeypatch, changed):
+    engine = _completed_flow(workspace_dir)
+    write_qor = engine._write_step_qor
+
+    def modify(step, success):
+        write_qor(step, success)
+        if changed == "rtl":
+            _edit_rtl(workspace_dir)
+        else:
+            path = Path(engine.get_workspace_step(changed).report["step"])
+            path.write_text("changed during execution")
+
+    monkeypatch.setattr(engine, "_write_step_qor", modify)
+    assert engine.run_step("prepare", rerun=True).value == "Success"
+    steps = json.loads(_flow_path(workspace_dir).read_text())["steps"]
+    first = 2 if changed == "elab" else 1
+    if first == 2:
+        assert steps[1]["state"] == "Success"
+    assert all(s["info"]["stale"] and "provenance" not in s for s in steps[first:4])
+
+
+@pytest.mark.parametrize("interruption", [False, True])
+def test_failed_rerun_retains_only_historical_success(workspace_dir, monkeypatch, capsys, interruption):
+    engine = _completed_flow(workspace_dir)
+    for step in engine.flow["steps"][:4]:
+        step["provenance"]["finished_at"] = "2026-01-01T00:00:00+00:00"
+    engine.save()
+
+    def fail(step):
+        if interruption:
+            raise KeyboardInterrupt()
+        raise RuntimeError("failed prepare")
+
+    monkeypatch.setattr(engine, "_run_single_step", fail)
+    if interruption:
+        with pytest.raises(KeyboardInterrupt):
+            engine.run_step("prepare", rerun=True)
+    else:
+        assert engine.run_step("prepare", rerun=True).value == "Incomplete"
+    engine.load()
+    assert engine.flow["steps"][0]["state"] == "Incomplete"
+    assert all(s["info"]["stale"] for s in engine.flow["steps"][1:4])
+    assert all("provenance" not in s for s in engine.flow["steps"][:4])
+    _, records = _status(capsys, workspace_dir)
+    assert all(s["previous_success_at"] == "2026-01-01T00:00:00+00:00" for s in records[1:5])

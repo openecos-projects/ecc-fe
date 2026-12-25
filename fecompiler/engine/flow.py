@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import signal
 import time
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -257,6 +258,7 @@ class EngineFlow:
         rerun: bool = False,
         *,
         observer: Any | None = None,
+        rerun_suffix: bool = False,
     ) -> StateEnum:
         ws_step = self.get_workspace_step(step_name)
         if ws_step is None:
@@ -276,14 +278,25 @@ class EngineFlow:
         upstream = self._upstream_provenance(step_name)
         provenance = build_step_provenance(self.workspace, ws_step.name, ws_step.tool, upstream)
         provenance["started_at"] = _utc_now()
+        # A forced single step can reproduce its previously verified result.
+        # Keep candidates in memory only. A crash must never publish them as current.
+        previous = flow_step.get("provenance")
+        candidates: dict[str, dict[str, Any]] = {}
+        if previous and flow_step["state"] == StateEnum.Success.value and not rerun_suffix:
+            steps = self.flow["steps"]
+            for step in steps[steps.index(flow_step) + 1:]:
+                if step["state"] != StateEnum.Success.value:
+                    break
+                candidates[step["name"]] = deepcopy(step)
         self._clear_step_stale(flow_step)
+        _remember_success(flow_step)
         downstream = self._mark_downstream_stale(step_name, "upstream step was restarted")
         start = time.time()
         # Persist the whole invalidation before removing any old reports.
         # Even the first unlink can fail or be interrupted.
         self._start_step(ws_step, observer, start)
         try:
-            self._clear_invalidated_outputs(downstream)
+            self._clear_invalidated_outputs([s for s in downstream if s["name"] not in candidates])
             clear_step_qor(ws_step.directory)
             initial_qor_source_revision = step_qor_source_revision(ws_step)
         except BaseException as error:
@@ -301,6 +314,7 @@ class EngineFlow:
         restore_signal_handlers = _install_interruption_handlers()
         from fecompiler.runtime.subflow_events import subflow_observer
 
+        pending_steps = self.flow["steps"]
         try:
             with subflow_observer(observer):
                 self._run_single_step(ws_step)
@@ -311,6 +325,8 @@ class EngineFlow:
                 provenance["finished_at"] = _utc_now()
                 provenance["output_fingerprint"] = step_output_fingerprint(ws_step)
                 flow_step["provenance"] = provenance
+                if candidates:
+                    self.flow["steps"] = self._verified_steps(flow_step, previous, candidates)
                 self._finish_step(ws_step, StateEnum.Success, runtime)
                 self._flow_logger.info("[SUCCESS] %-20s  elapsed=%s", step_name, runtime)
                 return StateEnum.Success
@@ -318,6 +334,7 @@ class EngineFlow:
             self._flow_logger.warning("[FAILED]  %-20s  elapsed=%s", step_name, runtime)
             return StateEnum.Incomplete
         except Exception as error:
+            self.flow["steps"] = pending_steps
             runtime = _format_runtime(time.time() - start)
             if isinstance(error, OSError):
                 flow_step["info"]["io_error"] = str(error)
@@ -335,6 +352,7 @@ class EngineFlow:
             self._flow_logger.error("[ERROR]   %-20s  elapsed=%s", step_name, runtime)
             return StateEnum.Incomplete
         except BaseException as exc:
+            self.flow["steps"] = pending_steps
             runtime = _format_runtime(time.time() - start)
             clear_step_qor(ws_step.directory)
             self._finish_step(ws_step, StateEnum.Incomplete, runtime)
@@ -390,6 +408,29 @@ class EngineFlow:
                 upstream = None
         return upstream
 
+    def _verified_steps(
+        self,
+        step: dict[str, Any],
+        previous: dict[str, Any],
+        candidates: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Check the entire proposed chain before publishing any restored results."""
+        current = step["provenance"]
+        steps = self.flow["steps"]
+        if (
+            previous["signature"] == current["signature"]
+            and previous["output_fingerprint"] == current["output_fingerprint"]
+        ):
+            proposed = [candidates.get(s["name"], s) for s in steps]
+            # Validate against the just-finished step, not its in-progress marker.
+            proposed[steps.index(step)] = dict(step, state=StateEnum.Success.value, info={})
+            invalid = {s["name"] for s, _, _ in stale_steps(self.workspace, proposed)}
+        else:
+            invalid = set(candidates)
+        discarded = [s for s in steps if s["name"] in candidates and s["name"] in invalid]
+        self._clear_invalidated_outputs(discarded)
+        return [s if s["name"] in invalid else candidates.get(s["name"], s) for s in steps]
+
     def _mark_downstream_stale(self, step_name: str, reason: str) -> list[dict[str, Any]]:
         found = False
         invalidated = []
@@ -422,6 +463,7 @@ class EngineFlow:
         )
         if already_stale:
             return False
+        _remember_success(step)
         step["state"] = StateEnum.Unstart.value
         _forget_result(step)
         info.update({"stale": True, "stale_reason": reason, "stale_from": stale_from})
@@ -445,6 +487,16 @@ class EngineFlow:
         for key in ("stale", "stale_reason", "stale_from"):
             info.pop(key, None)
         step["info"] = info
+
+
+def _remember_success(step: dict[str, Any]) -> None:
+    """Keep the last completion time for display only, never as proof of success."""
+    proof = step.get("provenance")
+    info = step.get("info")
+    if step.get("state") == StateEnum.Success.value and isinstance(proof, dict) and isinstance(info, dict):
+        finished = proof.get("finished_at")
+        if isinstance(finished, str) and finished:
+            info["previous_success_at"] = finished
 
 
 def _forget_result(step: dict[str, Any]) -> None:
