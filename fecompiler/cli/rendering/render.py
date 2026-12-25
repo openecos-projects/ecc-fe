@@ -47,6 +47,18 @@ def _render_text(
     records = [record for record in result.records if record.get("kind") != "error"]
     if command == "resource.env" and len(records) == 1 and "content" in records[0]:
         print(str(records[0]["content"]), file=target)
+    elif command == "project.inspect" and records:
+        print("[project.inspect]", file=target)
+        record = records[0]
+        _render_fields({k: v for k, v in record.items() if k not in {"files", "selection"}}, target)
+        order = 0
+        for entry in record.get("files", []):
+            label = entry["role"]
+            if label == "source":
+                order += 1
+                label = f"source {order}"
+            origin = f" (from {entry['origin']})" if entry["origin"] else ""
+            print(f"  {label}: {entry['path']}{origin}", file=target)
     elif command == "report.qor" and records:
         _render_qor_text(records[0], target)
     elif command in _COMPACT_TEXT and records:

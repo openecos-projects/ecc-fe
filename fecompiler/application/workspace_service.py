@@ -464,6 +464,12 @@ def _create_request(request: dict[str, Any], base_dir: Path) -> CliResult:
     except ValueError as exc:
         raise WorkspaceCliError("create_workspace", "failed", str(exc)) from exc
     normalized["frontend_design_kind"] = design_kind
+    if "rtl_import_mode" in normalized or "rtl_preserve_structure" in normalized:
+        if (design_kind != GENERIC_RTL or not normalized.get("rtl_list")
+                or Path(normalized.get("directory", "")).parts[-2:] == (".ecc-fe", "template")
+                or normalized.get("rtl_import_mode", "link") not in ("link", "copy")
+                or not isinstance(normalized.get("rtl_preserve_structure", True), bool)):
+            raise WorkspaceCliError("create_workspace", "failed", "Invalid RTL import options")
 
     if design_kind == GENERIC_RTL:
         _validate_generic_create_request(normalized)
@@ -626,6 +632,8 @@ def _create_locked_workspace(
         sim_coremark_has_float=_normalize_bool(normalized.get("sim_coremark_has_float", False)),
         sim_coremark_use_difftest=_normalize_bool(normalized.get("sim_coremark_use_difftest", False)),
         rtl_list=_normalize_str_list(normalized.get("rtl_list", [])),
+        rtl_import_mode=normalized.get("rtl_import_mode", "link"),
+        rtl_preserve_structure=normalized.get("rtl_preserve_structure", True),
     )
     try:
         workspace = create_workspace(spec)

@@ -6,11 +6,12 @@ import json
 import os
 import shlex
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from fecompiler.data.step import StateEnum
+from fecompiler.data.project_files import project_files
 from fecompiler.allflow.profile import (
     CPU_CORE,
     GENERIC_RTL,
@@ -235,6 +236,8 @@ class CreateWorkspaceData:
     sim_coremark_use_difftest: bool = False
     rtl_list: list[str] = field(default_factory=list)
     frontend_design_kind: str = CPU_CORE
+    rtl_import_mode: str = "link"
+    rtl_preserve_structure: bool = True
 
     @property
     def project_dir(self) -> Path:
@@ -269,10 +272,36 @@ def create_workspace(spec: CreateWorkspaceData) -> dict[str, Any]:
         (project_dir / d).mkdir(exist_ok=True)
 
     parameters = _build_parameters(spec)
-    _prepare_origin(project_dir, spec, parameters)
-    _write_home_files(project_dir, parameters)
-
-    return load_workspace(str(project_dir))
+    # Project templates publish links in the parent project, never inside a run.
+    selected = []
+    if (spec.frontend_design_kind == GENERIC_RTL and spec.rtl_list
+            and project_dir.parts[-2:] != (".ecc-fe", "template")):
+        selected = [str(Path(path).expanduser().resolve()) for path in spec.rtl_list]
+    if parameters.get("rtl_revision") and not parameters.get("rtl_project_root"):
+        raise ValueError("A pinned RTL revision requires its Studio project.")
+    if parameters.get("rtl_project_root"):
+        from fecompiler.data.rtl_project import studio_inputs
+        if not selected:
+            raise ValueError("Studio RTL versions require a managed source list.")
+        with studio_inputs(project_dir, parameters, selected, spec.rtl_import_mode,
+                           spec.rtl_preserve_structure) as inputs:
+            if parameters.get("rtl_revision"):
+                spec = replace(spec, rtl_list=inputs)
+            else:
+                listing = project_dir.parent / ".ecos/origin/.rtl_sources.f"
+                spec = replace(spec, rtl_list=[], filelist=str(listing))
+            _prepare_origin(project_dir, spec, parameters)
+            _write_home_files(project_dir, parameters)
+            return load_workspace(str(project_dir))
+    with project_files(
+        project_dir, project_dir, selected,
+        mode=spec.rtl_import_mode, preserve=spec.rtl_preserve_structure,
+    ) as imported:
+        if selected:
+            spec = replace(spec, rtl_list=imported)
+        _prepare_origin(project_dir, spec, parameters)
+        _write_home_files(project_dir, parameters)
+        return load_workspace(str(project_dir))
 
 
 def load_workspace(directory: str) -> dict[str, Any] | None:
@@ -317,6 +346,9 @@ def load_workspace(directory: str) -> dict[str, Any] | None:
         "origin_verilog":  origin_verilog,
         "input_filelist":  filelist,
     }
+    if parameters.get("rtl_project_root"):
+        workspace["rtl_project_root"] = parameters["rtl_project_root"]
+        workspace["rtl_revision"] = parameters.get("rtl_revision", "")
     workspace.update({
         field: _to_str_list(parameters.get(field, []))
         for field in _LIST_PARAMETER_FIELDS
