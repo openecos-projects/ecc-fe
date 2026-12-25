@@ -268,6 +268,9 @@ class EngineFlow:
         if flow_step is None:
             return StateEnum.Invalid
 
+        if self.workspace.get("rtl_project_root"):
+            from fecompiler.data.rtl_project import check_binding
+            check_binding(self.workspace, step_name)
         self.refresh_stale_states()
         if not rerun and flow_step.get("state") == StateEnum.Success.value:
             on_reused = getattr(observer, "on_step_reused", None)

@@ -45,6 +45,61 @@ class WorkspaceRuntimeApi:
     def set_event_sink(self, sink: RuntimeEventSink | None) -> None:
         self.event_sink = sink
 
+    def rtl_version(self, params: dict[str, Any]) -> Any:
+        from fecompiler.application import rtl_restore
+        ws = Path(_required_text(params, "directory")).resolve()
+        revision = _required_text(params, "revision")
+        action = _required_text(params, "action")
+        if action == "files":
+            return rtl_restore.revision_files(ws, revision)
+        if action == "read":
+            return rtl_restore.revision_text(ws, revision, _required_text(params, "path"))
+        if action == "export":
+            return rtl_restore.export_revision(ws, revision, Path(_required_text(params, "path")))
+        if action == "plan":
+            return rtl_restore.restore_plan(ws, revision)
+        if action == "restore":
+            return rtl_restore.restore_revision(ws, revision, _required_text(params, "digest"))
+        raise RuntimeApiError("invalid_request", "Unknown RTL version action")
+
+    def rtl_state(self, params: dict[str, Any]) -> dict | None:
+        from fecompiler.application.rtl_versions import project_state
+        return project_state(Path(_required_text(params, "directory")).resolve())
+
+    def rtl_history(self, params: dict[str, Any]) -> list[dict]:
+        from fecompiler.application.rtl_versions import history
+        return history(Path(_required_text(params, "directory")).resolve())
+
+    def rtl_commit(self, params: dict[str, Any]) -> dict:
+        from fecompiler.application.rtl_versions import commit
+        return commit(Path(_required_text(params, "directory")).resolve(),
+                      _required_text(params, "message"), params.get("expected_head"), params.get("approved"))
+
+    def project_inspect(self, params: dict[str, Any]) -> dict[str, Any]:
+        from fecompiler.cli.project.inspect import ExternalListRequired, inspect_project
+
+        approved = params.get("approved", [])
+        if not isinstance(approved, list) or not all(isinstance(path, str) for path in approved):
+            raise RuntimeApiError("invalid_request", "Expected approved filelist paths")
+        try:
+            return inspect_project(_required_text(params, "directory"), approved=set(approved))
+        except ExternalListRequired as error:
+            return {"requires_filelist": str(error.path)}
+        except (OSError, TypeError, ValueError) as error:
+            raise RuntimeApiError("command_failed", str(error)) from error
+
+    def project_update_sources(self, params: dict[str, Any]) -> dict[str, Any]:
+        from fecompiler.cli.project.sources import update_sources
+        from fecompiler.utility.workspace_lock import WorkspaceBusyError
+
+        try:
+            return update_sources(
+                _required_text(params, "directory"), _required_text(params, "revision"),
+                params.get("paths"), params.get("create", {}),
+            )
+        except (OSError, TypeError, ValueError, WorkspaceBusyError) as error:
+            raise RuntimeApiError("command_failed", str(error)) from error
+
     def catalog_list(self, _params: dict[str, Any]) -> dict[str, Any]:
         return self._result_data(self.application.execute_payload("catalog-list"))
 

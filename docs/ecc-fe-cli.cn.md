@@ -2506,3 +2506,73 @@ ecc-fe rpc --help
 旧的直连参数形式（`ecc-fe --design demo --top top --rtl demo.v`）已移除：它在未指定
 `--workspace` 时会把工作区建在安装目录里。现在这样调用会以状态码 2 退出并提示改用
 `ecc-fe init` 加 `ecc-fe run`，不会创建任何文件。
+
+### 第一次运行前核对输入
+
+在通用 RTL 工程中运行 `ecc-fe project inspect`，或指定
+`ecc-fe project inspect --project ./counter --json`。直接工作区可用
+`--workspace`。此命令不创建运行，也不写入或修复工程。
+`ecc fe project inspect` 使用相同的查询。
+
+`files` 中的 `source` 按清单展开顺序列出，`origin` 记录引用文件的清单或参数。
+`header` 是显式列出的头文件，`include` 和 `library_dir` 是搜索目录。
+`missing`、`unsupported` 分别提示缺失输入和未处理选项。检查结果描述声明的输入，
+不执行编译或验证模块。CPU 工程只返回基本信息和运行列表。
+
+### 管理通用 RTL 工程的源文件
+
+对于用 `--rtl` 选择文件的工程，`project inspect --json` 的 `selection.paths`
+记录选择顺序，`selection.revision` 标识当前清单和配置。下面示例在工程根目录执行。
+路径相对当前目录，位置从 1 开始。也可指定 `--project` 或 `--workspace`。
+
+```sh
+ecc-fe project add rtl/counter.sv
+ecc-fe project move rtl/counter.sv --to 1
+ecc-fe project new defs.svh
+ecc-fe project replace rtl/counter.sv rtl/renamed_counter.sv
+ecc-fe project remove include/defs.svh
+```
+
+`new` 在 `rtl/` 下新建源文件，在 `include/` 下新建头文件，不覆盖同名文件。`replace` 在原位置改引用，
+可重新定位已移走的文件。`remove` 保留磁盘文件。保存会检查顶层模块和时钟，要求
+清单及配置版本一致。工程修改影响新运行，已有运行的输入保持不变。直接工作区修改
+自身的输入。命令不启动流程，支持 `--json`，也可通过 `ecc fe project` 调用。
+
+`selection.reason` 表示只读原因。自备的文件清单、手工改过的生成清单、已保存运行
+及内部模板不可直接改写。修改前请先保存编辑器草稿，并避免同时在外部编辑清单。
+
+### 工程目录与原始文件
+
+通用 RTL 工程和直接工作区通过 `--rtl` 选择外部文件时，ECC-FE 在 `rtl/` 和
+`include/` 中建立单文件符号链接，尽量保留共同父目录以下的层次。已有文件留在
+原处，重名时给新链接加编号。工程内的真实文件不搬动。路径中有空格时请加引号。
+
+```sh
+ecc-fe init demo --kind rtl --top counter --rtl ./src/counter.sv
+ls -l demo/rtl/ demo/filelists/
+ecc-fe project inspect --project demo --json
+```
+
+`filelists/design.f` 通过相对链接指向实际的生成清单。链接模式按原件路径编译，避免
+改变相对头文件查找规则。文件夹名称或顺序不控制编译顺序。`.ecc-fe/files.json`
+保存受管链接的对应关系。`selection.links` 给出从原件绝对路径到工程相对路径的映射，
+`selection.missingLinks` 列出需要恢复的链接。检查旧工程不会自动改写目录。
+
+- 通过链接原地编辑会改变原件。有些编辑器会把链接替换成普通文件。此时请先保留
+  本地修改，核对原件再处理冲突。ECC-FE 拒绝覆盖已改指向的链接或普通文件。
+- `project remove` 解除受管链接前，会把可用原件的磁盘内容复制到
+  `archive/<UTC 时间>/` 下的对应目录，原件保留。移除本地文件的引用不删除该文件。
+  外部原件已经丢失时无法归档，可用 `project replace` 重新定位。
+- 直接从系统文件管理器删除链接不会触发归档或修改编译清单。重新打开工程并在
+  Studio 保存可恢复缺失链接。转移工程时请保留符号链接，外部原件需另行携带。
+
+在 Studio 新建 General RTL 工作区时，**Add Folders** 可以同时选择多个目录。
+默认 **Link** 保持原件关联。**Copy** 将本次选中的外部文件复制进工程，编译清单
+和工程配置都使用副本路径。请一并选择所需头文件。复制后能否按原路径找到显式
+引用的头文件会在创建时检查，宏生成的引用仍需编译器验证。取消 **Keep folder
+structure** 后，同类文件放在同一层，重名时会加数字后缀。后续在左栏 **Files**
+中通过 **Add files** 新加的外部文件仍使用链接。
+
+直接工作区的 `workspace.create` 请求在 `generic_rtl` 和 `rtl_list` 同时使用时，
+可指定 `rtl_import_mode`（`link` 或 `copy`）和布尔值 `rtl_preserve_structure`
+（默认为 `true`）。手写清单不接收这两项。
