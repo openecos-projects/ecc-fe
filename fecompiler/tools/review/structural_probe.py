@@ -42,7 +42,7 @@ from fecompiler.tools.review.probe_script import (
     INTEGER_PARAMETER,
     _as_frontend_limits,
     _build_yosys_script,
-    _paths_with_whitespace,
+    requires_tcl,
 )
 from fecompiler.tools.review.yosys_env import (
     _has_systemverilog_sources,
@@ -92,6 +92,7 @@ def run_structural_probe(
     for key in ("stat", "netlist", "script", "log"):
         Path(paths[key]).unlink(missing_ok=True)
 
+    Path(paths["script"]).with_suffix(".tcl").unlink(missing_ok=True)
     mode = _probe_mode(workspace)
     scope = _probe_scope(workspace)
     subject = "design RTL" if scope == "design" else "CPU RTL"
@@ -140,19 +141,15 @@ def run_structural_probe(
             "artifacts": paths,
         })
 
-    spaced = _paths_with_whitespace(inputs)
     supported = all(INTEGER_PARAMETER.fullmatch(value) for value in parameters)
     frontend = _select_yosys_frontend(yosys, inputs)
     unsafe_suffix = any(not re.fullmatch(r"[.\w-]+", ext) for ext in inputs.get("libexts", []))
     custom_library = inputs.get("libdirs") and any(
         ext not in {".v", ".sv"} for ext in inputs.get("libexts", [])
     )
-    if spaced or not supported or unsafe_suffix or (frontend == "read_verilog" and custom_library):
+    if not supported or unsafe_suffix or (frontend == "read_verilog" and custom_library):
         # Never elaborate defaults in place of a setting the script cannot express.
-        if spaced:
-            reason = "Yosys scripts cannot name paths that contain spaces: " + spaced[0]
-            recommendation = "Move the sources to a path without spaces to obtain structural metrics."
-        elif not supported:
+        if not supported:
             reason = "Yosys precheck requires integer literal design.parameters"
             recommendation = "Use integer literals for structural metrics. Elab and lint still use the configured values."
         elif unsafe_suffix:
@@ -188,17 +185,21 @@ def run_structural_probe(
     log_path = Path(paths["log"])
     stat_path = Path(paths["stat"])
     netlist_path = Path(paths["netlist"])
+    tcl = requires_tcl(inputs, stat_path, netlist_path, flat_netlist)
+    if tcl:
+        script_path = script_path.with_suffix(".tcl")
+        paths["script"] = str(script_path)
     script_path.write_text(
         _build_yosys_script(
             inputs, workspace, stat_path, netlist_path, frontend=frontend,
-            flat_netlist=flat_netlist, parameters=parameters,
+            flat_netlist=flat_netlist, parameters=parameters, tcl=tcl,
         ),
         encoding="utf-8",
     )
 
     timeout = tool_timeout("review")
     try:
-        command = [yosys, "-s", str(script_path)]
+        command = [yosys, "-c" if tcl else "-s", str(script_path)]
         result = run_tool(
             command,
             log_path=log_path,

@@ -17,7 +17,7 @@ from fecompiler.tools.common.tool_config import config_list, config_text, resolv
 from fecompiler.tools.review.equivalence import run_equivalence
 from fecompiler.tools.review.power import run_power
 from fecompiler.tools.review.probe_diagnostics import _diagnostics_from_log, _yosys_failure_reason
-from fecompiler.tools.review.probe_script import INTEGER_PARAMETER, read_design
+from fecompiler.tools.review.probe_script import INTEGER_PARAMETER, read_design, requires_tcl, yosys_commands
 from fecompiler.tools.review.timing import run_timing
 from fecompiler.tools.review.yosys_env import _yosys_runtime_env
 from fecompiler.utility.atomic_write import atomic_write_json
@@ -111,14 +111,12 @@ def summarize(stats: dict, top: str, blackboxes: set[str], models: set[str], seq
     }
 
 
-def _script(probe: dict, parameters: tuple[str, ...], prove: bool) -> str:
+def _script(probe: dict, parameters: tuple[str, ...], prove: bool, *, tcl: bool) -> str:
     lines = read_design(
-        probe["inputs"], probe["top_module"], probe["frontend"], parameters, keep_hierarchy=True,
+        probe["inputs"], probe["top_module"], probe["frontend"], parameters, keep_hierarchy=True, tcl=tcl,
     )
-    if prove:
-        lines.append("write_rtlil original.il")
-    return "\n".join([
-        *lines,
+    commands = [
+        *(["write_rtlil original.il"] if prove else []),
         "proc",
         "tribuf",
         "synth -noabc",
@@ -132,8 +130,11 @@ def _script(probe: dict, parameters: tuple[str, ...], prove: bool) -> str:
         "read_liberty -ignore_miss_func -ignore_miss_data_latch cells.lib",
         "tee -q -o models.txt select -list-mod *",
         "tee -q -o sequential.txt select -list-mod t:$_DLATCH* t:$_DFF* t:$_SR_* %u %u %m",
-        "",
-    ])
+    ]
+    if tcl:
+        # Keep Yosys cell selectors such as $_DFF* literal in Tcl.
+        commands = [command.replace("$", r"\$") for command in commands]
+    return "\n".join([*lines, *yosys_commands(commands, tcl=tcl), ""])
 
 
 def run_mapping(workspace: dict, step: Any, probe: dict, *, target: str | None = None) -> tuple[dict, dict, dict, dict]:
@@ -195,9 +196,11 @@ def _map(workspace: dict, step: Any, probe: dict, work: Path, setting: str, prov
         shutil.copyfile(library, snapshot)
         with snapshot.open("rb") as stream:
             result["liberty_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
-        (work / "mapping.ys").write_text(_script(probe, parameters, prove), encoding="utf-8")
+        tcl = requires_tcl(probe["inputs"])
+        script = "mapping.tcl" if tcl else "mapping.ys"
+        (work / script).write_text(_script(probe, parameters, prove, tcl=tcl), encoding="utf-8")
         run = run_tool(
-            [yosys, "-s", "mapping.ys"], cwd=work, log_path=log,
+            [yosys, "-c" if tcl else "-s", script], cwd=work, log_path=log,
             session_dir=Path(step.script["dir"]),
             # ABC can stall on long temporary paths. The mapping cwd is already
             # private to this run and is removed together with the input snapshot.

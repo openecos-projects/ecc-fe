@@ -812,7 +812,8 @@ cat runs/area/review_fe/report/mapping.json
 ### 检查综合前后逻辑等价性
 
 需要核对综合是否改变了输出行为时，在项目目录指定工艺库，同时设置高级参数
-`review.equivalence=true`。该参数默认关闭。确保 `PATH` 能找到 EQY、Yosys 和 Make。
+`review.equivalence=true`。该参数默认关闭。确保 `PATH` 能找到 EQY、Yosys、Make、
+SymbiYosys（`sby`）、`yosys-abc` 和 `yosys-witness`。
 
 ```bash
 ecc-fe run --run-id proof --to review --set review.liberty=lib/typical.lib --set review.equivalence=true
@@ -821,9 +822,14 @@ cat runs/proof/review_fe/report/equivalence.json
 ```
 
 ECC-FE 在综合前保存展开后的设计快照，EQY 使用同一次映射的网表和库模型，
-把顶层输出合在一组，用 SAT 求解器进行时序归纳证明。`depth=6` 表示最多尝试
-6 步归纳。只有归纳成立、检查覆盖全部输出位且工具成功退出，才接受 `proven`。
+通过 SymbiYosys 调用 ABC 的 PDR 算法，检查从初始状态出发能否出现输出差异。
+只有检查覆盖全部顶层输出位、EQY 和 SymbiYosys 都确认通过时，才接受 `proven`。
 例如 8 位计数器的 `outputs` 应同时包含 `count` 的 8 位与 `wrap` 的 1 位。
+
+为帮助证明，EQY 会把两侧能匹配的内部信号和顶层输出一起比较。
+例如 FIFO 的读写指针和存储位也要证明相等。若联合检查未能证明等价或发现差异，
+ECC-FE 会在剩余时间内单独复查顶层输出，首次结果保存在 `initial_attempt`。
+只有确认输出存在差异时才发布反例波形。旧报告需重新运行 review 才会更新。
 
 | `status` | 怎么处理 |
 | --- | --- |

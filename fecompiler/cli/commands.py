@@ -13,7 +13,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from fecompiler.allflow.profile import flow_steps as profile_flow_steps
-from fecompiler.allflow.steps import PROGRAM_TOOLS, builds_programs, find_step_definition, step_directory, step_names
+from fecompiler.allflow.steps import (
+    EQY_TOOLS, PROGRAM_TOOLS, builds_programs, find_step_definition, step_directory, step_names,
+)
 from fecompiler.analysis.review_checks import OPTIONAL_CHECKS, REVIEW_TARGETS
 from fecompiler.application.events import workspace_event_sink
 from fecompiler.application.sim_config import _apply_default_soc_runtime_options, preview_cpu_test_args
@@ -1488,6 +1490,8 @@ def doctor(command_input: CommandInput, context: CommandContext) -> CommandResul
                 version_error = "tool_too_old"
         missing_tools = []
         missing_hexdump = False
+        if check_id == "eqy" and path:
+            missing_tools = [name for name in EQY_TOOLS if not tool_executable(name)]
         if check_id == "riscv" and path and candidates[0]:
             prefix = candidates[0].removesuffix("gcc")
             missing_tools = [
@@ -2545,7 +2549,7 @@ def _doctor_remediation(
         "rtl-buddy-cdc": "Set ECOS_RTL_BUDDY_CDC or add rtl-buddy-cdc to PATH.",
         "cocotb-config": "Add the bin directory of a cocotb 2.x environment to PATH.",
         "sby": "Add SymbiYosys and the solvers named in the .sby file to PATH.",
-        "eqy": "Add the OSS CAD Suite bin directory containing EQY and Yosys to PATH.",
+        "eqy": "Add the OSS CAD Suite bin directory with EQY, SBY, Yosys, yosys-abc and yosys-witness to PATH.",
         "iverilog": "Add the Icarus Verilog bin directory to PATH.",
         "vvp": "Add the Icarus Verilog bin directory to PATH.",
         "cxx": "Install a host C++ compiler and ensure c++ is on PATH.",

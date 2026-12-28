@@ -551,22 +551,27 @@ when available. Compare estimates under the same library and tool settings.
 
 Add `--set review.equivalence=true` to a run with `review.liberty` to require
 an EQY proof during review. This advanced boolean defaults to false. EQY,
-Yosys and Make must be available on `PATH`. Use `doctor --step review`
-to check the configured run.
+Yosys, Make, SymbiYosys (`sby`), `yosys-abc` and `yosys-witness` must be
+available on `PATH`. Use `doctor --step review` to check the configured run.
 
 The gold design is a pre-synthesis RTLIL snapshot after hierarchy and
 parameter resolution. The gate design uses the same Liberty snapshot and
-the mapped Verilog. Both sides use `clk2fflogic` and `memory_map -formal`.
-EQY groups all top outputs for SAT induction with a maximum depth of six.
+the mapped Verilog. Both sides run `memory_map -formal` before `clk2fflogic`.
+EQY uses SymbiYosys with ABC PDR and explicit X propagation. The joint
+partition checks all top outputs and asserts equality of matched internal
+signals. Its inputs must be top-level inputs, with no partition cuts.
+If this stronger check fails or is inconclusive, the remaining time budget
+is used to check the outputs alone. The report retains the first result in
+`initial_attempt`. Only an output mismatch can publish a counterexample.
 Top and port names must match `[A-Za-z_][A-Za-z0-9_]*`. Bidirectional ports
 and designs without output bits cannot pass.
 
 `review_fe/report/equivalence.json` records the group, output widths,
 strategy, input hashes and solver evidence when available. Only `proven`
 passes the gate. Review checks the partition against every expected output
-bit and checks the strategy status against the overall EQY result.
+bit and verifies that the SBY, strategy and overall EQY results agree.
 `counterexample` includes a `counterexample.vcd` trace. `unknown` means
-inconclusive induction. `timeout` records an interrupted proof, `tool_error`
+an inconclusive proof. `timeout` records an interrupted proof, `tool_error`
 covers execution and evidence errors, and `not_run` indicates a missing or
 incomplete mapping. Failed runs retain diagnostics in `equivalence.log`
 when available. Retrying replaces previous evidence.

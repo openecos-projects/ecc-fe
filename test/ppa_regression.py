@@ -10,8 +10,11 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
+from fecompiler.allflow.steps import EQY_TOOLS
 from fecompiler.resources import tool_executable
+from fecompiler.tools.review.equivalence import run_equivalence
 
 COUNTER = """module counter(input clk, rst, en, output reg [7:0] count);
   always @(posedge clk) if (rst) count <= 0; else if (en) count <= count + 1;
@@ -19,7 +22,38 @@ endmodule
 """
 
 
+def check_memory_proof(root: Path, liberty: Path) -> None:
+    """A write followed by a read must expose a bad data bit despite unknown initial state."""
+    design = """module store(input clk, we, addr, input [1:0] din, output [1:0] dout);
+  reg [1:0] mem [0:1];
+  always @(posedge clk) if (we) mem[addr] <= din;
+  assign dout = mem[addr];
+endmodule
+"""
+    yosys = tool_executable("yosys")
+    assert yosys
+    (root / "store.v").write_text(design, encoding="utf-8")
+    subprocess.run(
+        [yosys, "-q", "-p", "read_verilog store.v; prep -top store; write_rtlil store.il; write_json store.json"],
+        cwd=root, check=True,
+    )
+    probe = {"command": [yosys], "top_module": "store", "artifacts": {"netlist": root / "store.json"}}
+    for expected, data in (("proven", "din"), ("counterexample", "{din[1], din[1]}")):
+        work = root / expected
+        work.mkdir()
+        shutil.copyfile(liberty, work / "cells.lib")
+        shutil.copyfile(root / "store.il", work / "original.il")
+        gate = work / "gate.v"
+        gate.write_text(design.replace("<= din", f"<= {data}"), encoding="utf-8")
+        step = SimpleNamespace(report={"dir": work}, script={"dir": work})
+        result = run_equivalence(step, probe, {"status": "complete", "netlist": gate}, work)
+        assert result["status"] == expected, result
+        if expected == "counterexample":
+            assert Path(result["trace"]).stat().st_size > 0, result
+
+
 def run(root: Path, liberty: Path, period: float) -> dict:
+    check_memory_proof(root, liberty)
     source = root / "counter.sv"
     source.write_text(COUNTER, encoding="utf-8")
     project = root / "design"
@@ -115,7 +149,7 @@ def main() -> int:
         parser.error(f"Liberty library does not exist: {args.liberty}")
     if not math.isfinite(args.period) or args.period <= 0.5:
         parser.error("Passing clock period must be finite and greater than 0.5 ns")
-    missing = [name for name in ("ecc-fe", "make") if not shutil.which(name)]
+    missing = [name for name in ("ecc-fe", "make", *EQY_TOOLS) if not shutil.which(name)]
     missing.extend(name for name in ("yosys", "eqy", "sta") if not tool_executable(name))
     if missing:
         parser.error("Missing tools: " + ", ".join(missing))

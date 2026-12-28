@@ -15,6 +15,8 @@ _SUITE_PROGRAMS = {
     "verilator_bin": ("libexec/verilator_bin",),
     "iverilog": ("libexec/iverilog", "lib/ivl/ivl", "lib/ivl/ivlpp", "libexec/ivl", "libexec/ivlpp"),
     "vvp": ("libexec/vvp",),
+    "yosys-witness": ("libexec/yosys-witness",),
+    "yosys-abc": ("libexec/yosys-abc",),
     "eqy": ("libexec/eqy", "bin/tabbypy3"),
     "sby": ("libexec/sby", "bin/tabbypy3"),
 }
