@@ -82,7 +82,10 @@ class WorkspaceRuntimeApi:
         if not isinstance(approved, list) or not all(isinstance(path, str) for path in approved):
             raise RuntimeApiError("invalid_request", "Expected approved filelist paths")
         try:
-            return inspect_project(_required_text(params, "directory"), approved=set(approved))
+            return inspect_project(
+                _required_text(params, "directory"), approved=set(approved),
+                discover_ports=_optional_bool(params, "discover_ports"),
+            )
         except ExternalListRequired as error:
             return {"requires_filelist": str(error.path)}
         except (OSError, TypeError, ValueError) as error:

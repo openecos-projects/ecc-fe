@@ -20,6 +20,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Final
 
+EQY_TOOLS = ("sby", "yosys-abc", "yosys-witness")
 PROGRAM_TOOLS = ("riscv-gcc", "riscv-ld", "riscv-objdump", "riscv-objcopy", "hexdump")
 
 
@@ -91,7 +92,7 @@ class StepDefinition:
             if not any(str(settings.get(key)).lower() == "true" for key in ("review_timing", "review_power")):
                 disabled.add("sta")
             if str(settings.get("review_equivalence")).lower() != "true":
-                disabled.update(("eqy", "make"))
+                disabled.update(("eqy", "make", *EQY_TOOLS))
             return tuple(name for name in self.executables if name not in disabled)
         return self.executables
 
@@ -163,7 +164,7 @@ _DEFINITIONS: Final[tuple[StepDefinition, ...]] = (
             "tools/review/probe_diagnostics.py",
             "tools/review/probe_risks.py",
         ),
-        executables=("yosys", "clockcross", "rtl-buddy-cdc", "eqy", "make", "sta"),
+        executables=("yosys", "clockcross", "rtl-buddy-cdc", "eqy", "make", *EQY_TOOLS, "sta"),
         doctor_checks=("yosys", "clockcross", "rtl-buddy-cdc"),
     ),
     StepDefinition(

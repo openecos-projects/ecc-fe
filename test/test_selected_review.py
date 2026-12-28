@@ -127,6 +127,18 @@ def test_diagnostic_checks_only_its_inputs(workspace, capsys, command):
     assert next(row for row in rows if row.get("check") == "review.sdc")["status"] == "pass"
 
 
+def test_equivalence_doctor_reports_missing_proof_tools(workspace, capsys, monkeypatch):
+    from fecompiler.cli import commands
+
+    monkeypatch.setattr(commands, "_find_executable", lambda names: names[0])
+    monkeypatch.setattr(commands, "_tool_version", lambda *_: "1.0")
+    monkeypatch.setattr(commands, "tool_executable", lambda name: None if name == "sby" else name)
+    code, rows = call(capsys, "doctor", "--workspace", str(workspace), "--step", "review.equivalence")
+    eqy = next(row for row in rows if row.get("check") == "eqy")
+    assert code == 1 and eqy["status"] == "fail"
+    assert eqy["error"] == "incomplete_toolchain" and eqy["missing_tools"] == ["sby"]
+
+
 def test_diagnostic_reports_separate_from_flow(workspace, capsys, monkeypatch):
     monkeypatch.setattr(selected, "run_structural_probe", lambda *_a, **_k: {"status": "success"})
     common = ("--workspace", str(workspace))

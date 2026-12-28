@@ -68,12 +68,16 @@ def simulation_interface(
 
 def _inspect(
     scratch: Path, command: list[str], sources: list[str], top: str, clock: str | None,
-    *, simulation: bool = False,
+    *, simulation: bool = False, ports_only: bool = False,
 ) -> dict[str, Any]:
     ast = scratch / "design.json"
     command = [*command, "--ast-json", str(ast), "--ast-json-detailed-types", *sources]
     try:
-        result = run_tool(command, timeout=tool_timeout("elab"))
+        timeout = tool_timeout("elab")
+        if ports_only:
+            result = run_tool(command, cwd=scratch, timeout=min(timeout or 15, 15))
+        else:
+            result = run_tool(command, timeout=timeout)
     except OSError as error:
         raise DiscoveryError(
             "slang_unavailable", f"Cannot start Slang ({error}). Check ECOS_SLANG or use --kind rtl --top without --auto."
@@ -81,13 +85,17 @@ def _inspect(
     if result.timed_out:
         raise DiscoveryError("discovery_timeout", "Slang timed out during RTL discovery.")
     if result.returncode:
+        if ports_only:
+            raise DiscoveryError(
+                "discovery_failed", "Slang could not elaborate the selected top. Check RTL inputs and parameters."
+            )
         raise DiscoveryError("discovery_failed", f"Slang could not elaborate the design: {result.output.strip()}")
-    return read_interface(ast, top, clock, simulation=simulation)
+    return read_interface(ast, top, clock, simulation=simulation, ports_only=ports_only)
 
 
 def read_interface(
     ast: Path, top: str, clock: str | None, *, simulation: bool = False,
-    verify_clock: bool = False,
+    verify_clock: bool = False, ports_only: bool = False,
 ) -> dict[str, Any]:
     """Read a detailed Slang AST from discovery or standalone elaboration."""
     try:
@@ -97,21 +105,42 @@ def read_interface(
                 "discovery_too_large", "Slang AST exceeds 128 MiB. Use --kind rtl --top without --auto."
             )
         return _interface(json.loads(ast.read_bytes()), top, clock, simulation=simulation,
-                          verify_clock=verify_clock)
+                          verify_clock=verify_clock, ports_only=ports_only)
     except DiscoveryError:
         raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise DiscoveryError("invalid_slang_ast", f"Cannot read Slang design JSON: {error}") from error
 
 
-def _width(dtype: dict[str, Any]) -> int | None:
+def _aliases(tree: dict[str, Any]) -> dict[str, Any]:
+    """Slang refers to typedefs by address, even with detailed type output."""
+    aliases = {}
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if node.get("kind") == "TypeAlias":
+                aliases[str(node["addr"])] = node["target"]
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return aliases
+
+
+def _width(dtype: dict[str, Any] | str, aliases: dict | None = None) -> int | None:
+    if isinstance(dtype, str):
+        target = (aliases or {}).get(dtype.partition(" ")[0])
+        return _width(target, aliases) if target else None
+    if aliases is not None and dtype["kind"] == "PackedStructType":
+        fields = [_width(field["type"], aliases) for field in dtype["members"]]
+        return sum(fields) if fields and all(fields) else None
     if dtype["kind"] == "ScalarType":
         return 1
     if dtype["kind"] == "PredefinedIntegerType":
         return {"byte": 8, "shortint": 16, "int": 32, "integer": 32, "longint": 64, "time": 64}.get(dtype["name"])
     if dtype["kind"] == "PackedArrayType":
         bounds = re.fullmatch(r"\[(-?\d+):(-?\d+)\]", dtype["range"])
-        element = _width(dtype["elementType"])
+        element = _width(dtype["elementType"], aliases)
         if bounds and element:
             return (abs(int(bounds[1]) - int(bounds[2])) + 1) * element
     return None
@@ -153,7 +182,9 @@ def _reset_guard(statement: dict) -> str | None:
     return expr["symbol"] if expr.get("kind") == "NamedValue" else None
 
 
-def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str, set[tuple[str, str]]]:
+def _edge_inputs(
+    members: list[dict[str, Any]], *, simulation: bool, aliases: dict | None = None,
+) -> dict[str, set[tuple[str, str]]]:
     """Trace edge controls through scalar connections, aliases and inversions."""
     # Slang can emit an instance body once and reference it by address elsewhere.
     # Summarize each body by formal port name, then bind each instance separately.
@@ -181,7 +212,7 @@ def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str
         names = {
             p["internalSymbol"]: p["name"] for p in items
             if p["kind"] == "Port" and p["direction"] == "In" and p.get("internalSymbol")
-            and _width(p["type"]) == 1
+            and _width(p["type"], aliases) == 1
         }
         # Net declarations are continuous connections. A variable initializer
         # runs only once and must never be treated as a wire alias.
@@ -206,7 +237,7 @@ def _edge_inputs(members: list[dict[str, Any]], *, simulation: bool) -> dict[str
             seen = set()
             origin = expr.get("symbol", "").partition(" ")[2] or expr.get("kind", "unconnected port")
             while expr:
-                if expr.get("type") and _width(expr["type"]) != 1:
+                if expr.get("type") and _width(expr["type"], aliases) != 1:
                     break
                 if expr["kind"] == "Conversion":
                     expr = expr["operand"]
@@ -297,7 +328,7 @@ def _branch_targets(members: list[dict]) -> list[dict]:
 
 def _interface(
     tree: dict[str, Any], top: str, clock: str | None, *, simulation: bool = False,
-    verify_clock: bool = False,
+    verify_clock: bool = False, ports_only: bool = False,
 ) -> dict[str, Any]:
     roots = [m for m in tree["design"]["members"] if m["kind"] == "Instance"]
     if not roots:
@@ -311,17 +342,33 @@ def _interface(
     # Slang omits the members key for an empty module.
     members = root["body"].get("members", [])
     ports = []
+    aliases = _aliases(tree) if ports_only else None
     parameters = {}
     for member in members:
         if member["kind"] == "Port":
             ports.append({
                 "name": member["name"], "direction": _DIRECTIONS[member["direction"]],
-                "width": _width(member["type"]),
+                "width": _width(member["type"], aliases),
             })
         elif member["kind"] == "InterfacePort":
             ports.append({"name": member["name"], "direction": "interface", "width": None})
         elif member["kind"] == "Parameter" and not member["isLocal"]:
             parameters[member["name"]] = member["value"]
+
+    if ports_only:
+        # The editor lets the user correct a missing or misspelled clock. Multiple
+        # actual clock domains, however, cannot be described by its one clock field.
+        if any(not isinstance(p["width"], int) or not 1 <= p["width"] <= 2**53 - 1
+               or not isinstance(p["name"], str) or not p["name"]
+               or p["direction"] not in ("input", "output", "inout") for p in ports):
+            raise DiscoveryError("unknown_port", "Cannot determine every top-level port direction and width.")
+        uses = _edge_inputs(members, simulation=False, aliases=aliases)
+        domains = sorted(name for name, edges in uses.items() if any(role == "clock" for _, role in edges))
+        if len(domains) > 1:
+            raise DiscoveryError(
+                "multiple_clocks", f"Multiple clocks detected: {', '.join(domains)}. Use custom SDC constraints."
+            )
+        return {"ports": ports}
 
     inputs = [p["name"] for p in ports if p["direction"] == "input" and p["width"] == 1]
     uncertain = [

@@ -142,7 +142,10 @@ def test_review_tracks_changes_in_the_clock_constraints(tmp_path) -> None:
 def test_disabled_advisory_does_not_affect_tool_identity() -> None:
     identity = provenance._tool_identity("review", "fe", {})
     assert "rtl-buddy-cdc" not in identity["executables"]
-    assert "eqy" not in identity["executables"] and "make" not in identity["executables"]
+    tools = {"eqy", "make", "sby", "yosys-abc", "yosys-witness"}
+    assert tools.isdisjoint(identity["executables"])
+    enabled = provenance._tool_identity("review", "fe", {"review_equivalence": True})
+    assert tools.issubset(enabled["executables"])
     settings = {"review_sdc": "clocks.sdc", "review_rtl_buddy_cdc": False}
     assert "rtl-buddy-cdc" not in provenance._tool_identity("review", "fe", settings)["executables"]
 

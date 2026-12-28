@@ -17,6 +17,7 @@ from fecompiler.data.step import StateEnum
 from fecompiler.data.workspace import CreateWorkspaceData, create_workspace, load_workspace
 from fecompiler.engine.flow import EngineFlow
 from fecompiler.engine.provenance import _step_configuration
+from fecompiler.tools.common.process import ToolResult
 from fecompiler.tools.common.tool_config import resolve_liberty
 from fecompiler.tools.review.crossings import run_review_probes
 from fecompiler.tools.review.equivalence import _verdict, run_equivalence
@@ -371,40 +372,122 @@ def test_review_maps_hierarchy_tracks_library_and_clears_failed_retry(tmp_path, 
     assert not Path(result["log"]).exists()
 
 
+def _eqy_evidence(job, status, *, internal=False):
+    strategy = job / "strategies" / "demo.count" / "pdr"
+    solver = strategy / "demo.count"
+    (solver / "engine_0").mkdir(parents=True)
+    (job / "partitions").mkdir()
+    (job / "partition.list").write_text("demo demo.count xbits : count[1:0] wrap[0]\n")
+    outputs = {"count": [0, 1], "wrap": [0]}
+    if internal:
+        outputs["mem[0]"] = [0, 1]
+    info = {"name": "demo.count", "inbits": {"clk": [0]}, "outbits": outputs, "crossbits": {}}
+    partition = job / "partitions" / "demo.count.json"
+    partition.write_text(json.dumps({"partition": info}))
+    (job / ("PASS" if status == "PASS" else "FAIL")).touch()
+    (strategy / "status").write_text(status)
+    (solver / "status").write_text(f"{status} 0 1\n")
+    return solver, partition, info
+
+
 @pytest.mark.parametrize("solver,code,expected", [
     ("PASS", 0, "proven"),
     ("UNKNOWN", 2, "unknown"),
     ("FAIL", 2, "counterexample"),
+    ("TIMEOUT", 2, "timeout"),
 ])
 def test_eqy_checks_joint_output_coverage_and_solver_status(tmp_path, solver, code, expected):
     job = tmp_path / "proof"
-    strategy = job / "strategies" / "demo.count" / "induction"
-    strategy.mkdir(parents=True)
-    (job / "partitions").mkdir()
-    (job / "partition.list").write_text("demo demo.count xbits : count[1:0] wrap[0]\n")
-    info = {"name": "demo.count", "outbits": {"count": [0, 1], "wrap": [0]}, "crossbits": {}}
-    partition = job / "partitions" / "demo.count.json"
-    partition.write_text(json.dumps({"partition": info}))
-    (job / ("PASS" if code == 0 else "FAIL")).touch()
-    (strategy / "status").write_text(solver)
-    result = {"top": "demo", "outputs": {"count": 2, "wrap": 1}}
+    run, partition, info = _eqy_evidence(job, solver)
+    result = {"top": "demo", "inputs": {"clk": 1}, "outputs": {"count": 2, "wrap": 1}}
     trace = tmp_path / "counterexample.vcd"
     if solver == "FAIL":
         with pytest.raises(ValueError, match="missing EQY counterexample"):
-            _verdict(tmp_path, result, code, trace)
-        (strategy / "trace.vcd").write_text("$enddefinitions $end\n#1\n")
-    _verdict(tmp_path, result, code, trace)
+            _verdict(job, result, code, trace)
+        (run / "engine_0/trace.vcd").write_text("$enddefinitions $end\n#1\n")
+    _verdict(job, result, code, trace)
     assert result["status"] == expected and result["solver_status"] == solver
     assert trace.is_file() == (solver == "FAIL")
     with pytest.raises(ValueError, match="inconsistent"):
-        _verdict(tmp_path, result, 2 if code == 0 else 0, trace)
+        _verdict(job, result, 2 if code == 0 else 0, trace)
     info["outbits"]["count"] = [0]
     partition.write_text(json.dumps({"partition": info}))
     with pytest.raises(ValueError, match="all top output bits"):
-        _verdict(tmp_path, result, code, trace)
+        _verdict(job, result, code, trace, strengthen=True)
     (job / "partition.list").write_text("")
     with pytest.raises(ValueError, match="expected one joint"):
-        _verdict(tmp_path, result, code, trace)
+        _verdict(job, result, code, trace)
+
+
+def test_eqy_rejects_internal_assumptions_and_conflicting_evidence(tmp_path):
+    job = tmp_path / "proof"
+    run, partition, info = _eqy_evidence(job, "PASS", internal=True)
+    result = {"top": "demo", "inputs": {"clk": 1}, "outputs": {"count": 2, "wrap": 1}}
+    trace = tmp_path / "counterexample.vcd"
+    with pytest.raises(ValueError, match="all top output bits"):
+        _verdict(job, result, 0, trace)
+    _verdict(job, result, 0, trace, strengthen=True)
+    assert result["status"] == "proven" and result["internal_bits"] == 2
+    for field in ("inbits", "crossbits"):
+        partition.write_text(json.dumps({"partition": dict(info, **{field: {"pointer": [0]}})}))
+        with pytest.raises(ValueError, match="internal input|all top output bits"):
+            _verdict(job, result, 0, trace, strengthen=True)
+    partition.write_text(json.dumps({"partition": info}))
+    (run / "status").write_text("FAIL 0 1")
+    with pytest.raises(ValueError, match="inconsistent EQY and SBY"):
+        _verdict(job, result, 0, trace, strengthen=True)
+
+
+@pytest.mark.parametrize("second,expected", [
+    ("PASS", "proven"), ("FAIL", "counterexample"), ("UNKNOWN", "unknown"),
+])
+def test_eqy_rechecks_outputs_before_reporting_internal_mismatch(tmp_path, monkeypatch, second, expected):
+    from fecompiler.tools.review import equivalence
+
+    step = SimpleNamespace(report={"dir": tmp_path}, script={"dir": tmp_path})
+    ports = {"clk": {"direction": "input", "bits": [2]}, "count": {"direction": "output", "bits": [3, 4]},
+             "wrap": {"direction": "output", "bits": [5]}}
+    design = tmp_path / "design.json"
+    design.write_text(json.dumps({"modules": {"demo": {"ports": ports}}}))
+    (tmp_path / "original.il").touch()
+    gate = tmp_path / "gate.v"
+    gate.touch()
+    probe = {"command": ["yosys"], "top_module": "demo", "artifacts": {"netlist": design}}
+    mapping = {"status": "complete", "netlist": gate}
+    monkeypatch.setattr(equivalence, "_yosys_runtime_env", lambda _: {"PATH": str(tmp_path)})
+    monkeypatch.setattr(equivalence, "tool_executable", lambda _: "eqy")
+    monkeypatch.setenv("ECOS_FE_TIMEOUT_EQUIVALENCE", "80")
+    times = iter([1.0, 4.0])
+    monkeypatch.setattr(equivalence, "time", SimpleNamespace(monotonic=lambda: next(times)))
+    calls = []
+
+    def fake_run(args, *, cwd, log_path, timeout, **_):
+        calls.append((args[1], timeout))
+        joint = args[1] == "proof.eqy"
+        config = (cwd / args[1]).read_text()
+        assert "use sby\nengine abc pdr\nxprop on\noption vcd_sim on" in config
+        assert "memory_map -formal\nclk2fflogic" in config
+        assert ("nodefault" in config) == joint and ("rename -hide" in config) != joint
+        log_path.write_text(args[1] + "\n")
+        status = "FAIL" if joint else second
+        solver, _, _ = _eqy_evidence(cwd / Path(args[1]).stem, status, internal=joint)
+        if status == "FAIL":
+            (solver / "engine_0/trace.vcd").write_text(args[1])
+        return ToolResult(0 if status == "PASS" else 2, "")
+
+    monkeypatch.setattr(equivalence, "run_tool", fake_run)
+    missing = run_equivalence(step, probe, mapping, tmp_path)
+    assert missing["status"] == "tool_error" and missing["missing_tool"] == "sby"
+    for name in ("sby", "yosys-abc", "yosys-witness"):
+        (tmp_path / name).touch(mode=0o755)
+    result = run_equivalence(step, probe, mapping, tmp_path)
+    assert calls == [("proof.eqy", 80), ("outputs.eqy", 77)]
+    assert result["status"] == expected and result["initial_attempt"]["internal_bits"] == 2
+    assert result["group"] == "all_outputs"
+    trace = tmp_path / "counterexample.vcd"
+    assert trace.exists() == (second == "FAIL")
+    if trace.exists():
+        assert trace.read_text() == "outputs.eqy"
 
 
 def test_requested_proof_requires_mapping_and_removes_previous_witness(tmp_path, monkeypatch):
@@ -824,6 +907,48 @@ def test_review_parameters_without_crossing_tools_or_mapping(tmp_path, monkeypat
     assert not script.exists()
     assert not Path(probe["artifacts"]["netlist"]).exists()
     assert skipped["reason"] in Path(probe["artifacts"]["log"]).read_text()
+
+
+@pytest.mark.parametrize(("suffix", "frontend"), [(".v", "read_verilog"), (".sv", "read_slang")])
+def test_review_keeps_spaced_paths_as_single_yosys_arguments(tmp_path, monkeypatch, suffix, frontend):
+    from fecompiler.tools.review.mapping import _script
+
+    root = tmp_path / "Revision Inputs"
+    root.mkdir()
+    rtl = root / f"my core{suffix}"
+    rtl.write_text("module top; endmodule\n")
+    workspace = {"frontend_design_kind": GENERIC_RTL, "origin_verilog": str(rtl), "top_module": "top"}
+    step = SimpleNamespace(report={"dir": tmp_path / "my reports"}, script={"dir": tmp_path / "script"})
+    monkeypatch.setattr("fecompiler.tools.review.structural_probe._resolve_yosys", lambda: "yosys")
+    monkeypatch.setattr("fecompiler.tools.review.yosys_env._yosys_supports_slang", lambda yosys: True)
+
+    def run(cmd):
+        assert cmd[1] == "-c"
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("fecompiler.tools.review.structural_probe.run_tool", as_run_tool(run))
+    probe = run_structural_probe(workspace, step)
+    assert probe["frontend"] == frontend
+    script = Path(probe["artifacts"]["script"])
+    assert script.suffix == ".tcl"
+    assert f'yosys tee -o "{probe["artifacts"]["stat"]}" stat -json' in script.read_text()
+    probe["inputs"]["libdirs"] = [str(root / "lib dir")]
+    mapping = _script(probe, (), True, tcl=True)
+    for text in (script.read_text(), mapping):
+        assert f'yosys {frontend} ' in text
+        assert f'"-I{root}"' in text
+        assert f'"{rtl}"' in text
+    assert f'"{root / "lib dir"}"' in mapping
+    assert r"t:\$_DFF*" in mapping
+
+
+def test_review_tcl_escapes_substitutions_in_input_paths():
+    from fecompiler.tools.review.probe_script import read_design, requires_tcl
+
+    inputs = {"rtl_files": ['/$temp/[name]/a "b"; c.sv']}
+    assert requires_tcl(inputs)
+    assert r'"/\$temp/\[name]/a \"b\"; c.sv"' in read_design(inputs, "top", "read_slang", (), tcl=True)[1]
+    assert not requires_tcl({"rtl_files": ["/rtl/top.sv"]})
 
 
 def test_yosys_precheck_elaborates_the_configured_cpu_top_and_guesses_nothing(tmp_path: Path, monkeypatch):
@@ -1340,8 +1465,12 @@ def _mock_successful_yosys_precheck(monkeypatch):
     monkeypatch.setattr("fecompiler.tools.review.yosys_env._yosys_supports_slang", lambda yosys: False)
 
     def fake_run(cmd, cwd, capture_output, text, env, timeout):
-        script = Path(cmd[cmd.index("-s") + 1])
+        assert cmd[1] in ("-s", "-c")
+        script = Path(cmd[2])
         script_text = script.read_text(encoding="utf-8")
+        if cmd[1] == "-c":
+            assert script.suffix == ".tcl"
+            script_text = "\n".join(line.removeprefix("yosys ") for line in script_text.splitlines())
         _stat_path_from_script(script_text).write_text(
             json.dumps({"modules": {}, "design": {"num_cells": 0, "num_wires": 0}}),
             encoding="utf-8",
