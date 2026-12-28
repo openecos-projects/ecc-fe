@@ -36,8 +36,10 @@ def _runs(root: Path) -> list[str]:
     )
 
 
-def inspect_project(directory: str, *, approved: set[str] | None = None) -> dict[str, Any]:
-    """None means local CLI access. Desktop callers explicitly authorize external lists."""
+def inspect_project(
+    directory: str, *, approved: set[str] | None = None, discover_ports: bool = False,
+) -> dict[str, Any]:
+    """None means local CLI access. Desktop callers authorize each external read."""
     root = Path(directory).expanduser().resolve()
     direct = (root / "home").is_dir()
     base = root if direct else root / TEMPLATE_RELATIVE
@@ -110,7 +112,16 @@ def inspect_project(directory: str, *, approved: set[str] | None = None) -> dict
         return resolve_config_path({"directory": str(base)}, value)
 
     defines, extensions, unsupported = (), (), ()
+    parsed = None
     filelist = params.get("input_filelist")
+    origin = params.get("origin_verilog")
+    if discover_ports and direct and not filelist and not origin:
+        # Older workspaces only carry the copied design in origin/. Respect the
+        # same fallback and priority as elaboration without writing a new config.
+        from fecompiler.data.workspace import load_workspace
+        legacy = load_workspace(str(root)) or {}
+        filelist, origin = legacy.get("input_filelist"), legacy.get("origin_verilog")
+
     if filelist:
         parsed = parse_filelist(resolve(filelist), read_list=read_list)
         defines, extensions, unsupported = parsed.defines, parsed.libexts, parsed.unsupported
@@ -128,11 +139,30 @@ def inspect_project(directory: str, *, approved: set[str] | None = None) -> dict
             add("filelist", path, str(parsed.origins.get(path, "")))
         for path in (*parsed.missing, *parsed.missing_incdirs):
             add("missing", path, str(parsed.origins.get(path, parsed.path)))
-    elif params.get("origin_verilog"):
-        source = resolve(params["origin_verilog"])
+    elif origin:
+        source = resolve(origin)
         add("source" if source.is_file() else "missing", source, "origin_verilog")
     else:
         raise ValueError("No RTL input filelist or Verilog source configured")
+
+    if discover_ports:
+        from fecompiler.cli.project.ports import inspect_ports
+
+        def authorize(path: Path) -> None:
+            if approved is not None and not path.is_relative_to(root) and str(path) not in approved:
+                raise ExternalListRequired(path)
+
+        try:
+            result["ports"] = inspect_ports(
+                result["top"], parsed, params, [Path(f["path"]) for f in files if f["role"] == "source"],
+                authorize,
+            )
+        except ExternalListRequired:
+            raise
+        except (OSError, ValueError) as error:
+            # Port discovery is optional. The input browser must still work with broken RTL.
+            result["ports"] = []
+            result["port_error"] = str(error)[:512]
 
     for key, role in (
         ("design_sdc", "constraint"),

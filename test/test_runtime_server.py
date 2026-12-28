@@ -104,6 +104,7 @@ def test_rpc_hello_reports_frontend_capabilities() -> None:
     response = _request("rpc.hello", {"version": 1})
 
     assert response["result"]["version"] == 1
+    assert response["result"]["supportsPortDiscovery"] is True
     assert "frontend.catalog" in response["result"]["capabilities"]
     assert "flow.run_step" in response["result"]["capabilities"]
     assert "workspace.recover_interrupted" in response["result"]["capabilities"]

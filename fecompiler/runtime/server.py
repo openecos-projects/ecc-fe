@@ -146,6 +146,7 @@ class RuntimeServer:
         return {
             "version": PROTOCOL_VERSION,
             "eccFeVersion": _package_version(),
+            "supportsPortDiscovery": True,
             "capabilities": list(self.capabilities),
         }
 
@@ -251,7 +252,7 @@ _METHOD_FIELDS: dict[str, set[str] | None] = {
         "toolchain_id",
         "top_module",
     },
-    "project.inspect": {"directory", "approved"},
+    "project.inspect": {"directory", "approved", "discover_ports"},
     "project.rtl_version": {"directory", "revision", "action", "path", "digest"},
     "project.rtl_state": {"directory"},
     "project.rtl_history": {"directory"},
