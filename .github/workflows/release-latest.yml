@@ -1,9 +1,9 @@
 name: Release latest ECC-FE runtime
 
+# Mutable *-latest promotion is manual-only (workflow_dispatch) so main merges
+# cannot overwrite live production latest assets before compatibility signoff.
+# Immutable versioned releases (ecc-fe-v<version>) are published by release.yml.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
