@@ -19,8 +19,13 @@ DIST_DIR="$(cd "${DIST_DIR}" && pwd)"
 WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ecc-fe-release.XXXXXX")"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
-SOURCE_COMMIT="${GITHUB_SHA:-$(git rev-parse HEAD)}"
+SOURCE_COMMIT="${SOURCE_COMMIT:-${GITHUB_SHA:-$(git rev-parse HEAD)}}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct "${SOURCE_COMMIT}")}"
+RELEASE_LABEL="${RELEASE_LABEL:-latest}"
+if [[ ! "${RELEASE_LABEL}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "Invalid RELEASE_LABEL: ${RELEASE_LABEL}" >&2
+  exit 2
+fi
 if [[ ! "${SOURCE_DATE_EPOCH}" =~ ^[0-9]+$ ]]; then
   echo "SOURCE_DATE_EPOCH must be a non-negative integer" >&2
   exit 2
@@ -46,15 +51,15 @@ write_metadata() {
   local sha256="$4"
   local size="$5"
   local strip_prefix="$6"
-  python3 - "${metadata_path}" "${package_name}" "${archive}" "${sha256}" "${size}" "${strip_prefix}" "${SOURCE_COMMIT}" "${BUILT_AT}" <<'PY'
+  python3 - "${metadata_path}" "${package_name}" "${archive}" "${sha256}" "${size}" "${strip_prefix}" "${SOURCE_COMMIT}" "${BUILT_AT}" "${RELEASE_LABEL}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-path, name, archive, sha256, size, strip_prefix, commit, built_at = sys.argv[1:]
+path, name, archive, sha256, size, strip_prefix, commit, built_at, version = sys.argv[1:]
 metadata = {
     "name": name,
-    "version": "latest",
+    "version": version,
     "commit": commit,
     "sha256": sha256,
     "size": int(size),
@@ -100,7 +105,8 @@ archive_package() {
 }
 
 prepare_runtime() {
-  local root="${WORK_DIR}/ecc-fe-latest"
+  local root_name="ecc-fe-${RELEASE_LABEL}"
+  local root="${WORK_DIR}/${root_name}"
 
   uv run \
     --frozen \
@@ -117,15 +123,16 @@ prepare_runtime() {
   mkdir -p "${root}/bin"
   install -m 0755 dist/ecc-fe "${root}/bin/ecc-fe"
   rm -rf "${root}/fecompiler/thirdparty"
-  archive_package ecc-fe ecc-fe-latest
+  archive_package ecc-fe "${root_name}"
 }
 
 prepare_soc() {
-  local root="${WORK_DIR}/ecc-fe-soc-ysyx-am-latest"
+  local root_name="ecc-fe-soc-ysyx-am-${RELEASE_LABEL}"
+  local root="${WORK_DIR}/${root_name}"
   mkdir -p "${root}"
   cp -a fecompiler/thirdparty/SoC/. "${root}/"
   rm -f "${root}/tools/riscv32-spike-so"
-  archive_package ecc-fe-soc-ysyx-am ecc-fe-soc-ysyx-am-latest
+  archive_package ecc-fe-soc-ysyx-am "${root_name}"
 }
 
 copy_cpu_rtl_path() {
@@ -143,7 +150,8 @@ copy_cpu_rtl_path() {
 }
 
 prepare_cpu_rtl() {
-  local root="${WORK_DIR}/ecc-fe-cpu-rtl-latest"
+  local root_name="ecc-fe-cpu-rtl-${RELEASE_LABEL}"
+  local root="${WORK_DIR}/${root_name}"
   mkdir -p "${root}/thirdparty"
   local paths=(
     fecompiler/thirdparty/README
@@ -175,21 +183,23 @@ prepare_cpu_rtl() {
   for path in "${paths[@]}"; do
     copy_cpu_rtl_path "${root}" "${path}"
   done
-  archive_package ecc-fe-cpu-rtl ecc-fe-cpu-rtl-latest
+  archive_package ecc-fe-cpu-rtl "${root_name}"
 }
 
 prepare_difftest_ref() {
-  local root="${WORK_DIR}/ecc-fe-difftest-ref-latest"
+  local root_name="ecc-fe-difftest-ref-${RELEASE_LABEL}"
+  local root="${WORK_DIR}/${root_name}"
   mkdir -p "${root}/tools"
   cp -a fecompiler/thirdparty/SoC/tools/riscv32-spike-so "${root}/tools/"
-  archive_package ecc-fe-difftest-ref ecc-fe-difftest-ref-latest
+  archive_package ecc-fe-difftest-ref "${root_name}"
 }
 
 prepare_examples() {
-  local root="${WORK_DIR}/ecc-fe-examples-latest"
+  local root_name="ecc-fe-examples-${RELEASE_LABEL}"
+  local root="${WORK_DIR}/${root_name}"
   mkdir -p "${root}"
   cp -a examples "${root}/"
-  archive_package ecc-fe-examples ecc-fe-examples-latest
+  archive_package ecc-fe-examples "${root_name}"
 }
 
 declare -A packaged=()

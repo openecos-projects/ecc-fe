@@ -6,6 +6,11 @@ DIST_DIR="${1:-dist}"
 if (( $# > 0 )); then
   shift
 fi
+RELEASE_LABEL="${RELEASE_LABEL:-latest}"
+if [[ ! "${RELEASE_LABEL}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "Invalid RELEASE_LABEL: ${RELEASE_LABEL}" >&2
+  exit 2
+fi
 failures=0
 
 fail() {
@@ -93,18 +98,20 @@ check_archive() {
 }
 
 check_runtime() {
+  local prefix="ecc-fe-${RELEASE_LABEL}"
   local archive
-  archive="$(archive_path ecc-fe-latest.tar.gz)"
+  archive="$(archive_path "${prefix}.tar.gz")"
   check_archive "${archive}" || return
-  require_entry "${archive}" "ecc-fe-latest/bin/ecc-fe"
-  require_elf_entry "${archive}" "ecc-fe-latest/bin/ecc-fe"
-  require_entry "${archive}" "ecc-fe-latest/fecompiler/resources.py"
-  require_entry "${archive}" "ecc-fe-latest/requirements-bazel.lock"
-  forbid_entry_prefix "${archive}" "ecc-fe-latest/fecompiler/thirdparty/"
+  require_entry "${archive}" "${prefix}/bin/ecc-fe"
+  require_elf_entry "${archive}" "${prefix}/bin/ecc-fe"
+  require_entry "${archive}" "${prefix}/fecompiler/resources.py"
+  require_entry "${archive}" "${prefix}/requirements-bazel.lock"
+  forbid_entry_prefix "${archive}" "${prefix}/fecompiler/thirdparty/"
 }
 
 check_cpu_rtl_filelist_entries() {
   local archive="$1"
+  local prefix="ecc-fe-cpu-rtl-${RELEASE_LABEL}"
   local filelist line entry source_path relative archive_entry
   local thirdparty_root="${REPO_ROOT}/fecompiler/thirdparty/"
 
@@ -119,7 +126,7 @@ check_cpu_rtl_filelist_entries() {
       source_path="$(realpath -m "$(dirname "${filelist}")/${entry}")"
       [[ "${source_path}" == "${thirdparty_root}"* ]] || continue
       relative="${source_path#${thirdparty_root}}"
-      archive_entry="ecc-fe-cpu-rtl-latest/thirdparty/${relative}"
+      archive_entry="${prefix}/thirdparty/${relative}"
       if [[ -d "${source_path}" ]]; then
         archive_entry="${archive_entry}/"
       fi
@@ -129,53 +136,57 @@ check_cpu_rtl_filelist_entries() {
 }
 
 check_soc() {
+  local prefix="ecc-fe-soc-ysyx-am-${RELEASE_LABEL}"
   local archive
-  archive="$(archive_path ecc-fe-soc-ysyx-am-latest.tar.gz)"
+  archive="$(archive_path "${prefix}.tar.gz")"
   check_archive "${archive}" || return
-  require_entry "${archive}" "ecc-fe-soc-ysyx-am-latest/manifest.json"
-  require_entry "${archive}" "ecc-fe-soc-ysyx-am-latest/catalog.json"
-  require_entry "${archive}" "ecc-fe-soc-ysyx-am-latest/filelist.soc.f"
-  require_entry "${archive}" "ecc-fe-soc-ysyx-am-latest/driver/main.cpp"
-  forbid_entry_prefix "${archive}" "ecc-fe-soc-ysyx-am-latest/tools/riscv32-spike-so"
+  require_entry "${archive}" "${prefix}/manifest.json"
+  require_entry "${archive}" "${prefix}/catalog.json"
+  require_entry "${archive}" "${prefix}/filelist.soc.f"
+  require_entry "${archive}" "${prefix}/driver/main.cpp"
+  forbid_entry_prefix "${archive}" "${prefix}/tools/riscv32-spike-so"
 }
 
 check_cpu_rtl() {
+  local prefix="ecc-fe-cpu-rtl-${RELEASE_LABEL}"
   local archive
-  archive="$(archive_path ecc-fe-cpu-rtl-latest.tar.gz)"
+  archive="$(archive_path "${prefix}.tar.gz")"
   check_archive "${archive}" || return
   require_archive_max_bytes "${archive}" "$((50 * 1024 * 1024))"
-  require_entry "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/README"
-  require_entry "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/cv32e40p/rtl/cv32e40p_core.sv"
-  require_entry "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/cva6/core/cva6.sv"
-  require_entry "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/darkriscv/rtl/darkriscv.v"
-  require_entry "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/ibex/rtl/ibex_core.sv"
-  require_entry "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/learn-fpga/FemtoRV/RTL/PROCESSOR/femtorv32_electron.v"
-  require_entry "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/picorv32/picorv32.v"
-  require_entry "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/scr1/src/core/scr1_core_top.sv"
-  require_entry "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/serv/rtl/serv_top.v"
-  require_entry "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/vexriscv/verilog/VexRiscv_Min.v"
+  require_entry "${archive}" "${prefix}/thirdparty/README"
+  require_entry "${archive}" "${prefix}/thirdparty/cv32e40p/rtl/cv32e40p_core.sv"
+  require_entry "${archive}" "${prefix}/thirdparty/cva6/core/cva6.sv"
+  require_entry "${archive}" "${prefix}/thirdparty/darkriscv/rtl/darkriscv.v"
+  require_entry "${archive}" "${prefix}/thirdparty/ibex/rtl/ibex_core.sv"
+  require_entry "${archive}" "${prefix}/thirdparty/learn-fpga/FemtoRV/RTL/PROCESSOR/femtorv32_electron.v"
+  require_entry "${archive}" "${prefix}/thirdparty/picorv32/picorv32.v"
+  require_entry "${archive}" "${prefix}/thirdparty/scr1/src/core/scr1_core_top.sv"
+  require_entry "${archive}" "${prefix}/thirdparty/serv/rtl/serv_top.v"
+  require_entry "${archive}" "${prefix}/thirdparty/vexriscv/verilog/VexRiscv_Min.v"
   check_cpu_rtl_filelist_entries "${archive}"
-  forbid_entry_prefix "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/ibex/dv/"
-  forbid_entry_prefix "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/learn-fpga/Basic/"
-  forbid_entry_prefix "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/scr1/dependencies/"
-  forbid_entry_prefix "${archive}" "ecc-fe-cpu-rtl-latest/thirdparty/serv/bench/"
+  forbid_entry_prefix "${archive}" "${prefix}/thirdparty/ibex/dv/"
+  forbid_entry_prefix "${archive}" "${prefix}/thirdparty/learn-fpga/Basic/"
+  forbid_entry_prefix "${archive}" "${prefix}/thirdparty/scr1/dependencies/"
+  forbid_entry_prefix "${archive}" "${prefix}/thirdparty/serv/bench/"
 }
 
 check_difftest_ref() {
+  local prefix="ecc-fe-difftest-ref-${RELEASE_LABEL}"
   local archive
-  archive="$(archive_path ecc-fe-difftest-ref-latest.tar.gz)"
+  archive="$(archive_path "${prefix}.tar.gz")"
   check_archive "${archive}" || return
-  require_entry "${archive}" "ecc-fe-difftest-ref-latest/tools/riscv32-spike-so"
+  require_entry "${archive}" "${prefix}/tools/riscv32-spike-so"
 }
 
 check_examples() {
+  local prefix="ecc-fe-examples-${RELEASE_LABEL}"
   local archive
-  archive="$(archive_path ecc-fe-examples-latest.tar.gz)"
+  archive="$(archive_path "${prefix}.tar.gz")"
   check_archive "${archive}" || return
-  require_entry "${archive}" "ecc-fe-examples-latest/examples/ysyx_00000000/filelist.cpu.f"
-  require_entry "${archive}" "ecc-fe-examples-latest/examples/ysyx_00000000/rtl/ysyx_00000000.sv"
-  require_entry "${archive}" "ecc-fe-examples-latest/examples/ysyx_00000000/rtl/ysyx_00000000_difftest.sv"
-  forbid_entry_prefix "${archive}" "ecc-fe-examples-latest/examples/cl3/"
+  require_entry "${archive}" "${prefix}/examples/ysyx_00000000/filelist.cpu.f"
+  require_entry "${archive}" "${prefix}/examples/ysyx_00000000/rtl/ysyx_00000000.sv"
+  require_entry "${archive}" "${prefix}/examples/ysyx_00000000/rtl/ysyx_00000000_difftest.sv"
+  forbid_entry_prefix "${archive}" "${prefix}/examples/cl3/"
 }
 
 if (( $# == 0 )); then

@@ -1,0 +1,433 @@
+name: Release versioned ECC-FE
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Version tag to release (e.g., v0.2.0-alpha.1)'
+        required: true
+        default: 'v0.2.0-alpha.1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ecc-fe-release-${{ inputs.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      full_tag: ${{ steps.version.outputs.full_tag }}
+      version: ${{ steps.version.outputs.version }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      source_commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Determine release tag
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            full_tag="${INPUT_TAG}"
+          else
+            full_tag="${GITHUB_REF_NAME}"
+          fi
+          if [[ ! "${full_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release tag: ${full_tag}" >&2
+            exit 1
+          fi
+          tag_version="${full_tag#v}"
+          is_prerelease=false
+          if [[ "${full_tag}" == *-* ]]; then
+            is_prerelease=true
+          fi
+          {
+            printf 'full_tag=%s\n' "${full_tag}"
+            printf 'version=%s\n' "${tag_version}"
+            printf 'is_prerelease=%s\n' "${is_prerelease}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.version.outputs.full_tag }}
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Record checked-out tag commit
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'commit=%s\n' "$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify tag matches package version
+        shell: bash
+        env:
+          TAG_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          expected = os.environ["TAG_VERSION"]
+          pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          pkg_version = pyproject["project"]["version"]
+          if pkg_version != expected:
+              raise SystemExit(f"pyproject.toml version {pkg_version!r} != tag version {expected!r}")
+
+          version_info = Path("fecompiler/cli/core/version_info.py").read_text(encoding="utf-8")
+          match = re.search(r'^SOURCE_VERSION\s*=\s*"([^"]+)"', version_info, re.MULTILINE)
+          if not match or match.group(1) != expected:
+              actual = match.group(1) if match else None
+              raise SystemExit(f"SOURCE_VERSION {actual!r} != tag version {expected!r}")
+          print(f"Verified version {expected}")
+          PY
+
+      - name: Test release package selection
+        shell: bash
+        run: bash .github/scripts/test-release-selection.sh
+
+      - name: Check tracked waveform files
+        shell: bash
+        run: bash .github/scripts/check-no-tracked-waveforms.sh
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: 0.11.12
+          enable-cache: true
+
+      - name: Test ECC-FE runtime
+        shell: bash
+        run: |
+          uv run --frozen --group test --python 3.11 pytest -q \
+            test/test_allflow_builder.py \
+            test/test_application_layout.py \
+            test/test_catalog_compatibility.py \
+            test/test_catalog_contract.py \
+            test/test_cli_contract_alignment.py \
+            test/test_cli_extended.py \
+            test/test_cli_root.py \
+            test/test_run_id.py \
+            test/test_data_step.py \
+            test/test_data_workspace.py \
+            test/test_examples.py \
+            test/test_project_ports.py \
+            test/test_project_run_selectors.py \
+            test/test_filelist_parser.py \
+            test/test_frontend_detail_snapshot.py \
+            test/test_no_backend_leftovers.py \
+            test/test_qor_analysis.py \
+            test/test_resource_manager.py \
+            test/test_resource_download.py \
+            test/test_resource_cleanup.py \
+            test/test_resource_safety.py \
+            test/test_run_parameter_view.py \
+            test/test_resources.py \
+            test/test_resource_env_groups.py \
+            test/test_rtl_review.py \
+            test/test_run_progress.py \
+            test/test_output_contract.py \
+            test/test_run_management.py \
+            test/test_cli_loose_ends.py \
+            test/test_prepare_inputs.py \
+            test/test_generic_rtl.py \
+            test/test_lint_settings.py \
+            test/test_review_noise.py \
+            test/test_handoff.py \
+            test/test_program_name.py \
+            test/test_testbench_sim.py \
+            test/test_gate_sim.py \
+            test/test_scoring_rules.py \
+            test/test_flow_document.py \
+            test/test_sim_run_settings.py \
+            test/test_program_build_record.py \
+            test/test_flow_commands.py \
+            test/test_report_export.py \
+            test/test_sim_inputs_and_clean.py \
+            test/test_failure_report.py \
+            test/test_coverage.py \
+            test/test_coverage_score.py \
+            test/test_soc_memory_model.py \
+            test/test_soc_registers.py \
+            test/test_run_followups.py \
+            test/test_packaging_handlers.py \
+            test/test_runtime_server.py \
+            test/test_runtime_stdio.py \
+            test/test_runtime_transport.py \
+            test/test_sv_module.py \
+            test/test_setup_script.py \
+            test/test_status_stale.py \
+            test/test_step_registry.py \
+            test/test_utility.py \
+            test/test_workspace_application.py \
+            test/test_workspace_schema.py
+
+      - name: Package versioned resources
+        shell: bash
+        env:
+          RELEASE_LABEL: ${{ steps.version.outputs.full_tag }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: bash .github/scripts/package-release-assets.sh dist runtime soc cpu-rtl difftest-ref examples
+
+      - name: Check versioned archive contents
+        shell: bash
+        env:
+          RELEASE_LABEL: ${{ steps.version.outputs.full_tag }}
+        run: bash .github/scripts/check-release-archives.sh dist runtime soc cpu-rtl difftest-ref examples
+
+      - name: Smoke self-contained runtime without system Python
+        shell: bash
+        env:
+          RELEASE_LABEL: ${{ steps.version.outputs.full_tag }}
+          TAG_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          runtime_root="${RUNNER_TEMP}/ecc-fe-runtime-smoke/ecc-fe-${RELEASE_LABEL}"
+          mkdir -p "$(dirname "${runtime_root}")"
+          tar -xzf "dist/ecc-fe-${RELEASE_LABEL}.tar.gz" -C "$(dirname "${runtime_root}")"
+
+          actual_line="$("${runtime_root}/bin/ecc-fe" --version)"
+          echo "Runtime version line: ${actual_line}"
+          python3 - "${actual_line}" "${TAG_VERSION}" <<'PY'
+          import re
+          import sys
+
+          actual_line, tag_version = sys.argv[1:]
+          if not actual_line.startswith("ecc-fe "):
+              raise SystemExit(f"Unexpected version line: {actual_line!r}")
+          actual_version = actual_line.removeprefix("ecc-fe ").strip()
+
+          def normalize_pep440(raw: str) -> str:
+              m = re.fullmatch(r"(\d+\.\d+\.\d+)(?:[-.]?(alpha|a|beta|b|rc)[-.]?(\d+))?", raw)
+              if not m:
+                  return raw
+              base, pre, num = m.groups()
+              if not pre:
+                  return base
+              short = {"alpha": "a", "a": "a", "beta": "b", "b": "b", "rc": "rc"}[pre]
+              return f"{base}{short}{int(num)}"
+
+          if normalize_pep440(actual_version) != normalize_pep440(tag_version):
+              raise SystemExit(
+                  f"Packaged runtime version {actual_version!r} does not match tag version {tag_version!r}"
+              )
+          PY
+          cli_state="${RUNNER_TEMP}/ecc-fe-runtime-cli-state"
+          XDG_DATA_HOME="${cli_state}/data" \
+            XDG_STATE_HOME="${cli_state}/state" \
+            XDG_CACHE_HOME="${cli_state}/cache" \
+            "${runtime_root}/bin/ecc-fe" resource status --json \
+            | grep -F '"status": "empty"'
+
+      - name: Upload runtime payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecc-fe-release-${{ steps.version.outputs.full_tag }}-runtime
+          path: |
+            dist/ecc-fe-${{ steps.version.outputs.full_tag }}.tar.gz
+            dist/ecc-fe-${{ steps.version.outputs.full_tag }}.tar.gz.sha256
+            dist/ecc-fe-${{ steps.version.outputs.full_tag }}.metadata.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload SoC payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecc-fe-release-${{ steps.version.outputs.full_tag }}-soc
+          path: |
+            dist/ecc-fe-soc-ysyx-am-${{ steps.version.outputs.full_tag }}.tar.gz
+            dist/ecc-fe-soc-ysyx-am-${{ steps.version.outputs.full_tag }}.tar.gz.sha256
+            dist/ecc-fe-soc-ysyx-am-${{ steps.version.outputs.full_tag }}.metadata.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload CPU RTL payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecc-fe-release-${{ steps.version.outputs.full_tag }}-cpu-rtl
+          path: |
+            dist/ecc-fe-cpu-rtl-${{ steps.version.outputs.full_tag }}.tar.gz
+            dist/ecc-fe-cpu-rtl-${{ steps.version.outputs.full_tag }}.tar.gz.sha256
+            dist/ecc-fe-cpu-rtl-${{ steps.version.outputs.full_tag }}.metadata.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload difftest reference payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecc-fe-release-${{ steps.version.outputs.full_tag }}-difftest-ref
+          path: |
+            dist/ecc-fe-difftest-ref-${{ steps.version.outputs.full_tag }}.tar.gz
+            dist/ecc-fe-difftest-ref-${{ steps.version.outputs.full_tag }}.tar.gz.sha256
+            dist/ecc-fe-difftest-ref-${{ steps.version.outputs.full_tag }}.metadata.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload examples payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecc-fe-release-${{ steps.version.outputs.full_tag }}-examples
+          path: |
+            dist/ecc-fe-examples-${{ steps.version.outputs.full_tag }}.tar.gz
+            dist/ecc-fe-examples-${{ steps.version.outputs.full_tag }}.tar.gz.sha256
+            dist/ecc-fe-examples-${{ steps.version.outputs.full_tag }}.metadata.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-assets:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [runtime, soc, cpu-rtl, difftest-ref, examples]
+    steps:
+      - name: Download release payloads
+        uses: actions/download-artifact@v4
+        with:
+          name: ecc-fe-release-${{ needs.package.outputs.full_tag }}-${{ matrix.package }}
+          path: dist
+
+      - name: Resolve immutable release metadata
+        id: release
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+          FULL_TAG: ${{ needs.package.outputs.full_tag }}
+        run: |
+          set -euo pipefail
+          case "${PACKAGE}" in
+            runtime)
+              prefix="ecc-fe"
+              title="ECC-FE ${FULL_TAG}"
+              description="Immutable ECC-FE runtime package ${FULL_TAG}"
+              ;;
+            soc)
+              prefix="ecc-fe-soc-ysyx-am"
+              title="ECC-FE YSYX AM SoC Harness ${FULL_TAG}"
+              description="Immutable ECC-FE YSYX AM SoC harness package ${FULL_TAG}"
+              ;;
+            cpu-rtl)
+              prefix="ecc-fe-cpu-rtl"
+              title="ECC-FE CPU RTL ${FULL_TAG}"
+              description="Immutable ECC-FE CPU RTL package ${FULL_TAG}"
+              ;;
+            difftest-ref)
+              prefix="ecc-fe-difftest-ref"
+              title="ECC-FE Difftest Reference ${FULL_TAG}"
+              description="Immutable ECC-FE difftest reference package ${FULL_TAG}"
+              ;;
+            examples)
+              prefix="ecc-fe-examples"
+              title="ECC-FE Examples ${FULL_TAG}"
+              description="Immutable ECC-FE examples package ${FULL_TAG}"
+              ;;
+            *)
+              echo "Unknown release package: ${PACKAGE}" >&2
+              exit 2
+              ;;
+          esac
+          tag="${prefix}-${FULL_TAG}"
+          archive="${tag}.tar.gz"
+          metadata="${tag}.metadata.json"
+          {
+            printf 'tag=%s\n' "${tag}"
+            printf 'title=%s\n' "${title}"
+            printf 'archive=%s\n' "${archive}"
+            printf 'metadata=%s\n' "${metadata}"
+            printf 'description=%s\n' "${description}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Create resource release token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.ECOS_RELEASE_APP_ID }}
+          private-key: ${{ secrets.ECOS_RELEASE_APP_PRIVATE_KEY }}
+          owner: openecos-projects
+          repositories: ecos-resource-assets
+
+      - name: Publish immutable resource release atomically
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: openecos-projects/ecos-resource-assets
+          TAG: ${{ steps.release.outputs.tag }}
+          TITLE: ${{ steps.release.outputs.title }}
+          DESCRIPTION: ${{ steps.release.outputs.description }}
+          ARCHIVE: ${{ steps.release.outputs.archive }}
+          METADATA: ${{ steps.release.outputs.metadata }}
+          FULL_TAG: ${{ needs.package.outputs.full_tag }}
+          SOURCE_COMMIT: ${{ needs.package.outputs.source_commit }}
+          IS_PRERELEASE: ${{ needs.package.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Immutable release ${TAG} already exists in ${GH_REPO}; refusing to overwrite or mix assets." >&2
+            exit 1
+          fi
+          RELEASE_FLAGS=(--latest=false)
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            RELEASE_FLAGS+=(--prerelease)
+          fi
+          gh release create "${TAG}" \
+            --draft \
+            "${RELEASE_FLAGS[@]}" \
+            --title "${TITLE}" \
+            --notes "${DESCRIPTION} generated from openecos-projects/ecc-fe \`${FULL_TAG}\` (\`${SOURCE_COMMIT}\`)." \
+            "dist/${ARCHIVE}" \
+            "dist/${ARCHIVE}.sha256" \
+            "dist/${METADATA}"
+          gh release edit "${TAG}" --draft=false
+
+  publish-repo-release:
+    needs: [package, publish-assets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download runtime payload
+        uses: actions/download-artifact@v4
+        with:
+          name: ecc-fe-release-${{ needs.package.outputs.full_tag }}-runtime
+          path: dist
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FULL_TAG: ${{ needs.package.outputs.full_tag }}
+          IS_PRERELEASE: ${{ needs.package.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          RELEASE_FLAGS=()
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            RELEASE_FLAGS+=(--prerelease --latest=false)
+          fi
+          gh release create "${FULL_TAG}" \
+            --verify-tag \
+            "${RELEASE_FLAGS[@]}" \
+            --title "ecc-fe ${FULL_TAG}" \
+            --generate-notes \
+            "dist/ecc-fe-${FULL_TAG}.tar.gz" \
+            "dist/ecc-fe-${FULL_TAG}.tar.gz.sha256" \
+            "dist/ecc-fe-${FULL_TAG}.metadata.json"

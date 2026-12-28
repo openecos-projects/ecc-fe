@@ -9,7 +9,7 @@ from fecompiler.analysis.review_checks import REVIEW_TARGETS
 from fecompiler.runtime.server import PROTOCOL_VERSION
 
 VERSION_SCHEMA = 1
-SOURCE_VERSION = "0.1.0-alpha.0"
+SOURCE_VERSION = "0.2.0-alpha.1"
 
 
 def ecc_fe_version() -> str:
