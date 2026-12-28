@@ -120,7 +120,7 @@ def test_run_reports_each_step_before_the_final_record(
     monkeypatch.setattr(
         EngineFlow,
         "run_step",
-        lambda self, step_name, rerun=False, *, observer=None: StateEnum.Success,
+        lambda self, step_name, rerun=False, *, observer=None, rerun_suffix=False: StateEnum.Success,
     )
 
     exit_code = cli_main.run(
