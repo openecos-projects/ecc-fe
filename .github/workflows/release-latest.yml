@@ -1,9 +1,9 @@
 name: Release latest ECC-FE runtime
 
+# Mutable *-latest promotion is manual-only (workflow_dispatch) so main merges
+# cannot overwrite live production latest assets before compatibility signoff.
+# Immutable versioned releases (ecc-fe-v<version>) are published by release.yml.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
@@ -78,6 +78,7 @@ jobs:
             test/test_data_step.py \
             test/test_data_workspace.py \
             test/test_examples.py \
+            test/test_project_ports.py \
             test/test_project_run_selectors.py \
             test/test_filelist_parser.py \
             test/test_frontend_detail_snapshot.py \

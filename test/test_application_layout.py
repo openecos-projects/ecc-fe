@@ -23,6 +23,8 @@ _ALLOWED = {
     "result": set(),
     "events": set(),
     "values": set(),
+    "rtl_versions": set(),
+    "rtl_restore": {"rtl_versions"},
     "create_request": {"result", "values"},
     "sim_config": {"result", "values"},
     "step_detail": {"sim_config", "values"},

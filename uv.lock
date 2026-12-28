@@ -40,7 +40,7 @@ wheels = [
 
 [[package]]
 name = "ecc-fe"
-version = "0.1.0a0"
+version = "0.2.0a1"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

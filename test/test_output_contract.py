@@ -52,7 +52,7 @@ def _fake_engine(monkeypatch, state: StateEnum = StateEnum.Success) -> None:
     monkeypatch.setattr(
         EngineFlow,
         "run_step",
-        lambda self, step_name, rerun=False, *, observer=None: state,
+        lambda self, step_name, rerun=False, *, observer=None, rerun_suffix=False: state,
     )
 
 
